@@ -14,7 +14,7 @@
 | :--- | :---: | :--- | :--- |
 | **`v0.1.0`** | ✅ Delivered | **Universal Full-Stack Baseline** | `.bv` Single-File Components, Reactivity Proxy, SPA Router, Scoped Slots, HMR, Validation (`b-validate`), FLIP `<transition-group>`, i18n (`$t`), `bv doc`, `$wasm`, SSG, E2E, Desktop (WebUI/Lazarus), Mobile (Capacitor), mORMot 2 SOA/RPC/Relational CRUD, Zero-`with()` AST Checker (`bv check`), Offline `TBVDataSet` + IndexedDB Delta Sync, Virtual Scroll, BlaiseX (`TBVStore 2.0` + FSM + Middleware + Time-Travel), Vue 3-Style Fragments, Official Packages (`blaise-ui`, `blaise-reports`, etc.), Decentralized Ecosystem (`bv repo`, `bv lib`, `bv tool`), Multi-Version `bv framework` (local FPC build), `bv doctor`, and DelSafe/Zephyr *(experimental)*. |
 | **`v0.1.x` (Phase A)** | 🔄 In Progress | **Cloud, PWA & Real-Time Era** | ✅ Full PWA Engine & Background Sync (`bv pwa`), Node-Free Dynamic SSR (mORMot 2 SSR `<3ms`), BlaiseVue Studio 2.0 (Visual Cockpit & DB Modeler). |
-| **`v0.1.x` (Phase B)** | 🗺️ Planned | **Distributed Enterprise Era** | Micro-Frontends & Dynamic Module Federation (`RegisterRemoteModule`, `bv create --mf-host` / `--mf-remote`, federated BlaiseX slices). |
+| **`v0.1.x` (Phase B)** | ✅ Delivered (`v0.1.x`) | **Distributed Enterprise Era** | ✅ Micro-Frontends & Dynamic Module Federation (`core/BVFederation.pas`, `$mf`, `<bv-remote>`, `bv mf`, `bv create --mf-host` / `--mf-remote`, federated BlaiseX slices). |
 | **`v0.1.x` (Phase C)** | ✅ Delivered (`v0.1.x`) | **Serverless Edge Era (BlaiseEdge)** | ✅ WASI/Pascal Edge Engine (`bv edge <init|build|run|deploy|status|remove>`), `bin/edge-server.js` (`node:wasi`), `core/BVEdge.pas` (`$edge`), `<0.2ms` startup, Cloudflare & Fastly templates. |
 | **`v0.1.x+`** | 🔄 Ongoing | **Continued Pre-Release Evolution** | Further stabilization, performance tuning, community feedback, and ecosystem expansion after Phase C — **continuing in `v0.1.x`**. |
 | **`v1.0.0`** | ⏳ TBD | **Future Official GA (No Forecast)** | Long-term API freeze, cross-platform certification, and standard SemVer 2.0.0 stability guarantees — **no release date scheduled yet**. |
@@ -209,7 +209,7 @@
 
 ---
 
-## 🌐 4. Distributed Enterprise Era (`v0.1.x` — Phase B) — [Planned 🗺️]
+## 🌐 4. Distributed Enterprise Era (`v0.1.x` — Phase B) — [✅ Delivered]
 
 ### 🧩 Micro-Frontends & Dynamic Module Federation
 **Goal**: Enable large enterprise teams (banking, telecom, global ERPs) to build, deploy, and scale independent frontend applications that compose seamlessly into a unified BlaiseVue shell at runtime without requiring full-application recompilation.
