@@ -350,6 +350,7 @@ begin
     end;
     end;
 
+  comp['methods'] := m;
 
   comp['created'] := procedure(_this: TJSObject)
     begin
@@ -359,8 +360,6 @@ begin
     end;
 
     ;
-  comp['methods'] := m;
-
   RegisterComponent('charts-page', comp);
 end;
 

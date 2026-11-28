@@ -70,9 +70,14 @@ type
     procedure Back;
     procedure Forward;
     procedure RenderCurrent;
+    procedure AddRoute(const APath: string; AComponentOrAsync: JSValue; AMeta: JSValue = nil; ABeforeEnter: JSValue = nil);
+    function RemoveRoute(const APath: string): Boolean;
+    function HasRoute(const APath: string): Boolean;
     property CurrentRoute: TBVRouteInfo read FCurrentRoute;
     property Mode: string read FMode;
   end;
+
+function GetRouter: TBVRouter;
 
 implementation
 
@@ -160,6 +165,12 @@ begin
   end
   else
     window.addEventListener('hashchange', @HandleHashChange);
+  asm
+    if (typeof window !== 'undefined') {
+      if (!window.__BV_CORE__) window.__BV_CORE__ = {};
+      window.__BV_CORE__.router = this;
+    }
+  end;
 end;
 
 { Sets up the router into the application context }
@@ -215,6 +226,100 @@ end;
 
 procedure TBVRouter.Back; begin window.history.back(); end;
 procedure TBVRouter.Forward; begin window.history.forward(); end;
+
+procedure TBVRouter.AddRoute(const APath: string; AComponentOrAsync: JSValue; AMeta: JSValue; ABeforeEnter: JSValue);
+var
+  idx: Integer;
+  existing, targetRoute: TBVRoute;
+  foundIdx: Integer;
+begin
+  foundIdx := -1;
+  for idx := 0 to TJSArray(FRoutes).length - 1 do
+  begin
+    existing := TBVRoute(TJSArray(FRoutes)[idx]);
+    if existing.Path = APath then
+    begin
+      foundIdx := idx;
+      Break;
+    end;
+  end;
+
+  if foundIdx >= 0 then
+    targetRoute := TBVRoute(TJSArray(FRoutes)[foundIdx])
+  else
+    targetRoute := TBVRoute.Create;
+
+  targetRoute.Path := APath;
+  targetRoute.Meta := AMeta;
+  if targetRoute.Meta = nil then targetRoute.Meta := TJSObject.new;
+  targetRoute.BeforeEnter := ABeforeEnter;
+  targetRoute.Children := nil;
+  targetRoute.Component := '';
+  targetRoute.AsyncComponent := nil;
+
+  asm
+    if (typeof AComponentOrAsync === 'function') {
+      targetRoute.AsyncComponent = AComponentOrAsync;
+    } else if (typeof AComponentOrAsync === 'string') {
+      targetRoute.Component = AComponentOrAsync;
+    } else if (AComponentOrAsync && typeof AComponentOrAsync === 'object') {
+      let tName = AComponentOrAsync.name || ('route-' + Math.random().toString(36).substr(2, 6));
+      if (!window.__BV_CORE__) window.__BV_CORE__ = {};
+      if (!window.__BV_CORE__.components) window.__BV_CORE__.components = {};
+      window.__BV_CORE__.components[tName.toLowerCase()] = AComponentOrAsync;
+      targetRoute.Component = tName;
+    }
+  end;
+
+  if foundIdx < 0 then
+    TJSArray(FRoutes).push(targetRoute);
+end;
+
+function TBVRouter.RemoveRoute(const APath: string): Boolean;
+var
+  idx: Integer;
+  existing: TBVRoute;
+begin
+  Result := False;
+  for idx := TJSArray(FRoutes).length - 1 downto 0 do
+  begin
+    existing := TBVRoute(TJSArray(FRoutes)[idx]);
+    if existing.Path = APath then
+    begin
+      TJSArray(FRoutes).splice(idx, 1);
+      Result := True;
+    end;
+  end;
+end;
+
+function TBVRouter.HasRoute(const APath: string): Boolean;
+var
+  idx: Integer;
+  existing: TBVRoute;
+begin
+  Result := False;
+  for idx := 0 to TJSArray(FRoutes).length - 1 do
+  begin
+    existing := TBVRoute(TJSArray(FRoutes)[idx]);
+    if existing.Path = APath then
+    begin
+      Result := True;
+      Exit;
+    end;
+  end;
+end;
+
+function GetRouter: TBVRouter;
+var
+  ResVal: JSValue;
+begin
+  asm
+    ResVal = (typeof window !== 'undefined' && window.__BV_CORE__ && window.__BV_CORE__.router)
+      ? window.__BV_CORE__.router
+      : null;
+  end;
+  Result := TBVRouter(ResVal);
+end;
 
 { Strips the query part for matching }
 function TBVRouter.ExtractPath(AHash: string): string;
@@ -562,13 +667,20 @@ begin
       let fH = fullHash;
       Promise.resolve(mRoute.AsyncComponent()).then(function(mod) {
         let comp = (mod && mod.default) ? mod.default : mod;
-        if (typeof comp === 'object') {
+        if (typeof comp === 'string') {
+          mRoute.Component = comp;
+        } else if (comp && typeof comp === 'object') {
           let tName = comp.name || ('async-' + Math.random().toString(36).substr(2, 6));
           if (!window.__BV_CORE__.components) window.__BV_CORE__.components = {};
           window.__BV_CORE__.components[tName.toLowerCase()] = comp;
           mRoute.Component = tName;
         }
         self.MountRoute(mRoute, mChild, cP, fH);
+      }).catch(function(err) {
+        if (self.FRouterViewEl) {
+          let msg = (err && err.message) ? String(err.message) : String(err || 'Failed to load remote module');
+          self.FRouterViewEl.innerHTML = '<div class="alert alert-danger m-3" role="alert">Remote module unavailable: ' + msg + '</div>';
+        }
       });
     end;
   end

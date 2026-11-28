@@ -2168,6 +2168,7 @@ initialization
                }
                el['__bv_replacement__'] = rEl;
             }
+             pRef['$el'] = isFragment ? startAnchor : rEl;
 
              pRef['$emit'] = function(ev, ...args) {
                 let arg = args[0];

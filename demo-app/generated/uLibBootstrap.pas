@@ -329,6 +329,7 @@ begin
       CallMethod(_this, 'clickNotif', ['Settings applied successfully!']);
     end;
 
+  comp['methods'] := m;
 
   comp['created'] := procedure(_this: TJSObject)
     var
@@ -354,8 +355,6 @@ begin
     end;
 
     ;
-  comp['methods'] := m;
-
   RegisterComponent('lib-bootstrap-page', comp);
 end;
 

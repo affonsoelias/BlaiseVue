@@ -10,6 +10,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -206,12 +207,12 @@ async function main() {
       verOut.includes(`BlaiseVue CLI v${EXPECTED_VER}`),
       `Expected CLI v${EXPECTED_VER}, got: ${verOut.trim()}`
     );
-    console.log(`[PASS] 1/5 bv --version -> BlaiseVue CLI v${EXPECTED_VER}`);
+    console.log(`[PASS] 1/8 bv --version -> BlaiseVue CLI v${EXPECTED_VER}`);
 
     // 2. CLI channel
     const chOut = runBv(['channel']);
     assert.match(chOut, /(stable|nightly)/i, `Unexpected bv channel output: ${chOut}`);
-    console.log('[PASS] 2/5 bv channel');
+    console.log('[PASS] 2/8 bv channel');
 
     // 3. Clean project scaffold + dev build + release build
     runBv(['create', 'smoke_app'], tmpBase);
@@ -256,7 +257,7 @@ async function main() {
     assert.match(relHtml, /js\/main\.[a-f0-9]+\.js/i, 'Release dist/index.html missing hashed main.<hash>.js');
     // Rebuild dev mode so dev-server serves BVDevTools bundle cleanly
     runBv(['build'], appDir);
-    console.log('[PASS] 3/5 Clean bv create + bv build + bv build --release');
+    console.log('[PASS] 3/8 Clean bv create + bv build + bv build --release');
 
     // 4. Native dev-server.js HTTP + RFC 6455 WebSocket
     const httpPort = await getFreePort();
@@ -279,7 +280,7 @@ async function main() {
     assert.equal(pong.opcode, 0xA, 'dev-server WebSocket did not answer Ping with Pong');
     devWs.close();
     await stopChild(devSrv);
-    console.log('[PASS] 4/5 bin/dev-server.js HTTP + native WebSocket');
+    console.log('[PASS] 4/8 bin/dev-server.js HTTP + native WebSocket');
 
     // 5. Native studio-server.js HTTP + RFC 6455 WebSocket welcome
     const studioPort = await getFreePort();
@@ -303,7 +304,237 @@ async function main() {
     );
     studioWs.close();
     await stopChild(studioSrv);
-    console.log(`[PASS] 5/5 bin/studio-server.js HTTP + native WebSocket (v${EXPECTED_VER})`);
+    console.log(`[PASS] 5/8 bin/studio-server.js HTTP + native WebSocket (v${EXPECTED_VER})`);
+
+    // 6. PWA engine: bv pwa init + bv pwa status + stamped dist/sw.js + clean remove
+    const cleanMainSize = fs.statSync(path.join(appDir, 'dist', 'js', 'main.js')).size;
+    runBv(['pwa', 'init', 'SmokePWA'], appDir);
+
+    const manifestPath = path.join(appDir, 'public', 'manifest.json');
+    assert.ok(fs.existsSync(manifestPath), 'public/manifest.json missing after bv pwa init');
+    const manifestJson = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    assert.equal(manifestJson.name, 'SmokePWA');
+    assert.equal(manifestJson.start_url, './');
+    assert.ok(Array.isArray(manifestJson.icons) && manifestJson.icons.length === 2, 'manifest.json must declare 192 & 512 icons');
+
+    const icon192 = fs.readFileSync(path.join(appDir, 'public', 'icons', 'icon-192.png'));
+    const icon512 = fs.readFileSync(path.join(appDir, 'public', 'icons', 'icon-512.png'));
+    assert.equal(icon192.subarray(0, 4).toString('hex'), '89504e47', 'icon-192.png must have valid PNG signature');
+    assert.equal(icon512.subarray(0, 4).toString('hex'), '89504e47', 'icon-512.png must have valid PNG signature');
+
+    const pwaStatusOut = runBv(['pwa', 'status'], appDir);
+    assert.ok(pwaStatusOut.includes('public/manifest.json') && pwaStatusOut.includes('OK'), 'bv pwa status failed');
+
+    runBv(['build', '--release'], appDir);
+    const stampedSw = fs.readFileSync(path.join(appDir, 'dist', 'sw.js'), 'utf8');
+    assert.ok(!stampedSw.includes('__BV_PWA_CACHE_VERSION__'), 'dist/sw.js still contains unstamped __BV_PWA_CACHE_VERSION__');
+    assert.ok(!stampedSw.includes('__BV_PWA_PRECACHE__'), 'dist/sw.js still contains unstamped __BV_PWA_PRECACHE__');
+    assert.match(stampedSw, /js\/main\.[a-f0-9]+\.js/i, 'dist/sw.js precache list missing hashed main.<hash>.js');
+
+    const pwaHtml = fs.readFileSync(path.join(appDir, 'dist', 'index.html'), 'utf8');
+    assert.ok(pwaHtml.includes('rel="manifest"'), 'PWA dist/index.html missing manifest link');
+    assert.ok(pwaHtml.includes('serviceWorker.register("./sw.js")'), 'PWA dist/index.html missing SW registration script');
+
+    runBv(['pwa', 'remove', '-y'], appDir);
+    assert.ok(!fs.existsSync(manifestPath), 'bv pwa remove did not delete public/manifest.json');
+    assert.ok(cleanMainSize > 0, 'clean bundle baseline verified');
+    console.log('[PASS] 6/8 bv pwa init / status / stamped release build / remove');
+
+    // 7. Module Federation: bv create --mf-remote & --mf-host + live Shared-Kernel remoteEntry execution
+    runBv(['create', 'billing_mf', '--mf-remote'], tmpBase);
+    runBv(['create', 'shell_mf', '--mf-host'], tmpBase);
+    const remoteDir = path.join(tmpBase, 'billing_mf');
+    const hostDir = path.join(tmpBase, 'shell_mf');
+
+    assert.ok(fs.existsSync(path.join(remoteDir, 'bv.mf.json')), 'billing_mf/bv.mf.json missing');
+    assert.ok(fs.existsSync(path.join(hostDir, 'bv.mf.json')), 'shell_mf/bv.mf.json missing');
+
+    runBv(['build', '--release'], remoteDir);
+    runBv(['build', '--release'], hostDir);
+
+    const remoteEntryPath = path.join(remoteDir, 'dist', 'remoteEntry.js');
+    const mfManifestPath = path.join(remoteDir, 'dist', 'mf-manifest.json');
+    assert.ok(fs.existsSync(remoteEntryPath), 'billing_mf/dist/remoteEntry.js not emitted');
+    assert.ok(fs.existsSync(mfManifestPath), 'billing_mf/dist/mf-manifest.json not emitted');
+    const mfStatusOut = runBv(['mf', 'status'], remoteDir);
+    assert.ok(mfStatusOut.includes('dist/remoteEntry.js') && mfStatusOut.includes('Built'), 'bv mf status unexpected');
+
+    const mfManifest = JSON.parse(fs.readFileSync(mfManifestPath, 'utf8'));
+    assert.equal(mfManifest.name, 'billing_mf');
+    assert.equal(mfManifest.exposes.BillingMfDashboard, 'billing-mf-dashboard');
+
+    const hostMainFile = fs.readdirSync(path.join(hostDir, 'dist', 'js')).find((f) => /^main\.[a-f0-9]+\.js$/i.test(f));
+    assert.ok(hostMainFile, 'shell_mf hashed main.<hash>.js missing');
+
+    const makeEl = (tag) => {
+      const el = {
+        tagName: String(tag || 'DIV').toUpperCase(),
+        nodeType: 1,
+        children: [],
+        childNodes: [],
+        attrs: {},
+        style: {},
+        innerHTML: '',
+        textContent: '',
+        className: '',
+        setAttribute(k, v) { this.attrs[k] = String(v); },
+        getAttribute(k) { return this.attrs[k] !== undefined ? this.attrs[k] : null; },
+        hasAttribute(k) { return this.attrs[k] !== undefined; },
+        removeAttribute(k) { delete this.attrs[k]; },
+        appendChild(c) { this.children.push(c); this.childNodes.push(c); c.parentNode = this; return c; },
+        removeChild(c) { this.children = this.children.filter((x) => x !== c); return c; },
+        querySelector() { return null; },
+        querySelectorAll() { return []; },
+        addEventListener() {},
+        cloneNode() { return makeEl(this.tagName); }
+      };
+      return el;
+    };
+    const appMount = makeEl('div');
+    appMount.attrs.id = 'app';
+    const docStub = {
+      head: makeEl('head'),
+      body: makeEl('body'),
+      createElement: makeEl,
+      createComment: () => ({ nodeType: 8, nodeValue: '' }),
+      createTextNode: (t) => ({ nodeType: 3, nodeValue: String(t || '') }),
+      querySelector: (sel) => (sel === '#app' ? appMount : null),
+      querySelectorAll: () => [],
+      addEventListener() {}
+    };
+    const sandbox = {
+      console: { log() {}, warn() {}, error() {} },
+      setTimeout, clearTimeout, setInterval, clearInterval,
+      Promise, Proxy, Object, Array, String, Number, Boolean, Date, Math, RegExp, JSON, Error,
+      Map, Set, URL, URLSearchParams, encodeURIComponent, decodeURIComponent,
+      Node: function Node() {},
+      Element: function Element() {},
+      HTMLElement: function HTMLElement() {},
+      Event: function Event(t) { this.type = t; },
+      CustomEvent: function CustomEvent(t, o) { this.type = t; this.detail = o && o.detail; },
+      navigator: { userAgent: 'node-vm' },
+      document: docStub,
+      location: { hash: '#/', pathname: '/', search: '', href: 'http://localhost/' },
+      history: { pushState() {}, replaceState() {}, back() {}, forward() {} },
+      localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+      addEventListener() {},
+      dispatchEvent() {},
+      alert() {}
+    };
+    sandbox.window = sandbox;
+    sandbox.globalThis = sandbox;
+    sandbox.self = sandbox;
+    const ctx = vm.createContext(sandbox);
+
+    vm.runInContext(fs.readFileSync(path.join(hostDir, 'dist', 'js', 'rtl.js'), 'utf8'), ctx);
+    vm.runInContext(fs.readFileSync(path.join(hostDir, 'dist', 'js', hostMainFile), 'utf8'), ctx);
+    vm.runInContext('rtl.run("program");', ctx);
+    vm.runInContext(fs.readFileSync(remoteEntryPath, 'utf8'), ctx);
+
+    const mfContainer = sandbox.__BV_MF_REMOTES__ && sandbox.__BV_MF_REMOTES__['billing_mf'];
+    assert.ok(mfContainer, 'RemoteEntry did not register __BV_MF_REMOTES__["billing_mf"]');
+    const exposedComp = mfContainer.get('BillingMfDashboard');
+    assert.ok(exposedComp && typeof exposedComp.template === 'string' && exposedComp.template.includes('billing_mf'), 'Exposed BillingMfDashboard missing template');
+    const sharedSlice = sandbox.__BLAISEX_STORE__ && sandbox.__BLAISEX_STORE__.Slice('billing_mf');
+    assert.ok(sharedSlice && sharedSlice.FState && sharedSlice.FState.itemsCount === 3, 'Remote store slice billing_mf not registered onto Host __BLAISEX_STORE__');
+    console.log('[PASS] 7/8 bv create --mf-remote / --mf-host + Shared-Kernel remoteEntry.js runtime');
+
+    // 8. Serverless Edge (BlaiseEdge / WASI + native Pascal fallback)
+    runBv(['edge', 'init', 'smoke-edge'], appDir);
+    assert.ok(fs.existsSync(path.join(appDir, 'server-edge', 'uBVEdgeRuntime.pas')), 'uBVEdgeRuntime.pas missing');
+    assert.ok(fs.existsSync(path.join(appDir, 'server-edge', 'server.pas')), 'server-edge/server.pas missing');
+    assert.ok(fs.existsSync(path.join(appDir, 'server-edge', 'wrangler.toml')), 'wrangler.toml missing');
+    assert.ok(fs.existsSync(path.join(appDir, 'server-edge', 'worker.mjs')), 'worker.mjs missing');
+    assert.ok(fs.existsSync(path.join(appDir, 'server-edge', 'fastly.toml')), 'fastly.toml missing');
+
+    runBv(['edge', 'build'], appDir);
+    assert.ok(fs.existsSync(path.join(appDir, 'dist', 'edge', 'edge-manifest.json')), 'edge-manifest.json missing');
+    const edgeStatus = runBv(['edge', 'status'], appDir);
+    assert.ok(edgeStatus.includes('server.pas') && edgeStatus.includes('wrangler=OK'), 'bv edge status unexpected');
+    const edgeDry = runBv(['edge', 'deploy', '--provider=cloudflare', '--dry-run'], appDir);
+    assert.ok(edgeDry.includes('[DRY-RUN]'), 'bv edge deploy --dry-run failed');
+
+    const edgePort = await getFreePort();
+    const edgeSrv = spawn(
+      process.execPath,
+      [path.join(REPO_ROOT, 'bin', 'edge-server.js'), '--port', String(edgePort), '--dir', appDir],
+      { cwd: appDir, stdio: ['ignore', 'pipe', 'pipe'] }
+    );
+    children.push(edgeSrv);
+
+    const healthRes = await waitForHttp(`http://127.0.0.1:${edgePort}/api/health`);
+    assert.equal(healthRes.status, 200);
+    assert.equal(JSON.parse(healthRes.body).status, 'ok');
+
+    const itemRes = await fetch(`http://127.0.0.1:${edgePort}/api/items/42`);
+    assert.equal(itemRes.status, 200);
+    assert.equal((await itemRes.json()).id, '42');
+    assert.ok(itemRes.headers.get('x-blaiseedge-time-ms') !== null, 'X-BlaiseEdge-Time-Ms header missing');
+
+    const rpcRes = await fetch(`http://127.0.0.1:${edgePort}/api/rpc/EchoService.Ping`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'EchoService.Ping', params: { msg: 'hello-edge' } })
+    });
+    assert.equal(rpcRes.status, 200);
+    const rpcJson = await rpcRes.json();
+    assert.equal(rpcJson.result.echo, 'hello-edge');
+
+    const missRes = await fetch(`http://127.0.0.1:${edgePort}/api/unknown`);
+    assert.equal(missRes.status, 404);
+
+    // Drop a valid minimal WASI preview1 module to exercise the live node:wasi path on port
+    const payloadStr = JSON.stringify({
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ wasi: true, engine: 'BlaiseEdge' })
+    });
+    const payloadBytes = Buffer.from(payloadStr, 'utf8');
+    const sec = (id, body) => [id, body.length, ...body];
+    const str = (s) => { const b = Buffer.from(s, 'utf8'); return [b.length, ...b]; };
+    const u32le = (n) => [n & 255, (n >> 8) & 255, (n >> 16) & 255, (n >> 24) & 255];
+
+    const typeSec = sec(1, [2, 0x60, 4, 0x7f, 0x7f, 0x7f, 0x7f, 1, 0x7f, 0x60, 0, 0]);
+    const importSec = sec(2, [1, ...str('wasi_snapshot_preview1'), ...str('fd_write'), 0x00, 0x00]);
+    const funcSec = sec(3, [1, 1]);
+    const memSec = sec(5, [1, 0, 1]);
+    const exportSec = sec(7, [2, ...str('memory'), 0x02, 0x00, ...str('_start'), 0x00, 0x01]);
+    const codeBody = [0x00, 0x41, 0x01, 0x41, 0x00, 0x41, 0x01, 0x41, 0x08, 0x10, 0x00, 0x1a, 0x0b];
+    const codeSec = sec(10, [1, codeBody.length, ...codeBody]);
+    const dataPayload = [
+      ...u32le(16), ...u32le(payloadBytes.length),
+      0, 0, 0, 0, 0, 0, 0, 0,
+      ...payloadBytes
+    ];
+    const encodeUleb = (v) => {
+      const out = [];
+      do {
+        let b = v & 0x7f;
+        v >>= 7;
+        if (v !== 0) b |= 0x80;
+        out.push(b);
+      } while (v !== 0);
+      return out;
+    };
+    const dataSeg = [1, 0, 0x41, 0x00, 0x0b, ...encodeUleb(dataPayload.length), ...dataPayload];
+    const dataSec = [11, ...encodeUleb(dataSeg.length), ...dataSeg];
+
+    const wasmBytes = Buffer.from([
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+      ...typeSec, ...importSec, ...funcSec, ...memSec, ...exportSec, ...codeSec, ...dataSec
+    ]);
+    fs.writeFileSync(path.join(appDir, 'dist', 'edge', 'server.wasm'), wasmBytes);
+
+    const wasiRes = await fetch(`http://127.0.0.1:${edgePort}/api/wasi-probe`);
+    assert.equal(wasiRes.status, 200);
+    assert.equal(wasiRes.headers.get('x-blaiseedge-runtime'), 'wasm32-wasi');
+    assert.equal((await wasiRes.json()).wasi, true);
+
+    await stopChild(edgeSrv);
+    runBv(['edge', 'remove', '-y'], appDir);
+    assert.ok(!fs.existsSync(path.join(appDir, 'server-edge')), 'bv edge remove did not delete server-edge/');
+    assert.ok(!fs.existsSync(path.join(appDir, 'dist', 'edge')), 'bv edge remove did not delete dist/edge/');
+    console.log('[PASS] 8/8 bv edge <init|build|run|deploy|status|remove> + live WASI/native gateway');
   } finally {
     await Promise.all(children.map(stopChild));
     fs.rmSync(tmpBase, { recursive: true, force: true });

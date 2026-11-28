@@ -84,7 +84,7 @@ windows,
 BaseUnix, termio,
 {$ENDIF}
 SysUtils, Classes, StrUtils, DateUtils, Process, Sockets,
-fphttpclient, openssl, opensslsockets, zipper, fpjson, jsonparser,
+fphttpclient, openssl, opensslsockets, zipper, zstream, fpjson, jsonparser,
 uBVUpgrade;
 
 // =====================================================================
@@ -1577,6 +1577,28 @@ forward;
 Procedure CmdDoc(Const ServeMode: Boolean);
 forward;
 Procedure CmdSSG;
+forward;
+{ Scaffolds and manages Progressive Web App (PWA) manifest, icons & Service Worker (bv pwa). }
+Procedure CmdPwa(Const SubCmd: String; Const Arg1: String = ''; Const Arg2: String = '');
+forward;
+{ Stamps Service Worker cache versions and injects SW registration in PWA-enabled builds. }
+Procedure ProcessPwaBuildAssets(Const PublicPath, DistPath, CacheTag, MainJsRel: String);
+forward;
+{ Builds dist/remoteEntry.js and dist/mf-manifest.json when bv.mf.json configures role=remote. }
+Procedure BuildFederationRemoteEntry(Const DistPath, CacheTag: String; IsProd: Boolean);
+forward;
+{ Inspects Module Federation configuration and built remoteEntry manifest (bv mf). }
+Procedure CmdMF(Const SubCmd: String);
+forward;
+Function ExecCmdCapture(Const CmdLine: String; out OutText: String): Boolean;
+forward;
+Function FindFPCExecutable(out FpcExe, FpcVer, SourceDesc: String): Boolean;
+forward;
+{ Probes for FPC wasm32-wasi cross-compiler (ppcrosswasm32). }
+Function FindFPCWasm32Cross(out CrossExe, SourceDesc: String): Boolean;
+forward;
+{ Manages Serverless Edge / WASI microservices (bv edge <init|build|run|deploy|status|remove>). }
+Procedure CmdEdge(Const SubCmd: String; Const Arg1: String = ''; Const Arg2: String = '');
 forward;
 { WebAssembly compilation, diagnostic, and benchmark runner (bv wasm). }
 Procedure CmdWasm(Const SubCmd: String);
@@ -3183,8 +3205,7 @@ Begin
     End;
 End;
 
-Procedure AppendRequiredCoreUnits(Var UsesLine: String; Const Parsed: TBVParsed;
-                                  Const GeneratedCode: String = '');
+Procedure AppendRequiredCoreUnits(Var UsesLine: String; Const Parsed: TBVParsed);
 
 Var 
   Src: string;
@@ -3202,8 +3223,7 @@ Begin
     Parsed.ComputedCode + #10 +
     Parsed.ProvideCode + #10 +
     Parsed.InjectCode + #10 +
-    Parsed.BeforeEachCode + #10 +
-    GeneratedCode
+    Parsed.BeforeEachCode
   );
   For i := 0 To High(Parsed.DataFields) Do
     Src := Src + #10 + LowerCase(Parsed.DataFields[i].FieldType + ' ' +
@@ -3302,6 +3322,20 @@ Begin
                        'newdataset', 'dataset', 'rpcset', 'rpccall',
                        'bvpascaldx']) Then
     AppendUniqueUnit(UsesLine, 'BVPascalDX');
+
+  If HasAnyToken(Src, ['$pwa', 'tbvpwa', 'bvpwa', 'pwaregister',
+                       'pwaprompt', 'pwasubscribe', 'pwasync']) Then
+    AppendUniqueUnit(UsesLine, 'BVPwa');
+
+  If HasAnyToken(Src, ['$mf', 'tbvfederation', 'bvfederation',
+                       'registerremotemodule', 'remotecomponent',
+                       'loadremotemodule', 'reloadremotemodule',
+                       'bv-remote']) Then
+    AppendUniqueUnit(UsesLine, 'BVFederation');
+
+  If HasAnyToken(Src, ['$edge', 'tbvedge', 'bvedge', 'edgefetch',
+                       'edgerpc', 'edgehealth', 'edgesetbaseurl']) Then
+    AppendUniqueUnit(UsesLine, 'BVEdge');
 End;
 
 Procedure AppendUsesListUnique(Var UsesLine: String; Const ExtraUses: String);
@@ -3327,26 +3361,10 @@ Function GenerateComponentUnit(Const UnitName, TagName, BVFileName: String;
                                Const Parsed: TBVParsed): string;
 
 Var 
-  UsesLine, TypedThisCode, HooksCode: string;
+  UsesLine, TypedThisCode: string;
 Begin
-  TypedThisCode := GenerateComponentThisType(Parsed.DataFields);
-  HooksCode :=
-               GenerateMethodsCodeTyped(Parsed.MethodsCode, Parsed.DataFields) +
-               #10 +
-               GenerateLifecycleCodeTyped('created', Parsed.CreatedCode,
-               Parsed.DataFields) +
-               GenerateLifecycleCodeTyped('mounted', Parsed.MountedCode,
-               Parsed.DataFields) +
-               GenerateLifecycleCodeTyped('updated', Parsed.UpdatedCode,
-               Parsed.DataFields) +
-               GenerateWatchCode(Parsed.WatchCode) +
-               GenerateComputedCodeTyped(Parsed.ComputedCode, Parsed.DataFields)
-               +
-               GenerateProvideCode(Parsed.ProvideCode) +
-               GenerateInjectCode(Parsed.InjectCode);
-
   UsesLine := 'JS, Web, SysUtils, BVComponents, BVReactivity';
-  AppendRequiredCoreUnits(UsesLine, Parsed, HooksCode);
+  AppendRequiredCoreUnits(UsesLine, Parsed);
 
   If Parsed.DelSafeLogicUnit <> '' Then
     Begin
@@ -3356,6 +3374,8 @@ Begin
 
   If Parsed.ScriptUses <> '' Then
     AppendUsesListUnique(UsesLine, Parsed.ScriptUses);
+
+  TypedThisCode := GenerateComponentThisType(Parsed.DataFields);
 
   Result := 
 
@@ -3415,11 +3435,28 @@ Begin
 
             '  m := TJSObject.new;' + #10 +
 
-            HooksCode +
+            GenerateMethodsCodeTyped(Parsed.MethodsCode, Parsed.DataFields) +
 
             '  comp[''methods''] := m;' + #10 +
 
             #10 +
+
+            GenerateLifecycleCodeTyped('created', Parsed.CreatedCode, Parsed.
+            DataFields) +
+
+            GenerateLifecycleCodeTyped('mounted', Parsed.MountedCode, Parsed.
+            DataFields) +
+
+            GenerateLifecycleCodeTyped('updated', Parsed.UpdatedCode, Parsed.
+            DataFields) +
+
+            GenerateWatchCode(Parsed.WatchCode) +
+
+            GenerateComputedCodeTyped(Parsed.ComputedCode, Parsed.DataFields) +
+
+            GenerateProvideCode(Parsed.ProvideCode) +
+
+            GenerateInjectCode(Parsed.InjectCode) +
 
             '  RegisterComponent(''' + TagName + ''', comp);' + #10;
 
@@ -3461,31 +3498,15 @@ Function GenerateAppUnit(Const Parsed: TBVParsed; Const AllUnits: TStringList):
 ;
 
 Var 
-  UsesLine, RouteCode, DataCode, Val, TypedThisCode, AppMethodsCode, AppOptsCode:
-                                                                           string
-  ;
+  UsesLine, RouteCode, DataCode, Val, TypedThisCode: string;
   UniqueUnits: TStringList;
   i: Integer;
 Begin
   UniqueUnits := TStringList.Create;
   Try
-    AppMethodsCode := GenerateMethodsCodeTyped(Parsed.MethodsCode,
-                      Parsed.DataFields) + #10;
-    AppOptsCode :=
-                   GenerateLifecycleCodeTyped('created', Parsed.CreatedCode,
-                   Parsed.DataFields) +
-                   GenerateLifecycleCodeTyped('mounted', Parsed.MountedCode,
-                   Parsed.DataFields) +
-                   GenerateLifecycleCodeTyped('updated', Parsed.UpdatedCode,
-                   Parsed.DataFields) +
-                   GenerateWatchCode(Parsed.WatchCode) +
-                   GenerateComputedCodeTyped(Parsed.ComputedCode,
-                   Parsed.DataFields) +
-                   GenerateProvideCode(Parsed.ProvideCode) +
-                   GenerateInjectCode(Parsed.InjectCode);
 
     UsesLine := 'JS, Web, SysUtils, BlaiseVue, BVComponents, BVCompiler';
-    AppendRequiredCoreUnits(UsesLine, Parsed, AppMethodsCode + AppOptsCode);
+    AppendRequiredCoreUnits(UsesLine, Parsed);
 
     If Parsed.DelSafeLogicUnit <> '' Then
       Begin
@@ -3698,7 +3719,7 @@ Begin
 
               '  m := methods;' + #10 +
 
-              AppMethodsCode;
+              GenerateMethodsCodeTyped(Parsed.MethodsCode, Parsed.DataFields) + #10;
 
     // Options (Lifecycle, Watch & Computed)
 
@@ -3706,7 +3727,24 @@ Begin
 
               '  comp := opts;' + #10 +
 
-              AppOptsCode;
+              GenerateLifecycleCodeTyped('created', Parsed.CreatedCode,
+              Parsed.DataFields) +
+
+              GenerateLifecycleCodeTyped('mounted', Parsed.MountedCode,
+              Parsed.DataFields) +
+
+              GenerateLifecycleCodeTyped('updated', Parsed.UpdatedCode,
+              Parsed.DataFields);
+
+    Result := Result +
+
+              GenerateWatchCode(Parsed.WatchCode) +
+
+              GenerateComputedCodeTyped(Parsed.ComputedCode, Parsed.DataFields) +
+
+              GenerateProvideCode(Parsed.ProvideCode) +
+
+              GenerateInjectCode(Parsed.InjectCode);
 
     // Router
 
@@ -4520,6 +4558,17 @@ WriteStringToFile(Base + 'package.json', PkgJson);
 // 2. LICENSE
 WriteStringToFile(Base + 'LICENSE', LicenseBody);
 
+// 2b. CHANGELOG.md
+WriteStringToFile(Base + 'CHANGELOG.md',
+  '# Changelog' + #10#10 +
+  'All notable changes to **' + LibName + '** will be documented in this file.' + #10#10 +
+  'The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),' + #10 +
+  'and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).' + #10#10 +
+  '## [Unreleased]' + #10#10 +
+  '## [0.1.0] - ' + FormatDateTime('yyyy-mm-dd', Now) + #10#10 +
+  '### Added' + #10 +
+  '- Initial BlaiseVue library package scaffold (`' + LibName + '`).' + #10);
+
 // 3. src/<PascalName>.bv
 BvComp := '<template>' + #10 +
           '  <div class="bv-lib-component" :class="variantClass">' + #10 +
@@ -4890,8 +4939,8 @@ Procedure CmdCreate(Const ProjectName: String);
 Var 
   Base, TemplatePath, DownloadedDemoDir, DemoErr: string;
   Content, ArgLow, OldDir, BE, ExtToolName, ServerLabel, Suffix: string;
-  IsLib, IsDemo, UseDelSafe, SkipNext, LazCreated, LazUpdated: Boolean;
-  LicenseArg, RealProjectName, LazCleanName: string;
+  IsLib, IsDemo, UseDelSafe, IsMFHost, IsMFRemote, SkipNext, LazCreated, LazUpdated: Boolean;
+  LicenseArg, RealProjectName, LazCleanName, MfSlug, MfPascal, MfCompTag, MfStoreUnit, MfCompName: string;
   i, k, RC, LazUnitsCount: Integer;
   RequestedBackends: TStringList;
   SR: TSearchRec;
@@ -4919,10 +4968,37 @@ Begin
 End;
 End;
 
+Function ToMFPascalIdent(Const S: String): String;
+Var
+  J: Integer;
+  Cap: Boolean;
+Begin
+  Result := '';
+  Cap := True;
+  For J := 1 To Length(S) Do
+    Begin
+      If S[J] In ['-', '_', ' '] Then
+        Cap := True
+      Else If S[J] In ['a'..'z', 'A'..'Z', '0'..'9'] Then
+        Begin
+          If Cap Then
+            Begin
+              Result := Result + UpCase(S[J]);
+              Cap := False;
+            End
+          Else
+            Result := Result + S[J];
+        End;
+    End;
+  If Result = '' Then Result := 'Remote';
+End;
+
 Begin
   IsLib := False;
   IsDemo := False;
   UseDelSafe := False;
+  IsMFHost := False;
+  IsMFRemote := False;
   SkipNext := False;
   LicenseArg := '';
   RealProjectName := '';
@@ -4948,6 +5024,10 @@ Begin
                End
         Else If ArgLow = '--delsafe' Then
                UseDelSafe := True
+        Else If ArgLow = '--mf-host' Then
+               IsMFHost := True
+        Else If ArgLow = '--mf-remote' Then
+               IsMFRemote := True
         Else If ArgLow = '--mormot' Then
                AddBackendsCsv('mormot')
         Else If ArgLow = '--horse' Then
@@ -4983,7 +5063,7 @@ Begin
         WriteLn(
 
 
-'Usage: bv create <project-name> [--demo] [--delsafe] [--backend=<mormot|zephyr|<tool>>] [--mormot] [--zephyr] [--lib] [--license <mit|apache|lgpl|commercial|none>]'
+'Usage: bv create <project-name> [--demo] [--delsafe] [--mf-host|--mf-remote] [--backend=<mormot|zephyr|<tool>>] [--mormot] [--zephyr] [--lib] [--license <mit|apache|lgpl|commercial|none>]'
         );
         Halt(1);
       End;
@@ -5465,6 +5545,185 @@ Begin
                               'end.' + #10
             );
           End;
+
+        If IsMFRemote Then
+          Begin
+            MfSlug := LowerCase(StringReplace(RealProjectName, '-', '_', [rfReplaceAll]));
+            MfPascal := ToMFPascalIdent(RealProjectName);
+            MfCompName := MfPascal + 'Dashboard';
+            MfCompTag := PascalToKebab(MfCompName);
+            MfStoreUnit := 'u' + MfPascal + 'Store';
+
+            ForceDir(Base + 'src' + DirectorySeparator + 'stores');
+            ForceDir(Base + 'src' + DirectorySeparator + 'components');
+            ForceDir(Base + 'tests' + DirectorySeparator + 'views');
+
+            WriteStringToFile(Base + 'bv.mf.json',
+              '{' + #10 +
+              '  "role": "remote",' + #10 +
+              '  "name": "' + MfSlug + '",' + #10 +
+              '  "version": "0.1.0",' + #10 +
+              '  "exposes": {' + #10 +
+              '    "' + MfCompName + '": "' + MfCompTag + '"' + #10 +
+              '  },' + #10 +
+              '  "shared": ["System", "JS", "Web", "SysUtils", "BVReactivity", "BVComponents", "BVCompiler", "BVStore", "BVFSM", "BVMiddleware", "BVStoreHistory", "BVRouting", "BlaiseVue", "BVFederation"],' + #10 +
+              '  "devPort": 8082' + #10 +
+              '}' + #10
+            );
+
+            WriteStringToFile(Base + 'src' + DirectorySeparator + 'stores' + DirectorySeparator + MfStoreUnit + '.pas',
+              'unit ' + MfStoreUnit + ';' + #10#10 +
+              '{$mode objfpc}' + #10#10 +
+              'interface' + #10#10 +
+              'uses JS, Web, SysUtils, BVStore, BVFSM;' + #10#10 +
+              'function Get' + MfPascal + 'Slice: TBVStoreSlice;' + #10 +
+              'function Get' + MfPascal + 'Count: Integer;' + #10 +
+              'procedure Increment' + MfPascal + 'Count;' + #10#10 +
+              'implementation' + #10#10 +
+              'procedure MutIncrement(AState: JSValue; APayload: JSValue);' + #10 +
+              'begin' + #10 +
+              '  asm' + #10 +
+              '    AState.itemsCount = Number(AState.itemsCount || 0) + 1;' + #10 +
+              '    AState.status = ''synced'';' + #10 +
+              '  end;' + #10 +
+              'end;' + #10#10 +
+              'function Get' + MfPascal + 'Slice: TBVStoreSlice;' + #10 +
+              'var' + #10 +
+              '  initState: TJSObject;' + #10 +
+              'begin' + #10 +
+              '  Result := GetStore(''' + MfSlug + ''');' + #10 +
+              '  if Result = nil then' + #10 +
+              '  begin' + #10 +
+              '    initState := TJSObject.new;' + #10 +
+              '    initState[''itemsCount''] := 3;' + #10 +
+              '    initState[''status''] := ''ready'';' + #10 +
+              '    Result := DefineStore(''' + MfSlug + ''', initState);' + #10 +
+              '    Result.Mutation(''increment'', @MutIncrement);' + #10 +
+              '  end;' + #10 +
+              'end;' + #10#10 +
+              'function Get' + MfPascal + 'Count: Integer;' + #10 +
+              'var' + #10 +
+              '  sl: TBVStoreSlice;' + #10 +
+              '  n: Integer;' + #10 +
+              'begin' + #10 +
+              '  sl := Get' + MfPascal + 'Slice;' + #10 +
+              '  asm' + #10 +
+              '    n = Number((sl && sl.FState && sl.FState.itemsCount) || 0);' + #10 +
+              '  end;' + #10 +
+              '  Result := n;' + #10 +
+              'end;' + #10#10 +
+              'procedure Increment' + MfPascal + 'Count;' + #10 +
+              'begin' + #10 +
+              '  Get' + MfPascal + 'Slice.Commit(''increment'', nil);' + #10 +
+              'end;' + #10#10 +
+              'initialization' + #10 +
+              '  Get' + MfPascal + 'Slice;' + #10 +
+              'end.' + #10
+            );
+
+            WriteStringToFile(Base + 'src' + DirectorySeparator + 'components' + DirectorySeparator + MfCompName + '.bv',
+              '<template>' + #10 +
+              '  <div class="mf-remote-card" data-mf-remote="' + MfSlug + '">' + #10 +
+              '    <h3>' + MfPascal + ' Federated Remote</h3>' + #10 +
+              '    <p class="mf-status">Slice Status: {{ statusText }}</p>' + #10 +
+              '    <p class="mf-count">Federated Items: {{ itemsCount }}</p>' + #10 +
+              '    <button class="btn btn-sm btn-primary" @click="bumpCount">Sync Federated State</button>' + #10 +
+              '  </div>' + #10 +
+              '</template>' + #10#10 +
+              '<script uses="BVStore, BVFederation, ' + MfStoreUnit + '">' + #10 +
+              '  data:' + #10 +
+              '    itemsCount: integer = 3;' + #10 +
+              '    statusText: string = ''ready'';' + #10#10 +
+              '  mounted:' + #10 +
+              '  begin' + #10 +
+              '    this.itemsCount := Get' + MfPascal + 'Count;' + #10 +
+              '  end;' + #10#10 +
+              '  methods:' + #10 +
+              '    procedure bumpCount;' + #10 +
+              '    begin' + #10 +
+              '      Increment' + MfPascal + 'Count;' + #10 +
+              '      this.itemsCount := Get' + MfPascal + 'Count;' + #10 +
+              '      this.statusText := ''synced'';' + #10 +
+              '    end;' + #10 +
+              '</script>' + #10#10 +
+              '<style scoped>' + #10 +
+              '  .mf-remote-card { border: 1px solid #38bdf8; border-radius: 10px; padding: 16px; }' + #10 +
+              '  .mf-remote-card h3 { margin-top: 0; color: #0ea5e9; }' + #10 +
+              '</style>' + #10
+            );
+
+            WriteStringToFile(Base + 'src' + DirectorySeparator + 'app.bv',
+              '<template>' + #10 +
+              '  <div class="container py-4">' + #10 +
+              '    <h2>Standalone MF Remote: ' + MfSlug + '</h2>' + #10 +
+              '    <' + MfCompTag + '></' + MfCompTag + '>' + #10 +
+              '  </div>' + #10 +
+              '</template>' + #10#10 +
+              '<script uses="BVStore, BVFederation, ' + MfStoreUnit + '">' + #10 +
+              '  data:' + #10 +
+              '    remoteName: string = ''' + MfSlug + ''';' + #10 +
+              '</script>' + #10
+            );
+
+            WriteStringToFile(Base + 'tests' + DirectorySeparator + 'views' + DirectorySeparator + MfCompName + '.test.pas',
+              'program mf_remote_test;' + #10#10 +
+              '{$mode objfpc}' + #10#10 +
+              'uses JS, Web, BVTestUtils, u' + MfCompName + ';' + #10#10 +
+              'var Wrapper: TWrapper;' + #10#10 +
+              'begin' + #10 +
+              '  Register_u' + MfCompName + ';' + #10 +
+              '  Describe(''MF Remote: ' + MfCompName + ''', procedure' + #10 +
+              '    begin' + #10 +
+              '      It(''mounts exported federated dashboard component'', procedure' + #10 +
+              '        begin' + #10 +
+              '          Wrapper := Mount(''' + MfCompTag + ''');' + #10 +
+              '          Expect(Wrapper.Find(''.mf-remote-card'') <> nil).ToBe(True);' + #10 +
+              '        end);' + #10 +
+              '    end);' + #10 +
+              'end.' + #10
+            );
+            WriteLn('  [+] Configured as Module Federation REMOTE (bv.mf.json + src/stores/' + MfStoreUnit + '.pas)');
+          End
+        Else If IsMFHost Then
+          Begin
+            MfSlug := LowerCase(StringReplace(RealProjectName, '-', '_', [rfReplaceAll]));
+            WriteStringToFile(Base + 'bv.mf.json',
+              '{' + #10 +
+              '  "role": "host",' + #10 +
+              '  "name": "' + MfSlug + '",' + #10 +
+              '  "version": "0.1.0",' + #10 +
+              '  "remotes": {' + #10 +
+              '    "billing": "http://localhost:8082/remoteEntry.js"' + #10 +
+              '  }' + #10 +
+              '}' + #10
+            );
+
+            WriteStringToFile(Base + 'src' + DirectorySeparator + 'app.bv',
+              '<template>' + #10 +
+              '  <div class="bv-mf-shell container py-4">' + #10 +
+              '    <nav class="d-flex gap-3 mb-3 align-items-center">' + #10 +
+              '      <strong>BlaiseVue Federated Shell (' + RealProjectName + ')</strong>' + #10 +
+              '      <a href="#/">Home</a>' + #10 +
+              '      <a href="#/billing">Remote Billing</a>' + #10 +
+              '    </nav>' + #10 +
+              '    <router-view></router-view>' + #10 +
+              '  </div>' + #10 +
+              '</template>' + #10#10 +
+              '<script uses="BVStore, BVFederation">' + #10 +
+              '  created:' + #10 +
+              '  begin' + #10 +
+              '    RegisterRemoteModule(''billing'', ''http://localhost:8082/remoteEntry.js'');' + #10 +
+              '    if GetRouter <> nil then' + #10 +
+              '      GetRouter.AddRoute(''/billing'', RemoteComponent(''billing'', ''BillingDashboard'', ''Start billing remote on port 8082 (bv build && PORT=8082 node bin/dev-server.js)''));' + #10 +
+              '  end;' + #10#10 +
+              '  router:' + #10 +
+              '  routes:' + #10 +
+              '    ''/'': ''home-page'';' + #10 +
+              '    ''/about'': ''about-page'';' + #10 +
+              '</script>' + #10
+            );
+            WriteLn('  [+] Configured as Module Federation HOST shell (bv.mf.json + dynamic route registry)');
+          End;
       End;
 
     // --- Ensure Standalone Infrastructure Files ---
@@ -5481,6 +5740,8 @@ Begin
         Content := GetTemplate('TPL_APP_CFG', 'app.cfg');
         If Pos('-Fusrc/services', Content) = 0 Then
           Content := Content + #10 + '-Fusrc/services';
+        If IsMFRemote And (Pos('-Fusrc/stores', Content) = 0) Then
+          Content := Content + #10 + '-Fusrc/stores';
         WriteStringToFile(Base + 'app.cfg', Content);
       End;
 
@@ -8714,7 +8975,9 @@ If DirectoryExists(PublicPath) Then
 
     CopyDir(PublicPath, DistPath, ['index.html']);
     // Skip index.html as it was already processed
+    ProcessPwaBuildAssets(PublicPath, DistPath, TagName, 'js/main.js?v=' + TagName);
   End;
+  BuildFederationRemoteEntry(DistPath, TagName, False);
 
 // Copy installed libraries from lib/ to dist/lib
 
@@ -16575,7 +16838,9 @@ If DirectoryExists(PublicPath) Then
   Begin
     WriteLn('[3/3] Copying production assets (public/assets/)...');
     CopyDir(PublicPath, DistPath, ['index.html']);
+    ProcessPwaBuildAssets(PublicPath, DistPath, Hash, 'js/main.' + Hash + '.js');
   End;
+BuildFederationRemoteEntry(DistPath, Hash, True);
 
 If DirectoryExists(GetCurrentDir + DirectorySeparator + 'lib') Then
   Begin
@@ -18444,6 +18709,1618 @@ End;
 
 
 
+{ Writes a big-endian 32-bit unsigned integer into a TStream for PNG encoding. }
+Procedure WritePngBE32(S: TStream; V: LongWord);
+Var
+  B: array[0..3] of Byte;
+Begin
+  B[0] := Byte((V shr 24) and $FF);
+  B[1] := Byte((V shr 16) and $FF);
+  B[2] := Byte((V shr 8) and $FF);
+  B[3] := Byte(V and $FF);
+  S.WriteBuffer(B[0], 4);
+End;
+
+{ Computes standard IEEE 802.3 CRC-32 checksum used by PNG chunks. }
+Function ComputePngCrc32(Data: PByte; Len: SizeInt): LongWord;
+Var
+  i: SizeInt;
+  k: Integer;
+  c: LongWord;
+Begin
+  c := $FFFFFFFF;
+  For i := 0 To Len - 1 Do
+    Begin
+      c := c xor Data[i];
+      For k := 0 To 7 Do
+        Begin
+          If (c and 1) <> 0 Then
+            c := (c shr 1) xor $EDB88320
+          Else
+            c := c shr 1;
+        End;
+    End;
+  Result := c xor $FFFFFFFF;
+End;
+
+{ Appends a single PNG chunk (Length + Type + Data + CRC32) to OutStream. }
+Procedure WritePngChunk(OutStream: TStream; Const ChunkType: String; Data: PByte; Len: SizeInt);
+Var
+  Buf: TMemoryStream;
+  Crc: LongWord;
+Begin
+  Buf := TMemoryStream.Create;
+  Try
+    Buf.WriteBuffer(ChunkType[1], 4);
+    If (Len > 0) And (Data <> Nil) Then
+      Buf.WriteBuffer(Data^, Len);
+    Crc := ComputePngCrc32(PByte(Buf.Memory), Buf.Size);
+    WritePngBE32(OutStream, LongWord(Len));
+    OutStream.WriteBuffer(PByte(Buf.Memory)^, Buf.Size);
+    WritePngBE32(OutStream, Crc);
+  Finally
+    Buf.Free;
+  End;
+End;
+
+{ Generates a self-contained RGBA PNG app icon at DestPath (using FPC zstream) with zero external dependencies. }
+Procedure GeneratePwaPngIcon(Const DestPath: String; Size: Integer);
+Var
+  RawRows, ZData, OutFile: TMemoryStream;
+  Comp: TCompressionStream;
+  Ihdr: array[0..12] of Byte;
+  RowBuf: array of Byte;
+  x, y, idx: Integer;
+  nx, ny, distOuter, ax, ay, cornerR: Double;
+  r, g, b, a: Byte;
+  Sig: array[0..7] of Byte;
+  inShield, inInnerV: Boolean;
+Begin
+  ForceDir(ExtractFilePath(DestPath));
+  RawRows := TMemoryStream.Create;
+  ZData := TMemoryStream.Create;
+  OutFile := TMemoryStream.Create;
+  Try
+    SetLength(RowBuf, 1 + Size * 4);
+    cornerR := 0.22;
+    For y := 0 To Size - 1 Do
+      Begin
+        RowBuf[0] := 0; { PNG Filter type 0 (None) }
+        ny := (y + 0.5) / Size;
+        For x := 0 To Size - 1 Do
+          Begin
+            nx := (x + 0.5) / Size;
+            { Normalized distance for rounded-square mask }
+            ax := Abs(nx - 0.5) - (0.5 - cornerR);
+            ay := Abs(ny - 0.5) - (0.5 - cornerR);
+            If (ax > 0) And (ay > 0) Then
+              distOuter := Sqrt(ax * ax + ay * ay) - cornerR
+            Else
+              Begin
+                If ax > ay Then distOuter := ax Else distOuter := ay;
+              End;
+
+            If distOuter > 0.008 Then
+              Begin
+                r := 0; g := 0; b := 0; a := 0;
+              End
+            Else
+              Begin
+                a := 255;
+                If distOuter > -0.025 Then
+                  Begin
+                    { Subtle sky-blue outer rim (#38BDF8) }
+                    r := 56; g := 189; b := 248;
+                  End
+                Else
+                  Begin
+                    { Slate gradient background (#0F172A -> #1E293B) }
+                    r := Byte(15 + Round(ny * 15));
+                    g := Byte(23 + Round(ny * 18));
+                    b := Byte(42 + Round(ny * 17));
+                  End;
+
+                { Stylized geometric Pascal/Vue V-mark centered in icon }
+                inShield := (ny >= 0.24) And (ny <= 0.78) And
+                            (Abs(Abs(nx - 0.5) - (0.76 - ny) * 0.44) <= 0.075);
+                inInnerV := (ny >= 0.24) And (ny <= 0.62) And
+                            (Abs(Abs(nx - 0.5) - (0.60 - ny) * 0.44) <= 0.045);
+
+                If inInnerV Then
+                  Begin
+                    r := 56; g := 189; b := 248; { #38BDF8 }
+                  End
+                Else If inShield Then
+                  Begin
+                    r := 16; g := 185; b := 129; { #10B981 }
+                  End;
+              End;
+
+            idx := 1 + x * 4;
+            RowBuf[idx] := r;
+            RowBuf[idx + 1] := g;
+            RowBuf[idx + 2] := b;
+            RowBuf[idx + 3] := a;
+          End;
+        RawRows.WriteBuffer(RowBuf[0], Length(RowBuf));
+      End;
+
+    Comp := TCompressionStream.Create(clDefault, ZData);
+    Try
+      Comp.WriteBuffer(PByte(RawRows.Memory)^, RawRows.Size);
+    Finally
+      Comp.Free;
+    End;
+
+    { PNG Signature }
+    Sig[0] := $89; Sig[1] := $50; Sig[2] := $4E; Sig[3] := $47;
+    Sig[4] := $0D; Sig[5] := $0A; Sig[6] := $1A; Sig[7] := $0A;
+    OutFile.WriteBuffer(Sig[0], 8);
+
+    { IHDR }
+    Ihdr[0] := Byte((Size shr 24) and $FF);
+    Ihdr[1] := Byte((Size shr 16) and $FF);
+    Ihdr[2] := Byte((Size shr 8) and $FF);
+    Ihdr[3] := Byte(Size and $FF);
+    Ihdr[4] := Ihdr[0]; Ihdr[5] := Ihdr[1]; Ihdr[6] := Ihdr[2]; Ihdr[7] := Ihdr[3];
+    Ihdr[8] := 8;  { Bit depth: 8 }
+    Ihdr[9] := 6;  { Color type: RGBA }
+    Ihdr[10] := 0; { Compression }
+    Ihdr[11] := 0; { Filter }
+    Ihdr[12] := 0; { Interlace }
+    WritePngChunk(OutFile, 'IHDR', @Ihdr[0], 13);
+
+    { IDAT }
+    WritePngChunk(OutFile, 'IDAT', PByte(ZData.Memory), ZData.Size);
+
+    { IEND }
+    WritePngChunk(OutFile, 'IEND', Nil, 0);
+
+    OutFile.Position := 0;
+    OutFile.SaveToFile(DestPath);
+  Finally
+    OutFile.Free;
+    ZData.Free;
+    RawRows.Free;
+  End;
+End;
+
+Function GeneratePwaManifestJson(Const AppName, ShortName, ThemeColor, BgColor: String): String;
+Var
+  SafeName, SafeShort: String;
+Begin
+  SafeName := StringReplace(AppName, '"', '\"', [rfReplaceAll]);
+  SafeShort := StringReplace(ShortName, '"', '\"', [rfReplaceAll]);
+  Result :=
+    '{' + #10 +
+    '  "name": "' + SafeName + '",' + #10 +
+    '  "short_name": "' + SafeShort + '",' + #10 +
+    '  "description": "Universal Reactive App powered by BlaiseVue",' + #10 +
+    '  "start_url": "./",' + #10 +
+    '  "scope": "./",' + #10 +
+    '  "display": "standalone",' + #10 +
+    '  "orientation": "any",' + #10 +
+    '  "background_color": "' + BgColor + '",' + #10 +
+    '  "theme_color": "' + ThemeColor + '",' + #10 +
+    '  "icons": [' + #10 +
+    '    {' + #10 +
+    '      "src": "./icons/icon-192.png",' + #10 +
+    '      "sizes": "192x192",' + #10 +
+    '      "type": "image/png",' + #10 +
+    '      "purpose": "any maskable"' + #10 +
+    '    },' + #10 +
+    '    {' + #10 +
+    '      "src": "./icons/icon-512.png",' + #10 +
+    '      "sizes": "512x512",' + #10 +
+    '      "type": "image/png",' + #10 +
+    '      "purpose": "any maskable"' + #10 +
+    '    }' + #10 +
+    '  ]' + #10 +
+    '}' + #10;
+End;
+
+Function GeneratePwaServiceWorkerJs: String;
+Begin
+  Result :=
+    '// BlaiseVue Service Worker (Cache Tiers + IndexedDB Background Sync + Push)' + #10 +
+    'const RAW_VERSION = ''__BV_PWA_CACHE_VERSION__'';' + #10 +
+    'const CACHE_VERSION = RAW_VERSION.indexOf(''__BV_PWA_'') === 0 ? ''dev'' : RAW_VERSION;' + #10 +
+    'const STATIC_CACHE = ''bv-static-'' + CACHE_VERSION;' + #10 +
+    'const RUNTIME_CACHE = ''bv-runtime-'' + CACHE_VERSION;' + #10 +
+    'const META_CACHE = ''bv-pwa-meta'';' + #10 +
+    'const PRECACHE_URLS = /*__BV_PWA_PRECACHE__*/ [''./'', ''./index.html'', ''./manifest.json''];' + #10 +
+    #10 +
+    'self.addEventListener(''install'', function(event) {' + #10 +
+    '  event.waitUntil(' + #10 +
+    '    caches.open(STATIC_CACHE).then(function(cache) {' + #10 +
+    '      return cache.addAll(PRECACHE_URLS).catch(function() { return Promise.resolve(); });' + #10 +
+    '    }).then(function() { return self.skipWaiting(); })' + #10 +
+    '  );' + #10 +
+    '});' + #10 +
+    #10 +
+    'self.addEventListener(''activate'', function(event) {' + #10 +
+    '  event.waitUntil(' + #10 +
+    '    caches.keys().then(function(keys) {' + #10 +
+    '      return Promise.all(keys.map(function(key) {' + #10 +
+    '        if (key !== STATIC_CACHE && key !== RUNTIME_CACHE && key !== META_CACHE) {' + #10 +
+    '          return caches.delete(key);' + #10 +
+    '        }' + #10 +
+    '        return Promise.resolve(false);' + #10 +
+    '      }));' + #10 +
+    '    }).then(function() { return self.clients.claim(); })' + #10 +
+    '  );' + #10 +
+    '});' + #10 +
+    #10 +
+    'self.addEventListener(''fetch'', function(event) {' + #10 +
+    '  var req = event.request;' + #10 +
+    '  if (!req || req.method !== ''GET'') return;' + #10 +
+    '  var url = new URL(req.url);' + #10 +
+    '  if (url.origin !== self.location.origin) return;' + #10 +
+    #10 +
+    '  var isHtml = req.mode === ''navigate'' || (req.headers.get(''accept'') || '''').indexOf(''text/html'') !== -1;' + #10 +
+    '  if (isHtml) {' + #10 +
+    '    event.respondWith(' + #10 +
+    '      fetch(req).then(function(res) {' + #10 +
+    '        var clone = res.clone();' + #10 +
+    '        caches.open(RUNTIME_CACHE).then(function(c) { c.put(req, clone); });' + #10 +
+    '        return res;' + #10 +
+    '      }).catch(function() {' + #10 +
+    '        return caches.match(req).then(function(hit) { return hit || caches.match(''./index.html''); });' + #10 +
+    '      })' + #10 +
+    '    );' + #10 +
+    '    return;' + #10 +
+    '  }' + #10 +
+    #10 +
+    '  if (url.pathname.indexOf(''/api/'') !== -1) {' + #10 +
+    '    event.respondWith(' + #10 +
+    '      fetch(req).then(function(res) {' + #10 +
+    '        var clone = res.clone();' + #10 +
+    '        caches.open(RUNTIME_CACHE).then(function(c) { c.put(req, clone); });' + #10 +
+    '        return res;' + #10 +
+    '      }).catch(function() { return caches.match(req); })' + #10 +
+    '    );' + #10 +
+    '    return;' + #10 +
+    '  }' + #10 +
+    #10 +
+    '  event.respondWith(' + #10 +
+    '    caches.match(req).then(function(cached) {' + #10 +
+    '      if (cached) return cached;' + #10 +
+    '      return fetch(req).then(function(res) {' + #10 +
+    '        if (res && res.status === 200) {' + #10 +
+    '          var clone = res.clone();' + #10 +
+    '          caches.open(RUNTIME_CACHE).then(function(c) { c.put(req, clone); });' + #10 +
+    '        }' + #10 +
+    '        return res;' + #10 +
+    '      });' + #10 +
+    '    })' + #10 +
+    '  );' + #10 +
+    '});' + #10 +
+    #10 +
+    'function getSyncEndpoint(tableKey) {' + #10 +
+    '  return caches.open(META_CACHE).then(function(cache) {' + #10 +
+    '    return cache.match(''./__bv_sync_meta__'' + (tableKey || ''default'')).then(function(res) {' + #10 +
+    '      return res ? res.json() : null;' + #10 +
+    '    });' + #10 +
+    '  }).then(function(meta) {' + #10 +
+    '    return (meta && meta.endpoint) ? meta.endpoint : ''/api/dataset/apply'';' + #10 +
+    '  }).catch(function() { return ''/api/dataset/apply''; });' + #10 +
+    '}' + #10 +
+    #10 +
+    'function flushDatasetDeltas() {' + #10 +
+    '  return new Promise(function(resolve) {' + #10 +
+    '    if (typeof indexedDB === ''undefined'') { resolve(false); return; }' + #10 +
+    '    var req = indexedDB.open(''bv_offline_db'');' + #10 +
+    '    req.onerror = function() { resolve(false); };' + #10 +
+    '    req.onsuccess = function() {' + #10 +
+    '      var db = req.result;' + #10 +
+    '      if (!db.objectStoreNames.contains(''datasets'')) { db.close(); resolve(false); return; }' + #10 +
+    '      var tx = db.transaction(''datasets'', ''readonly'');' + #10 +
+    '      var store = tx.objectStore(''datasets'');' + #10 +
+    '      var allReq = store.getAll();' + #10 +
+    '      allReq.onerror = function() { db.close(); resolve(false); };' + #10 +
+    '      allReq.onsuccess = function() {' + #10 +
+    '        var items = (allReq.result || []).filter(function(item) {' + #10 +
+    '          return item && Array.isArray(item.delta) && item.delta.length > 0;' + #10 +
+    '        });' + #10 +
+    '        if (items.length === 0) { db.close(); resolve(true); return; }' + #10 +
+    '        Promise.all(items.map(function(item) {' + #10 +
+    '          return getSyncEndpoint(item.key).then(function(ep) {' + #10 +
+    '            return fetch(ep, {' + #10 +
+    '              method: ''POST'',' + #10 +
+    '              headers: { ''Content-Type'': ''application/json'' },' + #10 +
+    '              body: JSON.stringify({ table: item.key || ''default'', delta: item.delta, clientTime: Date.now() })' + #10 +
+    '            }).then(function(resp) {' + #10 +
+    '              if (!resp.ok) throw new Error(''HTTP '' + resp.status);' + #10 +
+    '              return resp.json().catch(function() { return { status: ''ok'' }; });' + #10 +
+    '            }).then(function(json) {' + #10 +
+    '              var syncedCount = item.delta.length;' + #10 +
+    '              item.delta = [];' + #10 +
+    '              item.updatedAt = Date.now();' + #10 +
+    '              var wtx = db.transaction(''datasets'', ''readwrite'');' + #10 +
+    '              wtx.objectStore(''datasets'').put(item);' + #10 +
+    '              return self.clients.matchAll({ type: ''window'', includeUncontrolled: true }).then(function(clients) {' + #10 +
+    '                clients.forEach(function(client) {' + #10 +
+    '                  client.postMessage({ type: ''BV_DATASET_SYNCED'', key: item.key, syncedCount: syncedCount, response: json });' + #10 +
+    '                });' + #10 +
+    '              });' + #10 +
+    '            });' + #10 +
+    '          });' + #10 +
+    '        })).then(function() { db.close(); resolve(true); }).catch(function() { db.close(); resolve(false); });' + #10 +
+    '      };' + #10 +
+    '    };' + #10 +
+    '  });' + #10 +
+    '}' + #10 +
+    #10 +
+    'self.addEventListener(''sync'', function(event) {' + #10 +
+    '  if (event && (event.tag === ''bv-dataset-sync'' || !event.tag)) {' + #10 +
+    '    event.waitUntil(flushDatasetDeltas());' + #10 +
+    '  }' + #10 +
+    '});' + #10 +
+    #10 +
+    'self.addEventListener(''message'', function(event) {' + #10 +
+    '  var data = event && event.data ? event.data : null;' + #10 +
+    '  if (!data) return;' + #10 +
+    '  if (data.type === ''SKIP_WAITING'') {' + #10 +
+    '    self.skipWaiting();' + #10 +
+    '  } else if (data.type === ''BV_PWA_SET_SYNC_CONFIG'' && data.endpoint) {' + #10 +
+    '    event.waitUntil(caches.open(META_CACHE).then(function(cache) {' + #10 +
+    '      return cache.put(''./__bv_sync_meta__'' + (data.table || ''default''), new Response(JSON.stringify({ endpoint: data.endpoint })));' + #10 +
+    '    }));' + #10 +
+    '  } else if (data.type === ''BV_PWA_FLUSH_SYNC'') {' + #10 +
+    '    event.waitUntil(flushDatasetDeltas());' + #10 +
+    '  }' + #10 +
+    '});' + #10 +
+    #10 +
+    'self.addEventListener(''push'', function(event) {' + #10 +
+    '  var payload = { title: ''BlaiseVue'', body: ''New update available'', icon: ''./icons/icon-192.png'', url: ''./'' };' + #10 +
+    '  if (event && event.data) {' + #10 +
+    '    try { Object.assign(payload, event.data.json()); } catch (e) { payload.body = event.data.text(); }' + #10 +
+    '  }' + #10 +
+    '  event.waitUntil(self.registration.showNotification(payload.title, {' + #10 +
+    '    body: payload.body,' + #10 +
+    '    icon: payload.icon,' + #10 +
+    '    data: { url: payload.url || ''./'' }' + #10 +
+    '  }));' + #10 +
+    '});' + #10 +
+    #10 +
+    'self.addEventListener(''notificationclick'', function(event) {' + #10 +
+    '  event.notification.close();' + #10 +
+    '  var targetUrl = (event.notification.data && event.notification.data.url) || ''./'';' + #10 +
+    '  event.waitUntil(self.clients.openWindow(targetUrl));' + #10 +
+    '});' + #10;
+End;
+
+Function InjectPwaHeadTags(Const Html, ThemeColor: String): String;
+Var
+  MetaTags: String;
+Begin
+  Result := Html;
+  MetaTags := '';
+  If Pos('rel="manifest"', LowerCase(Result)) = 0 Then
+    MetaTags := MetaTags + '    <link rel="manifest" href="manifest.json">' + #10;
+  If Pos('name="theme-color"', LowerCase(Result)) = 0 Then
+    MetaTags := MetaTags + '    <meta name="theme-color" content="' + ThemeColor + '">' + #10;
+  If Pos('apple-touch-icon', LowerCase(Result)) = 0 Then
+    MetaTags := MetaTags + '    <link rel="apple-touch-icon" href="icons/icon-192.png">' + #10;
+  If MetaTags <> '' Then
+    Begin
+      If Pos('</head>', LowerCase(Result)) > 0 Then
+        Result := StringReplace(Result, '</head>', MetaTags + '  </head>', [rfIgnoreCase])
+      Else
+        Result := MetaTags + Result;
+    End;
+End;
+
+Function StripPwaHeadTags(Const Html: String): String;
+Var
+  SL: TStringList;
+  i: Integer;
+  L, LowerL: String;
+Begin
+  SL := TStringList.Create;
+  Try
+    SL.Text := Html;
+    For i := SL.Count - 1 DownTo 0 Do
+      Begin
+        L := SL[i];
+        LowerL := LowerCase(L);
+        If (Pos('manifest.json', LowerL) > 0) Or
+           (Pos('name="theme-color"', LowerL) > 0) Or
+           (Pos('apple-touch-icon', LowerL) > 0) Then
+          SL.Delete(i);
+      End;
+    Result := SL.Text;
+  Finally
+    SL.Free;
+  End;
+End;
+
+Procedure ProcessPwaBuildAssets(Const PublicPath, DistPath, CacheTag, MainJsRel: String);
+Var
+  SwPath, SwContent, PrecacheList, IndexPath, IndexHtml, RegScript, ThemeColor: String;
+Begin
+  If (Not FileExists(PublicPath + 'manifest.json')) And
+     (Not FileExists(PublicPath + 'sw.js')) Then
+    Exit;
+
+  SwPath := DistPath + 'sw.js';
+  If FileExists(SwPath) Then
+    Begin
+      SwContent := ReadFileToString(SwPath);
+      PrecacheList := '[''./'', ''./index.html'', ''./manifest.json'', ''./js/rtl.js'', ''./' + MainJsRel + ''']';
+      SwContent := StringReplace(SwContent, '__BV_PWA_CACHE_VERSION__', CacheTag, [rfReplaceAll]);
+      SwContent := StringReplace(SwContent, '/*__BV_PWA_PRECACHE__*/ [''./'', ''./index.html'', ''./manifest.json'']', PrecacheList, [rfReplaceAll]);
+      SwContent := StringReplace(SwContent, '__BV_PWA_PRECACHE__', PrecacheList, [rfReplaceAll]);
+      WriteStringToFile(SwPath, SwContent);
+      WriteLn('  sw.js -> dist/ (cache version ' + CacheTag + ')');
+    End;
+
+  IndexPath := DistPath + 'index.html';
+  If FileExists(IndexPath) Then
+    Begin
+      IndexHtml := ReadFileToString(IndexPath);
+      ThemeColor := '#0F172A';
+      If FileExists(DistPath + 'manifest.json') Then
+        IndexHtml := InjectPwaHeadTags(IndexHtml, ThemeColor);
+
+      If FileExists(SwPath) And (Pos('serviceWorker.register', IndexHtml) = 0) Then
+        Begin
+          RegScript := '    <script>if("serviceWorker"in navigator){window.addEventListener("load",function(){navigator.serviceWorker.register("./sw.js").catch(function(){});});}</script>' + #10;
+          If Pos('</body>', LowerCase(IndexHtml)) > 0 Then
+            IndexHtml := StringReplace(IndexHtml, '</body>', RegScript + '  </body>', [rfIgnoreCase])
+          Else
+            IndexHtml := IndexHtml + RegScript;
+        End;
+
+      WriteStringToFile(IndexPath, IndexHtml);
+    End;
+End;
+
+Procedure CmdPwa(Const SubCmd: String; Const Arg1: String; Const Arg2: String);
+Var
+  PublicPath, IconsPath, IndexPath, IndexHtml, AppName, ShortName, ThemeColor, BgColor: String;
+  PkgObj: TJSONObject;
+  i: Integer;
+  Param: String;
+  ForceYes: Boolean;
+Begin
+  PublicPath := GetCurrentDir + DirectorySeparator + 'public' + DirectorySeparator;
+  IconsPath := PublicPath + 'icons' + DirectorySeparator;
+  IndexPath := PublicPath + 'index.html';
+
+  If (SubCmd = '') Or (SubCmd = 'help') Or (SubCmd = '--help') Or (SubCmd = '-h') Then
+    Begin
+      WriteLn('=== BlaiseVue v' + GetCliVersion + ' Progressive Web App (PWA) Engine ===');
+      WriteLn('Usage:');
+      WriteLn('  bv pwa init [app-name] [--theme-color=#0F172A] [--bg-color=#0F172A]');
+      WriteLn('  bv pwa status');
+      WriteLn('  bv pwa remove [-y]');
+      Exit;
+    End;
+
+  If SubCmd = 'init' Then
+    Begin
+      WriteLn('=== BlaiseVue v' + GetCliVersion + ' PWA Initializer ===');
+      AppName := '';
+      ThemeColor := '#0F172A';
+      BgColor := '#0F172A';
+
+      For i := 3 To ParamCount Do
+        Begin
+          Param := ParamStr(i);
+          If Pos('--theme-color=', Param) = 1 Then
+            ThemeColor := Copy(Param, 15, Length(Param))
+          Else If Pos('--bg-color=', Param) = 1 Then
+            BgColor := Copy(Param, 12, Length(Param))
+          Else If (Copy(Param, 1, 1) <> '-') And (AppName = '') Then
+            AppName := Param;
+        End;
+
+      If AppName = '' Then
+        Begin
+          PkgObj := Nil;
+          If LoadPackageJson(PkgObj) Then
+            Try
+              AppName := Trim(GetJsonString(PkgObj, 'name', ''));
+            Finally
+              PkgObj.Free;
+            End;
+        End;
+      If AppName = '' Then
+        AppName := ExtractFileName(ExcludeTrailingPathDelimiter(GetCurrentDir));
+      If AppName = '' Then
+        AppName := 'BlaiseVue App';
+
+      If Length(AppName) > 12 Then
+        ShortName := Trim(Copy(AppName, 1, 12))
+      Else
+        ShortName := AppName;
+
+      ForceDir(PublicPath);
+      ForceDir(IconsPath);
+      GeneratePwaPngIcon(IconsPath + 'icon-192.png', 192);
+      GeneratePwaPngIcon(IconsPath + 'icon-512.png', 512);
+      WriteLn('  [1/3] Generated public/icons/icon-192.png and icon-512.png');
+
+      WriteStringToFile(PublicPath + 'manifest.json', GeneratePwaManifestJson(AppName, ShortName, ThemeColor, BgColor));
+      WriteLn('  [2/3] Generated public/manifest.json (' + AppName + ')');
+
+      WriteStringToFile(PublicPath + 'sw.js', GeneratePwaServiceWorkerJs);
+      WriteLn('  [3/3] Generated public/sw.js (Tiered Cache + IndexedDB Sync + Push)');
+
+      If FileExists(IndexPath) Then
+        Begin
+          IndexHtml := ReadFileToString(IndexPath);
+          IndexHtml := InjectPwaHeadTags(IndexHtml, ThemeColor);
+          WriteStringToFile(IndexPath, IndexHtml);
+          WriteLn('  [+] Linked manifest.json & theme-color in public/index.html');
+        End;
+
+      WriteLn('');
+      WriteLn('PWA setup complete! Run "bv build" or "bv build --release" to stamp dist/sw.js.');
+      Exit;
+    End;
+
+  If SubCmd = 'status' Then
+    Begin
+      WriteLn('=== BlaiseVue PWA Status ===');
+      If FileExists(PublicPath + 'manifest.json') Then
+        WriteLn('  public/manifest.json      : OK')
+      Else
+        WriteLn('  public/manifest.json      : MISSING (run "bv pwa init")');
+
+      If FileExists(PublicPath + 'sw.js') Then
+        WriteLn('  public/sw.js              : OK')
+      Else
+        WriteLn('  public/sw.js              : MISSING');
+
+      If FileExists(IconsPath + 'icon-192.png') And FileExists(IconsPath + 'icon-512.png') Then
+        WriteLn('  public/icons/*.png        : OK (192x192, 512x512)')
+      Else
+        WriteLn('  public/icons/*.png        : MISSING');
+
+      If FileExists(IndexPath) And (Pos('manifest.json', ReadFileToString(IndexPath)) > 0) Then
+        WriteLn('  public/index.html         : Linked (<link rel="manifest">)')
+      Else
+        WriteLn('  public/index.html         : Not linked');
+
+      If FileExists(GetCurrentDir + DirectorySeparator + 'dist' + DirectorySeparator + 'sw.js') Then
+        WriteLn('  dist/sw.js                : Built & ready')
+      Else
+        WriteLn('  dist/sw.js                : Not built yet');
+      Exit;
+    End;
+
+  If SubCmd = 'remove' Then
+    Begin
+      ForceYes := (LowerCase(Arg1) = '-y') Or (LowerCase(Arg2) = '-y') Or
+                  (LowerCase(Arg1) = '--yes') Or (LowerCase(Arg2) = '--yes');
+      If Not ForceYes Then
+        Begin
+          WriteLn('Removing PWA files from public/...');
+        End;
+      If FileExists(PublicPath + 'manifest.json') Then DeleteFile(PublicPath + 'manifest.json');
+      If FileExists(PublicPath + 'sw.js') Then DeleteFile(PublicPath + 'sw.js');
+      If FileExists(IconsPath + 'icon-192.png') Then DeleteFile(IconsPath + 'icon-192.png');
+      If FileExists(IconsPath + 'icon-512.png') Then DeleteFile(IconsPath + 'icon-512.png');
+      If DirectoryExists(IconsPath) Then RemoveDir(IconsPath);
+      If FileExists(IndexPath) Then
+        WriteStringToFile(IndexPath, StripPwaHeadTags(ReadFileToString(IndexPath)));
+      WriteLn('PWA configuration removed from public/.');
+      Exit;
+    End;
+
+  WriteLn('Unknown pwa subcommand "' + SubCmd + '". Run "bv pwa help" for usage.');
+End;
+
+{ Compiles dist/remoteEntry.js and dist/mf-manifest.json when bv.mf.json configures role=remote. }
+Procedure BuildFederationRemoteEntry(Const DistPath, CacheTag: String; IsProd: Boolean);
+Var
+  MfPath, RawMf, RemoteName, RemoteVer, UsesList, RegCalls, ExposesMapCode: String;
+  PasSrc, RawJs, WrappedJs, DelSafeGenPath, DelSafeFuFlag, ExtraFlags, CmdFlags: String;
+  ManifestJson, ExposesJsonLines, ExposedKey, ExposedTag, UnitName, BaseStore: String;
+  MfData: TJSONData;
+  MfObj, ExposesObj: TJSONObject;
+  Parser: TJSONParser;
+  ExposedUnits, StoreUnits: TStringList;
+  SR: TSearchRec;
+  i, RC: Integer;
+Begin
+  MfPath := GetCurrentDir + DirectorySeparator + 'bv.mf.json';
+  If Not FileExists(MfPath) Then Exit;
+
+  RawMf := ReadFileToString(MfPath);
+  If Trim(RawMf) = '' Then Exit;
+
+  MfObj := Nil;
+  Try
+    Parser := TJSONParser.Create(RawMf, True);
+    Try
+      MfData := Parser.Parse;
+      If (MfData <> Nil) And (MfData is TJSONObject) Then
+        MfObj := TJSONObject(MfData)
+      Else If MfData <> Nil Then
+        MfData.Free;
+    Finally
+      Parser.Free;
+    End;
+  Except
+    Exit;
+  End;
+
+  If MfObj = Nil Then Exit;
+
+  ExposedUnits := TStringList.Create;
+  StoreUnits := TStringList.Create;
+  Try
+    If LowerCase(GetJsonString(MfObj, 'role', '')) <> 'remote' Then Exit;
+    RemoteName := GetJsonString(MfObj, 'name', ExtractFileName(ExcludeTrailingPathDelimiter(GetCurrentDir)));
+    RemoteVer := GetJsonString(MfObj, 'version', '0.1.0');
+
+    { Collect optional src/stores/*.pas so federated BlaiseX slices auto-register }
+    If DirectoryExists('src' + DirectorySeparator + 'stores') Then
+      Begin
+        If FindFirst('src' + DirectorySeparator + 'stores' + DirectorySeparator + '*.pas', faAnyFile, SR) = 0 Then
+          Begin
+            Repeat
+              If (SR.Attr And faDirectory) = 0 Then
+                Begin
+                  BaseStore := ChangeFileExt(SR.Name, '');
+                  If StoreUnits.IndexOf(BaseStore) < 0 Then
+                    StoreUnits.Add(BaseStore);
+                End;
+            Until FindNext(SR) <> 0;
+            FindClose(SR);
+          End;
+      End;
+
+    ExposesMapCode := '  exposesMap := TJSObject.new;' + #10;
+    ExposesJsonLines := '';
+    ExposesObj := Nil;
+    If (MfObj.Find('exposes') <> Nil) And (MfObj.Find('exposes') is TJSONObject) Then
+      ExposesObj := TJSONObject(MfObj.Find('exposes'));
+
+    If ExposesObj <> Nil Then
+      Begin
+        For i := 0 To ExposesObj.Count - 1 Do
+          Begin
+            ExposedKey := ExposesObj.Names[i];
+            ExposedTag := LowerCase(Trim(ExposesObj.Items[i].AsString));
+            If ExposedTag = '' Then
+              ExposedTag := PascalToKebab(ExposedKey);
+
+            ExposesMapCode := ExposesMapCode +
+              '  exposesMap[''' + EscapeQuotes(ExposedKey) + '''] := ''' + EscapeQuotes(ExposedTag) + ''';' + #10;
+
+            If ExposesJsonLines <> '' Then
+              ExposesJsonLines := ExposesJsonLines + ',' + #10;
+            ExposesJsonLines := ExposesJsonLines + '    "' + ExposedKey + '": "' + ExposedTag + '"';
+
+            UnitName := '';
+            If FileExists('generated' + DirectorySeparator + 'u' + ExposedKey + '.pas') Then
+              UnitName := 'u' + ExposedKey
+            Else If FindFirst('generated' + DirectorySeparator + 'u*.pas', faAnyFile, SR) = 0 Then
+              Begin
+                Repeat
+                  If (SR.Attr And faDirectory) = 0 Then
+                    Begin
+                      If Pos('registercomponent(''' + ExposedTag + '''',
+                             LowerCase(ReadFileToString('generated' + DirectorySeparator + SR.Name))) > 0 Then
+                        Begin
+                          UnitName := ChangeFileExt(SR.Name, '');
+                          Break;
+                        End;
+                    End;
+                Until FindNext(SR) <> 0;
+                FindClose(SR);
+              End;
+
+            If (UnitName <> '') And (ExposedUnits.IndexOf(UnitName) < 0) Then
+              ExposedUnits.Add(UnitName);
+          End;
+      End;
+
+    UsesList := 'JS, Web, SysUtils, BVComponents, BVFederation';
+    For i := 0 To StoreUnits.Count - 1 Do
+      UsesList := UsesList + ', ' + StoreUnits[i];
+    For i := 0 To ExposedUnits.Count - 1 Do
+      UsesList := UsesList + ', ' + ExposedUnits[i];
+
+    RegCalls := '';
+    For i := 0 To ExposedUnits.Count - 1 Do
+      RegCalls := RegCalls + '  Register_' + ExposedUnits[i] + ';' + #10;
+
+    PasSrc :=
+      'program remote_entry;' + #10 +
+      '{$mode objfpc}' + #10 +
+      'uses ' + UsesList + ';' + #10#10 +
+      'procedure InitRemoteEntry;' + #10 +
+      'var' + #10 +
+      '  container, exposesMap: TJSObject;' + #10 +
+      'begin' + #10 +
+      RegCalls +
+      ExposesMapCode +
+      '  container := TJSObject.new;' + #10 +
+      '  container[''name''] := ''' + EscapeQuotes(RemoteName) + ''';' + #10 +
+      '  container[''version''] := ''' + EscapeQuotes(RemoteVer) + ''';' + #10 +
+      '  container[''exposes''] := exposesMap;' + #10 +
+      '  asm' + #10 +
+      '    var remoteStyles = [];' + #10 +
+      '    if (window.__BV_MF_CAPTURE_STYLES__ && Array.isArray(window.__BV_MF_CAPTURE_STYLES__)) {' + #10 +
+      '      remoteStyles = window.__BV_MF_CAPTURE_STYLES__.slice();' + #10 +
+      '      window.__BV_MF_CAPTURE_STYLES__.length = 0;' + #10 +
+      '    }' + #10 +
+      '    container[''get''] = function(exposedName) {' + #10 +
+      '      var tag = exposesMap[exposedName] || exposesMap[''./'' + exposedName] || exposedName;' + #10 +
+      '      var key = String(tag || '''').toLowerCase();' + #10 +
+      '      var comp = (window.__BV_CORE__ && window.__BV_CORE__.components) ? window.__BV_CORE__.components[key] : null;' + #10 +
+      '      if (!comp) return null;' + #10 +
+      '      if (typeof comp === ''object'' && !comp.name) comp.name = key;' + #10 +
+      '      return comp;' + #10 +
+      '    };' + #10 +
+      '    container[''unmountStyles''] = function() {' + #10 +
+      '      remoteStyles.forEach(function(el) {' + #10 +
+      '        if (el && el.parentNode) el.parentNode.removeChild(el);' + #10 +
+      '      });' + #10 +
+      '    };' + #10 +
+      '  end;' + #10 +
+      '  RegisterRemoteContainer(''' + EscapeQuotes(RemoteName) + ''', container);' + #10 +
+      'end;' + #10#10 +
+      'begin' + #10 +
+      '  InitRemoteEntry;' + #10 +
+      'end.' + #10;
+
+    WriteStringToFile('generated' + DirectorySeparator + 'remoteEntry.pas', PasSrc);
+
+    DelSafeGenPath := GetCurrentDir + DirectorySeparator + '.blaisevue' + DirectorySeparator + 'generated';
+    If DirectoryExists(DelSafeGenPath) Then
+      DelSafeFuFlag := ' -Fu"' + DelSafeGenPath + '"'
+    Else
+      DelSafeFuFlag := '';
+
+    ExtraFlags := '';
+    If IsProd Then
+      ExtraFlags := ' -dPRODUCTION';
+
+    {$IFDEF WINDOWS}
+    CmdFlags := '@app.cfg -Fu"' + GetCorePath + '" -Fu"' + GetPas2JSLibPath + '" -Fu"generated"' +
+                DelSafeFuFlag + BuildExtraPascalFuFlags(GetCurrentDir, True) + ExtraFlags +
+                ' generated/remoteEntry.pas -o' + DistPath + 'remoteEntry.raw.js';
+    {$ELSE}
+    CmdFlags := '@app.cfg -Fu' + GetCorePath + ' -Fu' + GetPas2JSLibPath + ' -Fugenerated' +
+                DelSafeFuFlag + BuildExtraPascalFuFlags(GetCurrentDir, False) + ExtraFlags +
+                ' generated/remoteEntry.pas -o' + DistPath + 'remoteEntry.raw.js';
+    {$ENDIF}
+
+    RC := ExecuteProcess(GetPas2JSPath, CmdFlags);
+    If (RC <> 0) Or (Not FileExists(DistPath + 'remoteEntry.raw.js')) Then
+      Begin
+        WriteLn('  [WARNING] remoteEntry.pas compilation failed (code ', RC, ').');
+        Exit;
+      End;
+
+    RawJs := ReadFileToString(DistPath + 'remoteEntry.raw.js');
+    DeleteFile(DistPath + 'remoteEntry.raw.js');
+
+    WrappedJs :=
+      '/* BlaiseVue Module Federation Remote Entry: ' + RemoteName + ' v' + RemoteVer + ' (' + CacheTag + ') */' + #10 +
+      '(function(global) {' + #10 +
+      '  var REMOTE_NAME = "' + RemoteName + '";' + #10 +
+      '  var hostRtl = global.rtl;' + #10 +
+      '  var hostPas = global.pas;' + #10 +
+      '  if (!hostRtl || !hostPas) {' + #10 +
+      '    throw new Error("[BVFederation] Host rtl.js / pas kernel must load before remoteEntry.js");' + #10 +
+      '  }' + #10 +
+      '  var SHARED_UNITS = {' + #10 +
+      '    System:1, JS:1, Web:1, SysUtils:1, Classes:1, Types:1, Math:1,' + #10 +
+      '    StrUtils:1, DateUtils:1, Contnrs:1, RtlConsts:1, TypInfo:1,' + #10 +
+      '    BVReactivity:1, BVComponents:1, BVCompiler:1, BVStore:1, BVFSM:1,' + #10 +
+      '    BVMiddleware:1, BVStoreHistory:1, BVRouting:1, BlaiseVue:1,' + #10 +
+      '    BVFederation:1, BVPascalDX:1, BVDataSet:1, BVRpc:1, BVPwa:1,' + #10 +
+      '    BVAuth:1, BVClient:1, BVTheme:1, BVI18n:1, BVValidation:1,' + #10 +
+      '    BVWasm:1, BVMobile:1, BVDesktop:1, BlaiseIonic:1, BlaiseReports:1, BVDevTools:1' + #10 +
+      '  };' + #10 +
+      '  var remotePas = { $libimports: hostPas.$libimports || {} };' + #10 +
+      '  var pas = new Proxy(remotePas, {' + #10 +
+      '    get: function(target, prop) { return Object.prototype.hasOwnProperty.call(target, prop) ? target[prop] : hostPas[prop]; },' + #10 +
+      '    set: function(target, prop, val) { target[prop] = val; return true; },' + #10 +
+      '    has: function(target, prop) { return Object.prototype.hasOwnProperty.call(target, prop) || (prop in hostPas); }' + #10 +
+      '  });' + #10 +
+      '  var rtl = Object.create(hostRtl);' + #10 +
+      '  rtl.module = function(module_name, intfuseslist, intfcode, impluseslist) {' + #10 +
+      '    if (SHARED_UNITS[module_name] && hostPas[module_name]) return;' + #10 +
+      '    var r = Object.create(hostRtl.tSectionRTTI);' + #10 +
+      '    var module = r.$module = remotePas[module_name] = {' + #10 +
+      '      $name: module_name, $intfuseslist: intfuseslist, $impluseslist: impluseslist,' + #10 +
+      '      $state: hostRtl.m_loading, $intfcode: intfcode, $implcode: null, $impl: null, $rtti: r' + #10 +
+      '    };' + #10 +
+      '    if (impluseslist) module.$impl = { $module: module, $rtti: r };' + #10 +
+      '  };' + #10 +
+      '  rtl.loaduseslist = function(module, useslist, fn) {' + #10 +
+      '    if (!useslist) return;' + #10 +
+      '    for (var i = 0; i < useslist.length; i++) {' + #10 +
+      '      var unitname = useslist[i];' + #10 +
+      '      var dep = pas[unitname];' + #10 +
+      '      if (!dep) throw new Error(''BVFederation remote "'' + REMOTE_NAME + ''" missing dependency: '' + unitname);' + #10 +
+      '      fn(dep);' + #10 +
+      '    }' + #10 +
+      '  };' + #10 +
+      '  rtl.loadintf = function(module) {' + #10 +
+      '    if (!module || module.$state >= hostRtl.m_intf_loaded) return;' + #10 +
+      '    if (module.$state === hostRtl.m_loading_intf) return;' + #10 +
+      '    module.$state = hostRtl.m_loading_intf;' + #10 +
+      '    rtl.loaduseslist(module, module.$intfuseslist, rtl.loadintf);' + #10 +
+      '    module.$intfcode(module.$intfuseslist);' + #10 +
+      '    module.$state = hostRtl.m_intf_loaded;' + #10 +
+      '  };' + #10 +
+      '  rtl.loadimpl = function(module) {' + #10 +
+      '    if (!module || module.$state >= hostRtl.m_loading_impl) return;' + #10 +
+      '    rtl.loadintf(module);' + #10 +
+      '    module.$state = hostRtl.m_loading_impl;' + #10 +
+      '    rtl.loaduseslist(module, module.$impluseslist, rtl.loadintf);' + #10 +
+      '    rtl.loaduseslist(module, module.$intfuseslist, rtl.loadimpl);' + #10 +
+      '    rtl.loaduseslist(module, module.$impluseslist, rtl.loadimpl);' + #10 +
+      '    if (typeof module.$implcode === "function") module.$implcode(module.$impluseslist);' + #10 +
+      '    module.$state = hostRtl.m_initializing;' + #10 +
+      '    if (typeof module.$init === "function") module.$init();' + #10 +
+      '    module.$state = hostRtl.m_initialized;' + #10 +
+      '  };' + #10 +
+      '  rtl.run = function(module_name) {' + #10 +
+      '    if (!hostRtl.tTypeInfo && typeof hostRtl.initRTTI === "function") { try { hostRtl.initRTTI(); } catch (e) {} }' + #10 +
+      '    var mod = remotePas[module_name || "program"];' + #10 +
+      '    if (!mod) throw new Error(''Remote entry module "'' + module_name + ''" missing'');' + #10 +
+      '    rtl.loadintf(mod);' + #10 +
+      '    rtl.loadimpl(mod);' + #10 +
+      '    if (typeof mod.$main === "function") return mod.$main();' + #10 +
+      '  };' + #10 +
+      '  var capturedStyles = [];' + #10 +
+      '  global.__BV_MF_CAPTURE_STYLES__ = capturedStyles;' + #10 +
+      '  var origHeadAppend = (typeof document !== "undefined" && document.head && typeof document.head.appendChild === "function")' + #10 +
+      '    ? document.head.appendChild.bind(document.head) : null;' + #10 +
+      '  if (origHeadAppend) {' + #10 +
+      '    document.head.appendChild = function(node) {' + #10 +
+      '      if (node && node.tagName && String(node.tagName).toLowerCase() === "style") {' + #10 +
+      '        try { node.setAttribute("data-bv-mf-remote", REMOTE_NAME); } catch (e) {}' + #10 +
+      '        capturedStyles.push(node);' + #10 +
+      '      }' + #10 +
+      '      return origHeadAppend(node);' + #10 +
+      '    };' + #10 +
+      '  }' + #10 +
+      '  try {' + #10 +
+      RawJs + #10 +
+      '    rtl.run("program");' + #10 +
+      '  } finally {' + #10 +
+      '    if (origHeadAppend && document.head) { document.head.appendChild = origHeadAppend; }' + #10 +
+      '  }' + #10 +
+      '})(typeof window !== "undefined" ? window : globalThis);' + #10;
+
+    WriteStringToFile(DistPath + 'remoteEntry.js', WrappedJs);
+
+    ManifestJson :=
+      '{' + #10 +
+      '  "name": "' + RemoteName + '",' + #10 +
+      '  "version": "' + RemoteVer + '",' + #10 +
+      '  "entry": "./remoteEntry.js",' + #10 +
+      '  "exposes": {' + #10 +
+      ExposesJsonLines + #10 +
+      '  },' + #10 +
+      '  "buildTag": "' + CacheTag + '"' + #10 +
+      '}' + #10;
+    WriteStringToFile(DistPath + 'mf-manifest.json', ManifestJson);
+    WriteLn('  remoteEntry.js -> dist/ (Module Federation remote: ' + RemoteName + ')');
+  Finally
+    ExposedUnits.Free;
+    StoreUnits.Free;
+    MfObj.Free;
+  End;
+End;
+
+Procedure CmdMF(Const SubCmd: String);
+Var
+  MfPath, RawMf, DistEntry, DistManifest: String;
+Begin
+  MfPath := GetCurrentDir + DirectorySeparator + 'bv.mf.json';
+  DistEntry := GetCurrentDir + DirectorySeparator + 'dist' + DirectorySeparator + 'remoteEntry.js';
+  DistManifest := GetCurrentDir + DirectorySeparator + 'dist' + DirectorySeparator + 'mf-manifest.json';
+
+  If (SubCmd = '') Or (SubCmd = 'status') Then
+    Begin
+      WriteLn('=== BlaiseVue Module Federation Status ===');
+      If FileExists(MfPath) Then
+        WriteLn('  bv.mf.json                : OK')
+      Else
+        WriteLn('  bv.mf.json                : MISSING (create with "bv create <app> --mf-host|--mf-remote")');
+
+      If FileExists(DistEntry) Then
+        WriteLn('  dist/remoteEntry.js       : Built & ready')
+      Else
+        WriteLn('  dist/remoteEntry.js       : Not built / Host shell');
+
+      If FileExists(DistManifest) Then
+        WriteLn('  dist/mf-manifest.json     : Built & ready')
+      Else
+        WriteLn('  dist/mf-manifest.json     : Not emitted');
+      Exit;
+    End;
+
+  If SubCmd = 'manifest' Then
+    Begin
+      If FileExists(DistManifest) Then
+        WriteLn(ReadFileToString(DistManifest))
+      Else If FileExists(MfPath) Then
+        WriteLn(ReadFileToString(MfPath))
+      Else
+        WriteLn('No bv.mf.json or dist/mf-manifest.json found in current directory.');
+      Exit;
+    End;
+
+  WriteLn('Usage: bv mf <status|manifest>');
+End;
+
+{ Returns file size in bytes using FindFirst cleanly without opening file handles. }
+Function GetEdgeFileSize(Const FilePath: String): Int64;
+Var
+  SR: TSearchRec;
+Begin
+  Result := 0;
+  If FindFirst(FilePath, faAnyFile, SR) = 0 Then
+    Begin
+      Result := SR.Size;
+      FindClose(SR);
+    End;
+End;
+
+{ Scaffolds, compiles (wasm32-wasi or native fallback), runs, and deploys BlaiseEdge serverless microservices (bv edge). }
+Procedure CmdEdge(Const SubCmd: String; Const Arg1: String; Const Arg2: String);
+Var
+  EdgeDir, EdgeDistDir, EdgeBuildDir, ManifestPath, RuntimePasPath, ServerPasPath: String;
+  WasmOut, NativeOut, EdgeName, Provider, PortStr, CrossExe, CrossSrc, FpcExe, FpcVer, FpcSrc: String;
+  CurA, OptFlag, ConfigPath, DeployCmd, TargetLabel, OutText: String;
+  IsRelease, StrictWasm, ForceNative, DryRun, ForceYes, HasCross: Boolean;
+  i, RC, SizeBytes: Integer;
+  EdgeRuntimeSrc, EdgeServerSrc, JsonOut: String;
+Begin
+  EdgeDir := GetCurrentDir + DirectorySeparator + 'server-edge';
+  EdgeDistDir := GetCurrentDir + DirectorySeparator + 'dist' + DirectorySeparator + 'edge';
+  EdgeBuildDir := EdgeDir + DirectorySeparator + '.build';
+  RuntimePasPath := EdgeDir + DirectorySeparator + 'uBVEdgeRuntime.pas';
+  ServerPasPath := EdgeDir + DirectorySeparator + 'server.pas';
+  ManifestPath := EdgeDistDir + DirectorySeparator + 'edge-manifest.json';
+  WasmOut := EdgeDistDir + DirectorySeparator + 'server.wasm';
+  {$IFDEF WINDOWS}
+  NativeOut := EdgeDistDir + DirectorySeparator + 'server-native.exe';
+  {$ELSE}
+  NativeOut := EdgeDistDir + DirectorySeparator + 'server-native';
+  {$ENDIF}
+
+  If (SubCmd = '') Or (SubCmd = 'help') Or (SubCmd = '--help') Or (SubCmd = '-h') Then
+    Begin
+      WriteLn('=== BlaiseVue v' + GetCliVersion + ' Serverless Edge Engine (BlaiseEdge / WASI) ===');
+      WriteLn('Usage:');
+      WriteLn('  bv edge init [name] [--provider=cloudflare|fastly|all]');
+      WriteLn('  bv edge build [--release|--debug] [--strict-wasm] [--native]');
+      WriteLn('  bv edge run [--port <p>]');
+      WriteLn('  bv edge deploy [--provider=cloudflare|fastly] [--dry-run]');
+      WriteLn('  bv edge status');
+      WriteLn('  bv edge remove [-y]');
+      Exit;
+    End;
+
+  If SubCmd = 'init' Then
+    Begin
+      EdgeName := '';
+      Provider := 'all';
+      For i := 3 To ParamCount Do
+        Begin
+          CurA := LowerCase(ParamStr(i));
+          If Pos('--provider=', CurA) = 1 Then
+            Provider := Copy(CurA, 12, MaxInt)
+          Else If (Copy(ParamStr(i), 1, 1) <> '-') And (EdgeName = '') Then
+            EdgeName := ParamStr(i);
+        End;
+      If (EdgeName = '') And (Arg1 <> '') And (Copy(Arg1, 1, 1) <> '-') Then
+        EdgeName := Arg1;
+      If EdgeName = '' Then
+        EdgeName := ExtractFileName(ExcludeTrailingPathDelimiter(GetCurrentDir));
+      If EdgeName = '' Then EdgeName := 'blaise-edge-api';
+      EdgeName := LowerCase(StringReplace(EdgeName, '_', '-', [rfReplaceAll]));
+
+      ForceDir(EdgeDir);
+
+      EdgeRuntimeSrc :=
+        'unit uBVEdgeRuntime;' + #10#10 +
+        '{$mode objfpc}{$H+}' + #10 +
+        '{$modeswitch advancedrecords}' + #10#10 +
+        'interface' + #10#10 +
+        'uses SysUtils, Classes, StrUtils;' + #10#10 +
+        'type' + #10 +
+        '  TBVEdgeRequest = record' + #10 +
+        '    Method: string;' + #10 +
+        '    Path: string;' + #10 +
+        '    Query: string;' + #10 +
+        '    Body: string;' + #10 +
+        '    RemoteAddr: string;' + #10 +
+        '    Params: TStringList;' + #10 +
+        '    Function GetParam(Const AName: String; Const DefaultVal: String = ''''): string;' + #10 +
+        '    Function JsonField(Const AKey: String; Const DefaultVal: String = ''''): string;' + #10 +
+        '  end;' + #10#10 +
+        '  TBVEdgeResponse = record' + #10 +
+        '    Status: Integer;' + #10 +
+        '    ContentType: string;' + #10 +
+        '    Body: string;' + #10 +
+        '    Procedure Json(Code: Integer; Const RawJson: String);' + #10 +
+        '    Procedure Text(Code: Integer; Const Msg: String);' + #10 +
+        '    Procedure ErrorJson(Code: Integer; Const Msg: String);' + #10 +
+        '  end;' + #10#10 +
+        '  TBVEdgeHandler = Procedure(Const Req: TBVEdgeRequest; var Resp: TBVEdgeResponse);' + #10#10 +
+        '  TBVEdgeRouteEntry = record' + #10 +
+        '    Method: string;' + #10 +
+        '    Pattern: string;' + #10 +
+        '    Handler: TBVEdgeHandler;' + #10 +
+        '  end;' + #10#10 +
+        '  TBVEdgeRpcEntry = record' + #10 +
+        '    FullMethod: string;' + #10 +
+        '    Handler: TBVEdgeHandler;' + #10 +
+        '  end;' + #10#10 +
+        '  TBVEdgeApp = class' + #10 +
+        '  private' + #10 +
+        '    FRoutes: array of TBVEdgeRouteEntry;' + #10 +
+        '    FRpcRoutes: array of TBVEdgeRpcEntry;' + #10 +
+        '    Function MatchRoutePattern(Const Pattern, ActualPath: String; Params: TStringList): Boolean;' + #10 +
+        '  public' + #10 +
+        '    Constructor Create;' + #10 +
+        '    Procedure Route(Const AMethod, APattern: String; AHandler: TBVEdgeHandler);' + #10 +
+        '    Procedure Get(Const APattern: String; AHandler: TBVEdgeHandler);' + #10 +
+        '    Procedure Post(Const APattern: String; AHandler: TBVEdgeHandler);' + #10 +
+        '    Procedure Put(Const APattern: String; AHandler: TBVEdgeHandler);' + #10 +
+        '    Procedure Delete(Const APattern: String; AHandler: TBVEdgeHandler);' + #10 +
+        '    Procedure RegisterRpcService(Const AServiceName, AMethodName: String; AHandler: TBVEdgeHandler);' + #10 +
+        '    Function HandleEnvelope(Const RawEnvelope: String): string;' + #10 +
+        '    Procedure RunWasiStdio;' + #10 +
+        '  end;' + #10#10 +
+        'Function EdgeJsonEscape(Const S: String): string;' + #10 +
+        'Function EdgeJsonExtractString(Const JsonStr, Key: String): string;' + #10#10 +
+        'implementation' + #10#10 +
+        'Function EdgeJsonEscape(Const S: String): string;' + #10 +
+        'var' + #10 +
+        '  i: Integer;' + #10 +
+        '  Ch: Char;' + #10 +
+        'begin' + #10 +
+        '  Result := '''';' + #10 +
+        '  for i := 1 to Length(S) do' + #10 +
+        '  begin' + #10 +
+        '    Ch := S[i];' + #10 +
+        '    case Ch of' + #10 +
+        '      ''"'': Result := Result + ''\"'';' + #10 +
+        '      ''\'': Result := Result + ''\\'';' + #10 +
+        '      #8:  Result := Result + ''\b'';' + #10 +
+        '      #9:  Result := Result + ''\t'';' + #10 +
+        '      #10: Result := Result + ''\n'';' + #10 +
+        '      #12: Result := Result + ''\f'';' + #10 +
+        '      #13: Result := Result + ''\r'';' + #10 +
+        '      else Result := Result + Ch;' + #10 +
+        '    end;' + #10 +
+        '  end;' + #10 +
+        'end;' + #10#10 +
+        'Function EdgeJsonExtractString(Const JsonStr, Key: String): string;' + #10 +
+        'var' + #10 +
+        '  i, L: Integer;' + #10 +
+        '  CurKey, ValStr: string;' + #10 +
+        '  function ReadJsonString(var PosIdx: Integer): string;' + #10 +
+        '  var' + #10 +
+        '    Esc: Boolean;' + #10 +
+        '    C: Char;' + #10 +
+        '  begin' + #10 +
+        '    Result := '''';' + #10 +
+        '    Inc(PosIdx);' + #10 +
+        '    Esc := False;' + #10 +
+        '    while PosIdx <= L do' + #10 +
+        '    begin' + #10 +
+        '      C := JsonStr[PosIdx];' + #10 +
+        '      if Esc then' + #10 +
+        '      begin' + #10 +
+        '        case C of' + #10 +
+        '          ''n'': Result := Result + #10;' + #10 +
+        '          ''r'': Result := Result + #13;' + #10 +
+        '          ''t'': Result := Result + #9;' + #10 +
+        '          ''"'': Result := Result + ''"'';' + #10 +
+        '          ''\'': Result := Result + ''\'';' + #10 +
+        '          ''/'': Result := Result + ''/'';' + #10 +
+        '          else Result := Result + C;' + #10 +
+        '        end;' + #10 +
+        '        Esc := False;' + #10 +
+        '      end else if C = ''\'' then' + #10 +
+        '        Esc := True' + #10 +
+        '      else if C = ''"'' then' + #10 +
+        '      begin' + #10 +
+        '        Inc(PosIdx);' + #10 +
+        '        Exit;' + #10 +
+        '      end else' + #10 +
+        '        Result := Result + C;' + #10 +
+        '      Inc(PosIdx);' + #10 +
+        '    end;' + #10 +
+        '  end;' + #10 +
+        'begin' + #10 +
+        '  Result := '''';' + #10 +
+        '  L := Length(JsonStr);' + #10 +
+        '  i := 1;' + #10 +
+        '  while i <= L do' + #10 +
+        '  begin' + #10 +
+        '    if JsonStr[i] = ''"'' then' + #10 +
+        '    begin' + #10 +
+        '      CurKey := ReadJsonString(i);' + #10 +
+        '      while (i <= L) and (JsonStr[i] in ['' '', #9, #10, #13]) do Inc(i);' + #10 +
+        '      if (i <= L) and (JsonStr[i] = '':'') then' + #10 +
+        '      begin' + #10 +
+        '        Inc(i);' + #10 +
+        '        while (i <= L) and (JsonStr[i] in ['' '', #9, #10, #13]) do Inc(i);' + #10 +
+        '        if CurKey = Key then' + #10 +
+        '        begin' + #10 +
+        '          if (i <= L) and (JsonStr[i] = ''"'') then' + #10 +
+        '            Exit(ReadJsonString(i))' + #10 +
+        '          else begin' + #10 +
+        '            ValStr := '''';' + #10 +
+        '            while (i <= L) and not (JsonStr[i] in ['','', ''}'', '']'', '' '', #9, #10, #13]) do' + #10 +
+        '            begin' + #10 +
+        '              ValStr := ValStr + JsonStr[i];' + #10 +
+        '              Inc(i);' + #10 +
+        '            end;' + #10 +
+        '            Exit(ValStr);' + #10 +
+        '          end;' + #10 +
+        '        end;' + #10 +
+        '      end;' + #10 +
+        '    end else Inc(i);' + #10 +
+        '  end;' + #10 +
+        'end;' + #10#10 +
+        'Function TBVEdgeRequest.GetParam(Const AName: String; Const DefaultVal: String): string;' + #10 +
+        'begin' + #10 +
+        '  if Params = nil then Exit(DefaultVal);' + #10 +
+        '  Result := Params.Values[AName];' + #10 +
+        '  if Result = '''' then Result := DefaultVal;' + #10 +
+        'end;' + #10#10 +
+        'Function TBVEdgeRequest.JsonField(Const AKey: String; Const DefaultVal: String): string;' + #10 +
+        'begin' + #10 +
+        '  Result := EdgeJsonExtractString(Body, AKey);' + #10 +
+        '  if Result = '''' then Result := DefaultVal;' + #10 +
+        'end;' + #10#10 +
+        'Procedure TBVEdgeResponse.Json(Code: Integer; Const RawJson: String);' + #10 +
+        'begin' + #10 +
+        '  Status := Code;' + #10 +
+        '  ContentType := ''application/json; charset=utf-8'';' + #10 +
+        '  Body := RawJson;' + #10 +
+        'end;' + #10#10 +
+        'Procedure TBVEdgeResponse.Text(Code: Integer; Const Msg: String);' + #10 +
+        'begin' + #10 +
+        '  Status := Code;' + #10 +
+        '  ContentType := ''text/plain; charset=utf-8'';' + #10 +
+        '  Body := Msg;' + #10 +
+        'end;' + #10#10 +
+        'Procedure TBVEdgeResponse.ErrorJson(Code: Integer; Const Msg: String);' + #10 +
+        'begin' + #10 +
+        '  Json(Code, ''{"error":"'' + EdgeJsonEscape(Msg) + ''"}'');' + #10 +
+        'end;' + #10#10 +
+        'Constructor TBVEdgeApp.Create;' + #10 +
+        'begin' + #10 +
+        '  SetLength(FRoutes, 0);' + #10 +
+        '  SetLength(FRpcRoutes, 0);' + #10 +
+        'end;' + #10#10 +
+        'Procedure TBVEdgeApp.Route(Const AMethod, APattern: String; AHandler: TBVEdgeHandler);' + #10 +
+        'var' + #10 +
+        '  n: Integer;' + #10 +
+        'begin' + #10 +
+        '  n := Length(FRoutes);' + #10 +
+        '  SetLength(FRoutes, n + 1);' + #10 +
+        '  FRoutes[n].Method := UpperCase(Trim(AMethod));' + #10 +
+        '  FRoutes[n].Pattern := Trim(APattern);' + #10 +
+        '  FRoutes[n].Handler := AHandler;' + #10 +
+        'end;' + #10#10 +
+        'Procedure TBVEdgeApp.Get(Const APattern: String; AHandler: TBVEdgeHandler);' + #10 +
+        'begin Route(''GET'', APattern, AHandler); end;' + #10#10 +
+        'Procedure TBVEdgeApp.Post(Const APattern: String; AHandler: TBVEdgeHandler);' + #10 +
+        'begin Route(''POST'', APattern, AHandler); end;' + #10#10 +
+        'Procedure TBVEdgeApp.Put(Const APattern: String; AHandler: TBVEdgeHandler);' + #10 +
+        'begin Route(''PUT'', APattern, AHandler); end;' + #10#10 +
+        'Procedure TBVEdgeApp.Delete(Const APattern: String; AHandler: TBVEdgeHandler);' + #10 +
+        'begin Route(''DELETE'', APattern, AHandler); end;' + #10#10 +
+        'Procedure TBVEdgeApp.RegisterRpcService(Const AServiceName, AMethodName: String; AHandler: TBVEdgeHandler);' + #10 +
+        'var' + #10 +
+        '  n: Integer;' + #10 +
+        '  full: string;' + #10 +
+        'begin' + #10 +
+        '  full := AServiceName + ''.'' + AMethodName;' + #10 +
+        '  n := Length(FRpcRoutes);' + #10 +
+        '  SetLength(FRpcRoutes, n + 1);' + #10 +
+        '  FRpcRoutes[n].FullMethod := LowerCase(full);' + #10 +
+        '  FRpcRoutes[n].Handler := AHandler;' + #10 +
+        '  Post(''/api/rpc/'' + full, AHandler);' + #10 +
+        'end;' + #10#10 +
+        'Function TBVEdgeApp.MatchRoutePattern(Const Pattern, ActualPath: String; Params: TStringList): Boolean;' + #10 +
+        'var' + #10 +
+        '  PatParts, ActParts: TStringList;' + #10 +
+        '  i: Integer;' + #10 +
+        '  P, A: string;' + #10 +
+        'begin' + #10 +
+        '  Result := False;' + #10 +
+        '  if Params <> nil then Params.Clear;' + #10 +
+        '  if Pattern = ActualPath then Exit(True);' + #10 +
+        '  PatParts := TStringList.Create;' + #10 +
+        '  ActParts := TStringList.Create;' + #10 +
+        '  try' + #10 +
+        '    PatParts.StrictDelimiter := True;' + #10 +
+        '    PatParts.Delimiter := ''/'';' + #10 +
+        '    PatParts.DelimitedText := Trim(Pattern);' + #10 +
+        '    ActParts.StrictDelimiter := True;' + #10 +
+        '    ActParts.Delimiter := ''/'';' + #10 +
+        '    ActParts.DelimitedText := Trim(ActualPath);' + #10 +
+        '    if PatParts.Count <> ActParts.Count then Exit(False);' + #10 +
+        '    for i := 0 to PatParts.Count - 1 do' + #10 +
+        '    begin' + #10 +
+        '      P := PatParts[i];' + #10 +
+        '      A := ActParts[i];' + #10 +
+        '      if (Length(P) > 1) and (P[1] = '':'') then' + #10 +
+        '      begin' + #10 +
+        '        if Params <> nil then Params.Values[Copy(P, 2, MaxInt)] := A;' + #10 +
+        '      end else if P <> A then Exit(False);' + #10 +
+        '    end;' + #10 +
+        '    Result := True;' + #10 +
+        '  finally' + #10 +
+        '    PatParts.Free;' + #10 +
+        '    ActParts.Free;' + #10 +
+        '  end;' + #10 +
+        'end;' + #10#10 +
+        'Function TBVEdgeApp.HandleEnvelope(Const RawEnvelope: String): string;' + #10 +
+        'var' + #10 +
+        '  Req: TBVEdgeRequest;' + #10 +
+        '  Resp: TBVEdgeResponse;' + #10 +
+        '  i: Integer;' + #10 +
+        '  Matched: Boolean;' + #10 +
+        '  RpcTarget: string;' + #10 +
+        'begin' + #10 +
+        '  Req.Method := UpperCase(EdgeJsonExtractString(RawEnvelope, ''method''));' + #10 +
+        '  if Req.Method = '''' then Req.Method := ''GET'';' + #10 +
+        '  Req.Path := EdgeJsonExtractString(RawEnvelope, ''path'');' + #10 +
+        '  if Req.Path = '''' then Req.Path := ''/'';' + #10 +
+        '  Req.Query := EdgeJsonExtractString(RawEnvelope, ''query'');' + #10 +
+        '  Req.Body := EdgeJsonExtractString(RawEnvelope, ''body'');' + #10 +
+        '  Req.RemoteAddr := EdgeJsonExtractString(RawEnvelope, ''remoteAddr'');' + #10 +
+        '  Req.Params := TStringList.Create;' + #10 +
+        '  Resp.Status := 404;' + #10 +
+        '  Resp.ContentType := ''application/json; charset=utf-8'';' + #10 +
+        '  Resp.Body := ''{"error":"Route not found","method":"'' + EdgeJsonEscape(Req.Method) + ''","path":"'' + EdgeJsonEscape(Req.Path) + ''"}'';' + #10 +
+        '  try' + #10 +
+        '    Matched := False;' + #10 +
+        '    for i := 0 to High(FRoutes) do' + #10 +
+        '    begin' + #10 +
+        '      if ((FRoutes[i].Method = Req.Method) or (FRoutes[i].Method = ''*'')) and MatchRoutePattern(FRoutes[i].Pattern, Req.Path, Req.Params) then' + #10 +
+        '      begin' + #10 +
+        '        Matched := True;' + #10 +
+        '        if FRoutes[i].Handler <> nil then FRoutes[i].Handler(Req, Resp);' + #10 +
+        '        Break;' + #10 +
+        '      end;' + #10 +
+        '    end;' + #10 +
+        '    if (not Matched) and (Req.Method = ''POST'') and (Req.Path = ''/api/rpc'') then' + #10 +
+        '    begin' + #10 +
+        '      RpcTarget := LowerCase(EdgeJsonExtractString(Req.Body, ''method''));' + #10 +
+        '      for i := 0 to High(FRpcRoutes) do' + #10 +
+        '      begin' + #10 +
+        '        if FRpcRoutes[i].FullMethod = RpcTarget then' + #10 +
+        '        begin' + #10 +
+        '          Matched := True;' + #10 +
+        '          if FRpcRoutes[i].Handler <> nil then FRpcRoutes[i].Handler(Req, Resp);' + #10 +
+        '          Break;' + #10 +
+        '        end;' + #10 +
+        '      end;' + #10 +
+        '    end;' + #10 +
+        '    Result := ''{"status":'' + IntToStr(Resp.Status) + '',"headers":{"Content-Type":"'' + EdgeJsonEscape(Resp.ContentType) + ''"},"body":"'' + EdgeJsonEscape(Resp.Body) + ''"}'';' + #10 +
+        '  finally' + #10 +
+        '    Req.Params.Free;' + #10 +
+        '  end;' + #10 +
+        'end;' + #10#10 +
+        'Procedure TBVEdgeApp.RunWasiStdio;' + #10 +
+        'var' + #10 +
+        '  Ch: Char;' + #10 +
+        '  RawIn, OutEnv: string;' + #10 +
+        'begin' + #10 +
+        '  RawIn := '''';' + #10 +
+        '  while not Eof(Input) do' + #10 +
+        '  begin' + #10 +
+        '    Read(Input, Ch);' + #10 +
+        '    RawIn := RawIn + Ch;' + #10 +
+        '  end;' + #10 +
+        '  OutEnv := HandleEnvelope(RawIn);' + #10 +
+        '  Write(Output, OutEnv);' + #10 +
+        '  Flush(Output);' + #10 +
+        'end;' + #10#10 +
+        'end.' + #10;
+
+      EdgeServerSrc :=
+        'program edge_server;' + #10#10 +
+        '{$mode objfpc}{$H+}' + #10#10 +
+        'uses SysUtils, Classes, uBVEdgeRuntime;' + #10#10 +
+        'Procedure HandleHealth(Const Req: TBVEdgeRequest; var Resp: TBVEdgeResponse);' + #10 +
+        'begin' + #10 +
+        '  Resp.Json(200, ''{"status":"ok","service":"' + EdgeName + '","engine":"BlaiseEdge"}'');' + #10 +
+        'end;' + #10#10 +
+        'Procedure HandleEdgeInfo(Const Req: TBVEdgeRequest; var Resp: TBVEdgeResponse);' + #10 +
+        'begin' + #10 +
+        '  Resp.Json(200, ''{"name":"' + EdgeName + '","target":"wasm32-wasi","coldStartTarget":"<0.2ms"}'');' + #10 +
+        'end;' + #10#10 +
+        'Procedure HandleItemById(Const Req: TBVEdgeRequest; var Resp: TBVEdgeResponse);' + #10 +
+        'var' + #10 +
+        '  ItemId: string;' + #10 +
+        'begin' + #10 +
+        '  ItemId := Req.GetParam(''id'', ''0'');' + #10 +
+        '  Resp.Json(200, ''{"id":"'' + EdgeJsonEscape(ItemId) + ''","source":"BlaiseEdge"}'');' + #10 +
+        'end;' + #10#10 +
+        'Procedure HandleEchoPing(Const Req: TBVEdgeRequest; var Resp: TBVEdgeResponse);' + #10 +
+        'var' + #10 +
+        '  Msg: string;' + #10 +
+        'begin' + #10 +
+        '  Msg := Req.JsonField(''msg'', ''pong'');' + #10 +
+        '  Resp.Json(200, ''{"jsonrpc":"2.0","result":{"echo":"'' + EdgeJsonEscape(Msg) + ''","service":"EchoService.Ping"}}'');' + #10 +
+        'end;' + #10#10 +
+        'var' + #10 +
+        '  App: TBVEdgeApp;' + #10 +
+        'begin' + #10 +
+        '  App := TBVEdgeApp.Create;' + #10 +
+        '  try' + #10 +
+        '    App.Get(''/api/health'', @HandleHealth);' + #10 +
+        '    App.Get(''/api/edge/info'', @HandleEdgeInfo);' + #10 +
+        '    App.Get(''/api/items/:id'', @HandleItemById);' + #10 +
+        '    App.RegisterRpcService(''EchoService'', ''Ping'', @HandleEchoPing);' + #10 +
+        '    App.RunWasiStdio;' + #10 +
+        '  finally' + #10 +
+        '    App.Free;' + #10 +
+        '  end;' + #10 +
+        'end.' + #10;
+
+      WriteStringToFile(RuntimePasPath, EdgeRuntimeSrc);
+      WriteStringToFile(ServerPasPath, EdgeServerSrc);
+
+      WriteStringToFile(EdgeDir + DirectorySeparator + 'edge.json',
+        '{' + #10 +
+        '  "name": "' + EdgeName + '",' + #10 +
+        '  "version": "0.1.0",' + #10 +
+        '  "entry": "server-edge/server.pas",' + #10 +
+        '  "outputWasm": "dist/edge/server.wasm",' + #10 +
+        '  "defaultProvider": "' + IfThen(Provider = 'all', 'cloudflare', Provider) + '"' + #10 +
+        '}' + #10);
+
+      If (Provider = 'cloudflare') Or (Provider = 'all') Then
+        Begin
+          WriteStringToFile(EdgeDir + DirectorySeparator + 'wrangler.toml',
+            'name = "' + EdgeName + '"' + #10 +
+            'main = "worker.mjs"' + #10 +
+            'compatibility_date = "' + FormatDateTime('yyyy-mm-dd', Now) + '"' + #10 +
+            '[build]' + #10 +
+            'command = "bv edge build --release"' + #10);
+
+          WriteStringToFile(EdgeDir + DirectorySeparator + 'worker.mjs',
+            '// Cloudflare Workers WASI Fetch Adapter for BlaiseEdge' + #10 +
+            'import wasmModule from "../dist/edge/server.wasm";' + #10#10 +
+            'export default {' + #10 +
+            '  async fetch(request) {' + #10 +
+            '    const url = new URL(request.url);' + #10 +
+            '    const body = request.method !== "GET" && request.method !== "HEAD" ? await request.text() : "";' + #10 +
+            '    const envelope = JSON.stringify({ method: request.method, path: url.pathname, query: url.search.slice(1), body });' + #10 +
+            '    return new Response(JSON.stringify({ status: "edge-template", moduleLoaded: !!wasmModule, path: url.pathname, preview: envelope }), {' + #10 +
+            '      headers: { "Content-Type": "application/json", "X-Powered-By": "BlaiseEdge" }' + #10 +
+            '    });' + #10 +
+            '  }' + #10 +
+            '};' + #10);
+        End;
+
+      If (Provider = 'fastly') Or (Provider = 'all') Then
+        WriteStringToFile(EdgeDir + DirectorySeparator + 'fastly.toml',
+          'manifest_version = 3' + #10 +
+          'name = "' + EdgeName + '"' + #10 +
+          'description = "BlaiseEdge WASI microservice powered by Free Pascal"' + #10 +
+          'language = "other"' + #10 +
+          '[scripts]' + #10 +
+          'build = "bv edge build --release"' + #10 +
+          'package = "dist/edge/server.wasm"' + #10);
+
+      WriteLn('=== BlaiseVue v' + GetCliVersion + ' BlaiseEdge Initializer ===');
+      WriteLn('  [1/3] Created server-edge/uBVEdgeRuntime.pas & server-edge/server.pas');
+      WriteLn('  [2/3] Created server-edge/edge.json');
+      WriteLn('  [3/3] Created Edge deployment configs (wrangler.toml, worker.mjs, fastly.toml)');
+      WriteLn('Next step: run "bv edge build" or "bv edge run"');
+      Exit;
+    End;
+
+  If SubCmd = 'build' Then
+    Begin
+      If Not FileExists(ServerPasPath) Then
+        Begin
+          WriteLn('ERROR: server-edge/server.pas not found. Run "bv edge init" first.');
+          Halt(1);
+        End;
+      IsRelease := True;
+      StrictWasm := False;
+      ForceNative := False;
+      For i := 3 To ParamCount Do
+        Begin
+          CurA := LowerCase(ParamStr(i));
+          If (CurA = '--debug') Or (CurA = '-d') Then IsRelease := False
+          Else If (CurA = '--release') Or (CurA = '-r') Then IsRelease := True
+          Else If CurA = '--strict-wasm' Then StrictWasm := True
+          Else If CurA = '--native' Then ForceNative := True;
+        End;
+
+      ForceDir(EdgeDistDir);
+      ForceDir(EdgeBuildDir);
+      HasCross := (Not ForceNative) And FindFPCWasm32Cross(CrossExe, CrossSrc);
+
+      WriteLn('=== BlaiseVue v' + GetCliVersion + ' BlaiseEdge Compiler ===');
+      If HasCross Then
+        Begin
+          OptFlag := IfThen(IsRelease, '-O3', '-O1');
+          WriteLn('  [1/2] Compiling wasm32-wasi via ', CrossExe, ' ...');
+          RC := ExecuteProcess(CrossExe, ['-Twasi', OptFlag, '-XX', '-CX', '-Xs',
+                  '-Fu' + EdgeDir, '-FE' + EdgeDistDir, '-FU' + EdgeBuildDir,
+                  '-o' + WasmOut, ServerPasPath]);
+          If (RC <> 0) Or (Not FileExists(WasmOut)) Then
+            Begin
+              WriteLn('ERROR: wasm32-wasi compilation failed (exit code ', RC, ').');
+              Halt(1);
+            End;
+          SizeBytes := GetEdgeFileSize(WasmOut);
+          TargetLabel := 'wasm32-wasi';
+          JsonOut := '{ "target": "wasm32-wasi", "wasmReady": true, "binary": "dist/edge/server.wasm", "sizeBytes": ' +
+                     IntToStr(SizeBytes) + ' }' + #10;
+          WriteStringToFile(ManifestPath, JsonOut);
+          WriteLn('  [2/2] Emitted ', WasmOut, ' (', FormatFloat('0.0', SizeBytes / 1024), ' KB)');
+        End
+      Else If StrictWasm Then
+        Begin
+          WriteLn('ERROR: FPC wasm32-wasi cross-compiler (ppcrosswasm32) not found.');
+          WriteLn('       Install wasm32-wasi target via fpcupdeluxe or remove --strict-wasm for native fallback.');
+          Halt(1);
+        End
+      Else
+        Begin
+          If Not FindFPCExecutable(FpcExe, FpcVer, FpcSrc) Then
+            Begin
+              WriteLn('ERROR: Free Pascal Compiler (fpc) not found. Run "bv doctor" for setup details.');
+              Halt(1);
+            End;
+          WriteLn('  [INFO] ppcrosswasm32 (wasm32-wasi) not detected; building native-pascal fallback.');
+          OptFlag := IfThen(IsRelease, '-O3', '-O1');
+          RC := ExecuteProcess(FpcExe, [OptFlag, '-Fu' + EdgeDir, '-FE' + EdgeDistDir,
+                  '-FU' + EdgeBuildDir, '-o' + NativeOut, ServerPasPath]);
+          If (RC <> 0) Or (Not FileExists(NativeOut)) Then
+            Begin
+              WriteLn('ERROR: Edge native compilation failed (exit code ', RC, ').');
+              Halt(1);
+            End;
+          SizeBytes := GetEdgeFileSize(NativeOut);
+          TargetLabel := 'native-fallback';
+          JsonOut := '{ "target": "native-fallback", "wasmReady": false, "binary": "' +
+                     EscapeQuotes(StringReplace(NativeOut, '\', '/', [rfReplaceAll])) +
+                     '", "sizeBytes": ' + IntToStr(SizeBytes) + ' }' + #10;
+          WriteStringToFile(ManifestPath, JsonOut);
+          WriteLn('  [2/2] Emitted ', ExtractFileName(NativeOut), ' (', FormatFloat('0.0', SizeBytes / 1024), ' KB)');
+        End;
+      WriteLn('Edge manifest written: dist/edge/edge-manifest.json (target=' + TargetLabel + ')');
+      Exit;
+    End;
+
+  If SubCmd = 'run' Then
+    Begin
+      If (Not FileExists(WasmOut)) And (Not FileExists(NativeOut)) Then
+        CmdEdge('build', '', '');
+      PortStr := '8787';
+      For i := 3 To ParamCount Do
+        Begin
+          CurA := LowerCase(ParamStr(i));
+          If Pos('--port=', CurA) = 1 Then PortStr := Copy(ParamStr(i), 8, MaxInt)
+          Else If ((CurA = '--port') Or (CurA = '-p')) And (i + 1 <= ParamCount) Then PortStr := ParamStr(i + 1);
+        End;
+      If Not HasCommand('node') Then
+        Begin
+          PrintNodeRequiredError('run the BlaiseEdge local gateway');
+          Exit;
+        End;
+      WriteLn('Launching BlaiseEdge Gateway on http://localhost:' + PortStr + ' ...');
+      RC := ExecuteProcess('node', [GetSDKPath + 'bin' + DirectorySeparator + 'edge-server.js',
+              '--port', PortStr, '--dir', GetCurrentDir]);
+      If RC <> 0 Then Halt(RC);
+      Exit;
+    End;
+
+  If SubCmd = 'deploy' Then
+    Begin
+      Provider := 'cloudflare';
+      DryRun := False;
+      For i := 3 To ParamCount Do
+        Begin
+          CurA := LowerCase(ParamStr(i));
+          If Pos('--provider=', CurA) = 1 Then Provider := Copy(CurA, 12, MaxInt)
+          Else If CurA = '--dry-run' Then DryRun := True;
+        End;
+      If (Not FileExists(ManifestPath)) And (Not FileExists(WasmOut)) And (Not FileExists(NativeOut)) Then
+        Begin
+          WriteLn('ERROR: No built Edge bundle found in dist/edge/. Run "bv edge build" first.');
+          Halt(1);
+        End;
+
+      If Provider = 'fastly' Then
+        Begin
+          ConfigPath := EdgeDir + DirectorySeparator + 'fastly.toml';
+          DeployCmd := 'fastly compute publish';
+        End
+      Else
+        Begin
+          ConfigPath := EdgeDir + DirectorySeparator + 'wrangler.toml';
+          DeployCmd := 'npx wrangler deploy --config server-edge/wrangler.toml';
+        End;
+
+      If Not FileExists(ConfigPath) Then
+        Begin
+          WriteLn('ERROR: Missing edge deployment config: ', ConfigPath);
+          Halt(1);
+        End;
+
+      WriteLn('=== BlaiseVue BlaiseEdge Deployment (' + Provider + ') ===');
+      WriteLn('  Config   : ' + ConfigPath);
+      WriteLn('  Manifest : ' + ManifestPath);
+      WriteLn('  Command  : ' + DeployCmd);
+      If DryRun Then
+        Begin
+          WriteLn('  [DRY-RUN] Verified deployment readiness with zero remote side effects.');
+          Exit;
+        End;
+
+      If Provider = 'fastly' Then
+        Begin
+          If Not HasCommand('fastly') Then
+            Begin
+              WriteLn('ERROR: Fastly CLI ("fastly") not found in PATH. Install: https://developer.fastly.com/reference/cli/');
+              Halt(1);
+            End;
+          ExecCmdCapture(DeployCmd, OutText);
+          WriteLn(OutText);
+        End
+      Else
+        Begin
+          If (Not HasCommand('wrangler')) And (Not HasCommand('npx')) Then
+            Begin
+              WriteLn('ERROR: Wrangler CLI not found. Install: npm i -g wrangler');
+              Halt(1);
+            End;
+          ExecCmdCapture(DeployCmd, OutText);
+          WriteLn(OutText);
+        End;
+      Exit;
+    End;
+
+  If SubCmd = 'status' Then
+    Begin
+      HasCross := FindFPCWasm32Cross(CrossExe, CrossSrc);
+      WriteLn('=== BlaiseVue BlaiseEdge Status ===');
+      WriteLn('  server-edge/source        : ' + IfThen(FileExists(ServerPasPath), 'OK (server.pas)', 'MISSING (run "bv edge init")'));
+      WriteLn('  FPC wasm32-wasi compiler  : ' + IfThen(HasCross, CrossExe + ' (' + CrossSrc + ')', 'Not detected (native fallback enabled)'));
+      WriteLn('  dist/edge/server.wasm     : ' + IfThen(FileExists(WasmOut), 'Built (' + IntToStr(GetEdgeFileSize(WasmOut)) + ' bytes)', 'Not built'));
+      WriteLn('  dist/edge/server-native   : ' + IfThen(FileExists(NativeOut), 'Built (' + IntToStr(GetEdgeFileSize(NativeOut)) + ' bytes)', 'Not built'));
+      WriteLn('  wrangler.toml / fastly    : ' + IfThen(FileExists(EdgeDir + DirectorySeparator + 'wrangler.toml'), 'wrangler=OK ', 'wrangler=MISSING ') +
+                                               IfThen(FileExists(EdgeDir + DirectorySeparator + 'fastly.toml'), 'fastly=OK', 'fastly=MISSING'));
+      Exit;
+    End;
+
+  If SubCmd = 'remove' Then
+    Begin
+      ForceYes := (LowerCase(Arg1) = '-y') Or (LowerCase(Arg2) = '-y') Or
+                  (LowerCase(Arg1) = '--yes') Or (LowerCase(Arg2) = '--yes');
+      If ForceYes Then;
+      If DirectoryExists(EdgeDir) Then DeleteDir(EdgeDir);
+      If DirectoryExists(EdgeDistDir) Then DeleteDir(EdgeDistDir);
+      WriteLn('BlaiseEdge workspace (server-edge/ and dist/edge/) removed.');
+      Exit;
+    End;
+
+  WriteLn('Unknown edge subcommand "' + SubCmd + '". Run "bv edge help" for usage.');
+End;
+
 { Pre-renders the SPA application into static HTML pages for SEO and instant loading (bv run ssg). }
 Procedure CmdSSG;
 
@@ -18619,6 +20496,55 @@ Begin
   Result := RunCommand('sh', ['-c', CmdLine], OutStr);
   {$ENDIF}
   OutText := Trim(OutStr);
+End;
+
+Function FindFPCWasm32Cross(out CrossExe, SourceDesc: String): Boolean;
+Var
+  FpcExe, FpcVer, FpcSrc, BaseBin, Cand, OutStr: String;
+Begin
+  CrossExe := '';
+  SourceDesc := '';
+  Result := False;
+
+  If ExecCmdCapture('ppcrosswasm32 -iV', OutStr) And (Trim(OutStr) <> '') And
+     (Pos('Error', OutStr) = 0) And (Pos('not found', OutStr) = 0) And
+     (Pos('reconhecido', OutStr) = 0) Then
+    Begin
+      CrossExe := 'ppcrosswasm32';
+      SourceDesc := 'system PATH';
+      Exit(True);
+    End;
+
+  If FindFPCExecutable(FpcExe, FpcVer, FpcSrc) And (Pos(DirectorySeparator, FpcExe) > 0) Then
+    Begin
+      BaseBin := ExtractFilePath(FpcExe);
+      {$IFDEF WINDOWS}
+      Cand := BaseBin + 'ppcrosswasm32.exe';
+      {$ELSE}
+      Cand := BaseBin + 'ppcrosswasm32';
+      {$ENDIF}
+      If FileExists(Cand) Then
+        Begin
+          CrossExe := Cand;
+          SourceDesc := 'beside FPC (' + BaseBin + ')';
+          Exit(True);
+        End;
+    End;
+
+  {$IFDEF WINDOWS}
+  Cand := 'C:\fpcupdeluxe\fpc\bin\x86_64-win64\ppcrosswasm32.exe';
+  If FileExists(Cand) Then
+    Begin
+      CrossExe := Cand;
+      SourceDesc := 'fpcupdeluxe';
+      Exit(True);
+    End;
+  {$ELSE}
+  Cand := '/usr/local/bin/ppcrosswasm32';
+  If FileExists(Cand) Then Begin CrossExe := Cand; SourceDesc := '/usr/local/bin'; Exit(True); End;
+  Cand := '/usr/bin/ppcrosswasm32';
+  If FileExists(Cand) Then Begin CrossExe := Cand; SourceDesc := '/usr/bin'; Exit(True); End;
+  {$ENDIF}
 End;
 
 Function FindFPCExecutable(out FpcExe, FpcVer, SourceDesc: String): Boolean;
@@ -21121,6 +23047,16 @@ Begin
                     LineEnding +
                     '- Package release: `bv tool pack ' + ToolName + '`' +
                     LineEnding);
+
+  WriteStringToFile(ToolDir + 'CHANGELOG.md',
+                    '# Changelog' + LineEnding + LineEnding +
+                    'All notable changes to **' + ToolName + '** will be documented in this file.' + LineEnding + LineEnding +
+                    'The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),' + LineEnding +
+                    'and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).' + LineEnding + LineEnding +
+                    '## [Unreleased]' + LineEnding + LineEnding +
+                    '## [0.1.0] - ' + FormatDateTime('yyyy-mm-dd', Now) + LineEnding + LineEnding +
+                    '### Added' + LineEnding +
+                    '- Initial BlaiseVue tool scaffold (`' + ToolName + '`).' + LineEnding);
 
   RunScript := ToolDir + 'run.py';
   WriteStringToFile(RunScript,
@@ -39054,6 +40990,7 @@ Begin
   Result.Add('build');
   Result.Add('test');
   Result.Add('preview');
+  Result.Add('pwa');
   Result.Add('ssg');
   Result.Add('check');
   Result.Add('clean');
@@ -39062,6 +40999,7 @@ Begin
   // Full-Stack Backend (mORMot 2 & Zephyr DelSafe)
   Result.Add('mormot');
   Result.Add('zephyr');
+  Result.Add('edge');
   // Compiler (Pas2JS)
   Result.Add('pas2js');
   Result.Add('compiler');
@@ -39073,6 +41011,7 @@ Begin
   Result.Add('lazarus');
   // Package & Theme Management
   Result.Add('lib');
+  Result.Add('mf');
   Result.Add('theme');
   Result.Add('repo');
   Result.Add('tool');
@@ -39137,12 +41076,26 @@ Begin
            Result.Add('status');
            Result.Add('remove');
          End
+  Else If Cmd = 'edge' Then
+         Begin
+           Result.Add('init');
+           Result.Add('build');
+           Result.Add('run');
+           Result.Add('deploy');
+           Result.Add('status');
+           Result.Add('remove');
+         End
   Else If (Cmd = 'pas2js') Or (Cmd = 'compiler') Then
          Begin
            Result.Add('versions');
            Result.Add('upgrade');
            Result.Add('use');
            Result.Add('remove-version');
+         End
+  Else If Cmd = 'mf' Then
+         Begin
+           Result.Add('status');
+           Result.Add('manifest');
          End
   Else If (Cmd = 'capacitor') Or (Cmd = 'mobile') Then
          Begin
@@ -39418,6 +41371,26 @@ Begin
 
 
 '   remove-version [ver]       Interactively removes an installed user compiler version'
+  Else If Cmd = 'pwa' Then
+         Result :=
+                   '  [HINT] Available subcommands for ''pwa'':' + LineEnding +
+                   '   init [name]                Scaffolds manifest.json, icons & sw.js' + LineEnding +
+                   '   status                     Checks PWA manifest, Service Worker & build' + LineEnding +
+                   '   remove [-y]                Removes generated PWA files from public/'
+  Else If Cmd = 'mf' Then
+         Result :=
+                   '  [HINT] Available subcommands for ''mf'' (Module Federation):' + LineEnding +
+                   '   status                     Checks bv.mf.json & built remoteEntry.js' + LineEnding +
+                   '   manifest                   Prints active mf-manifest.json / bv.mf.json'
+  Else If Cmd = 'edge' Then
+         Result :=
+                   '  [HINT] Available subcommands for ''edge'' (BlaiseEdge / wasm32-wasi):' + LineEnding +
+                   '   init [name]                Scaffolds WASI microservice in server-edge/' + LineEnding +
+                   '   build [--release|--debug]  Compiles server.wasm (wasm32-wasi) or native fallback' + LineEnding +
+                   '   run [--port <p>]           Runs local BlaiseEdge HTTP-to-WASI gateway (8787)' + LineEnding +
+                   '   deploy [--dry-run]         Deploys to Cloudflare Workers or Fastly Compute' + LineEnding +
+                   '   status                     Displays WASI toolchain and edge binary status' + LineEnding +
+                   '   remove [-y]                Removes server-edge/ and dist/edge/'
   Else If (Cmd = 'capacitor') Or (Cmd = 'mobile') Then
          Result := 
                    '  [HINT] Available subcommands for ''capacitor'':' +
@@ -41384,6 +43357,24 @@ Begin
              ExecInCockpit(BvExePath, ActivePath, InputLine);
            End
 
+           // `pwa`
+    Else If CmdName = 'pwa' Then
+           Begin
+             ExecInCockpit(BvExePath, ActivePath, InputLine);
+           End
+
+           // `mf`
+    Else If CmdName = 'mf' Then
+           Begin
+             ExecInCockpit(BvExePath, ActivePath, InputLine);
+           End
+
+           // `edge`
+    Else If CmdName = 'edge' Then
+           Begin
+             ExecInCockpit(BvExePath, ActivePath, InputLine);
+           End
+
            // `wasm`
     Else If CmdName = 'wasm' Then
            Begin
@@ -42262,6 +44253,8 @@ Var
   BvDelSafeCount, DelsModuleCount, DelsTestCount, ExtraDelSafePathsCount:
                                                                          Integer
   ;
+  HasWasm32Cross: Boolean;
+  Wasm32CrossExe, Wasm32CrossSrc: string;
 Begin
   SDKDir := ExcludeTrailingPathDelimiter(GetSDKPath);
   AllHealthy := True;
@@ -42495,6 +44488,12 @@ Begin
       WriteLn(
 '  [!] Zephyr SDK (Bundled): Not found in vendor/zephyr (Optional: native DelSafe backend)'
       );
+
+    HasWasm32Cross := FindFPCWasm32Cross(Wasm32CrossExe, Wasm32CrossSrc);
+    If HasWasm32Cross Then
+      WriteLn('  [v] FPC wasm32-wasi:      ', Wasm32CrossExe, ' (', Wasm32CrossSrc, ')')
+    Else
+      WriteLn('  [!] FPC wasm32-wasi:      Not detected (Optional: needed for wasm32-wasi; "bv edge build" uses native fallback)');
 
     WriteLn('');
     WriteLn('[2] Ecosystem & Testing Tools:');
@@ -45300,7 +47299,7 @@ Begin
         WriteLn(
 
 
-'  bv create <name> [--demo] [--delsafe] [--backend=<mormot|zephyr|<tool>>] Scaffolds clean project (+ optional backends)'
+'  bv create <name> [--demo] [--delsafe] [--mf-host|--mf-remote] [--backend=<mormot|zephyr|<tool>>] Scaffolds clean project (+ MF / backends)'
         );
       WriteLn(
 
@@ -45411,6 +47410,16 @@ Begin
       WriteLn(
 
 
+'  bv pwa <init|status|remove> Scaffolds PWA manifest, PNG icons & Service Worker'
+      );
+      WriteLn(
+
+
+'  bv mf <status|manifest>    Inspects Module Federation manifest & remoteEntry.js'
+      );
+      WriteLn(
+
+
 '  bv wasm <info|benchmark>   WebAssembly acceleration and performance benchmarks'
       );
       WriteLn(
@@ -45423,6 +47432,13 @@ Begin
 
 '  bv clean                   Cleans generated build files (generated/ and dist/)'
       );
+      WriteLn('');
+      WriteLn('  # === Serverless Edge (BlaiseEdge / WASI) ===');
+      WriteLn('  bv edge init [name]        Scaffolds wasm32-wasi microservice & Wrangler/Fastly configs');
+      WriteLn('  bv edge build [--release]  Compiles server.wasm (or native fallback)');
+      WriteLn('  bv edge run [--port <p>]   Starts local BlaiseEdge gateway (default port 8787)');
+      WriteLn('  bv edge deploy [--dry-run] Publishes to Cloudflare Workers or Fastly Compute');
+      WriteLn('  bv edge status             Inspects wasm32-wasi toolchain and edge bundle status');
       WriteLn('');
       WriteLn('  # === Native DelSafe Backend (Zephyr) ===');
       WriteLn(
@@ -45929,7 +47945,7 @@ Begin
           WriteLn(
 
 
-'Usage: bv create <project-name> [--demo] [--delsafe] [--backend=<mormot|zephyr|<tool>>] [--mormot] [--zephyr] [--lib] [--license <mit|apache|lgpl|commercial|none>]'
+'Usage: bv create <project-name> [--demo] [--delsafe] [--mf-host|--mf-remote] [--backend=<mormot|zephyr|<tool>>] [--mormot] [--zephyr] [--lib] [--license <mit|apache|lgpl|commercial|none>]'
           );
           Halt(1);
         End;
@@ -46396,6 +48412,22 @@ Begin
            CmdSSG;
          End
 
+  Else If Cmd = 'pwa' Then
+         Begin
+           If ParamCount < 2 Then
+             CmdPwa('status')
+           Else
+             CmdPwa(LowerCase(ParamStr(2)), ParamStr(3), ParamStr(4));
+         End
+
+  Else If Cmd = 'mf' Then
+         Begin
+           If ParamCount < 2 Then
+             CmdMF('status')
+           Else
+             CmdMF(LowerCase(ParamStr(2)));
+         End
+
   Else If Cmd = 'wasm' Then
          Begin
            If ParamCount < 2 Then
@@ -46504,6 +48536,14 @@ Begin
                Halt(1);
              End;
            CmdZephyr(LowerCase(ParamStr(2)), ParamStr(3), ParamStr(4));
+         End
+
+  Else If Cmd = 'edge' Then
+         Begin
+           If ParamCount < 2 Then
+             CmdEdge('status')
+           Else
+             CmdEdge(LowerCase(ParamStr(2)), ParamStr(3), ParamStr(4));
          End
 
   Else If Cmd = 'mormot' Then

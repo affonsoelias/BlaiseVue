@@ -40,6 +40,16 @@ const MIME_TYPES = {
 
 // 1. Static HTTP Server
 const server = http.createServer((req, res) => {
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204, {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+      'Access-Control-Allow-Headers': '*'
+    });
+    res.end();
+    return;
+  }
+
   let reqPath = req.url.split('?')[0];
   if (reqPath === '/' || reqPath === '') reqPath = '/index.html';
   let filePath = path.join(DIST_DIR, reqPath);
@@ -95,7 +105,10 @@ const server = http.createServer((req, res) => {
       }
     }
 
-    res.writeHead(200, { 'Content-Type': contentType });
+    res.writeHead(200, {
+      'Content-Type': contentType,
+      'Access-Control-Allow-Origin': '*'
+    });
     res.end(content);
   } else {
     // If a source map file was requested by browser devtools but is not present, return empty map instead of 404
@@ -187,7 +200,7 @@ function createNativeWsServer(port) {
         }
       },
       close() {
-        try { socket.end(encodeWsFrame(0x8, Buffer.alloc(0))); } catch {}
+        try { socket.end(encodeWsFrame(0x8, Buffer.alloc(0))); } catch { }
       }
     };
     clients.add(client);
@@ -197,7 +210,7 @@ function createNativeWsServer(port) {
       const opcode = buf[0] & 0x0f;
       if (opcode === 0x8) {
         clients.delete(client);
-        try { socket.end(encodeWsFrame(0x8, Buffer.alloc(0))); } catch {}
+        try { socket.end(encodeWsFrame(0x8, Buffer.alloc(0))); } catch { }
       } else if (opcode === 0x9) {
         if (!socket.destroyed && socket.writable) {
           socket.write(encodeWsFrame(0xA, Buffer.alloc(0)));
@@ -207,7 +220,7 @@ function createNativeWsServer(port) {
     socket.on('close', () => clients.delete(client));
     socket.on('error', () => {
       clients.delete(client);
-      try { socket.destroy(); } catch {}
+      try { socket.destroy(); } catch { }
     });
   });
 
@@ -226,7 +239,7 @@ function startWs(port) {
     wsServer.on('error', (err) => {
       if (err.code === 'EADDRINUSE') {
         console.log(`\x1b[33m[!] WebSocket Port ${port} is busy. Switching to port ${port + 1}...\x1b[0m`);
-        try { wsServer.close(); } catch {}
+        try { wsServer.close(); } catch { }
         startWs(port + 1);
       } else {
         console.error(`[HMR WebSocket Error]`, err);
@@ -258,12 +271,12 @@ function watchDir(dir) {
   if (!fs.existsSync(dir)) return;
   const onWatchEvent = (eventType, filename) => {
     if (!filename || filename.includes('node_modules') || filename.includes('dist') || filename.includes('generated')) return;
-    
+
     clearTimeout(debounceTimer);
     debounceTimer = setTimeout(() => {
       console.log(`\x1b[33m[Watcher] File modified: ${filename}\x1b[0m`);
       const ext = path.extname(filename).toLowerCase();
-      
+
       if (ext === '.bv') {
         const basename = path.basename(filename, '.bv');
         const tag = basename.toLowerCase();
@@ -295,7 +308,7 @@ function watchDir(dir) {
           } else {
             broadcast({ type: 'reload' });
           }
-        } catch(e) {
+        } catch (e) {
           console.error(`[HMR] Build error:`, e.message);
         } finally {
           isBuilding = false;
@@ -308,7 +321,7 @@ function watchDir(dir) {
   try {
     fs.watch(dir, { recursive: true }, onWatchEvent);
   } catch {
-    try { fs.watch(dir, onWatchEvent); } catch {}
+    try { fs.watch(dir, onWatchEvent); } catch { }
   }
 }
 

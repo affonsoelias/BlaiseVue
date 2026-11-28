@@ -1405,6 +1405,19 @@ begin
   FPersistStoreKey := k;
 
   TBVIndexedDBAdapter.Save('bv_offline_db', k, FRecords, FDelta, AOnSuccess, AOnError);
+  asm
+    if (this.FDelta && this.FDelta.length > 0 &&
+        typeof window !== 'undefined' &&
+        window.__BV_CORE__ &&
+        window.__BV_CORE__.pwa &&
+        typeof window.__BV_CORE__.pwa.requestBackgroundSync === 'function') {
+      window.__BV_CORE__.pwa.requestBackgroundSync(
+        'bv-dataset-sync',
+        this.FAutoSyncEndpoint || '/api/dataset/apply',
+        k
+      );
+    }
+  end;
 end;
 
 procedure TBVDataSet.LoadFromIndexedDB(const AStoreKey: string; AOnComplete: JSValue);

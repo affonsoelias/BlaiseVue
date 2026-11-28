@@ -62,7 +62,6 @@ begin
       TJSFunction(_this['$emit']).call(_this, 'header-clicked', 'Ola do Header!');
     end;
 
-
   comp['methods'] := m;
 
   RegisterComponent('form-header', comp);

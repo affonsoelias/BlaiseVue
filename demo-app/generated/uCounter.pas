@@ -67,7 +67,6 @@ begin
       TComponentThis(_this).valor := 0;
     end;
 
-
   comp['methods'] := m;
 
   RegisterComponent('counter', comp);

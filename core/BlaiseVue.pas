@@ -119,6 +119,9 @@ begin
     if (window.__BV_CORE__.auth && !d.FData.$auth) d.FData.$auth = window.__BV_CORE__.auth;
     if (window.__BV_CORE__.ionic && !d.FData.$ionic) d.FData.$ionic = window.__BV_CORE__.ionic;
     if (window.__BV_CORE__.rpc && !d.FData.$rpc) d.FData.$rpc = window.__BV_CORE__.rpc;
+    if (window.__BV_CORE__.pwa && !d.FData.$pwa) d.FData.$pwa = window.__BV_CORE__.pwa;
+    if (window.__BV_CORE__.federation && !d.FData.$mf) d.FData.$mf = window.__BV_CORE__.federation;
+    if (window.__BV_CORE__.edge && !d.FData.$edge) d.FData.$edge = window.__BV_CORE__.edge;
     
     // Check for SSG Pre-rendered content for instant zero-flicker Hydration
     if (this.FRoot && (this.FRoot.hasAttribute('data-bv-ssg') || this.FRoot.querySelector('[data-bv-ssg]'))) {

@@ -201,6 +201,7 @@ begin
       TJSArray(_this['tecnologias']).length := 0;
     end;
 
+  comp['methods'] := m;
 
   comp['computed'] := TJSObject.new;
   TJSObject(comp['computed'])['perfilInfo'] := function(_this: TJSObject): JSValue
@@ -210,8 +211,6 @@ begin
     end;
 
 ;
-  comp['methods'] := m;
-
   RegisterComponent('about-page', comp);
 end;
 

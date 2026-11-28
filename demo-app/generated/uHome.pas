@@ -111,7 +111,6 @@ begin
       TComponentThis(_this).isVisible := not TComponentThis(_this).isVisible;
     end;
 
-
   comp['methods'] := m;
 
   RegisterComponent('home-page', comp);

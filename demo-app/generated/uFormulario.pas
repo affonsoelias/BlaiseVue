@@ -190,7 +190,6 @@ begin
       ResetValidation(_this);
     end;
 
-
   comp['methods'] := m;
 
   RegisterComponent('formulario-page', comp);

@@ -3946,6 +3946,7 @@ rtl.module("BVCompiler",["System","JS","Web","SysUtils","BVComponents","BVReacti
                    }
                    el['__bv_replacement__'] = rEl;
                 }
+                 pRef['$el'] = isFragment ? startAnchor : rEl;
     
                  pRef['$emit'] = function(ev, ...args) {
                     let arg = args[0];
@@ -4725,6 +4726,10 @@ rtl.module("BVRouting",["System","JS","Web","SysUtils","BVComponents","BVCompile
           }
         });
       } else window.addEventListener("hashchange",rtl.createSafeCallback(this,"HandleHashChange"));
+      if (typeof window !== 'undefined') {
+        if (!window.__BV_CORE__) window.__BV_CORE__ = {};
+        window.__BV_CORE__.router = this;
+      };
       return this;
     };
     this.Install = function (AppRoot) {
@@ -4807,13 +4812,20 @@ rtl.module("BVRouting",["System","JS","Web","SysUtils","BVComponents","BVCompile
         let fH = fullHash;
         Promise.resolve(mRoute.AsyncComponent()).then(function(mod) {
           let comp = (mod && mod.default) ? mod.default : mod;
-          if (typeof comp === 'object') {
+          if (typeof comp === 'string') {
+            mRoute.Component = comp;
+          } else if (comp && typeof comp === 'object') {
             let tName = comp.name || ('async-' + Math.random().toString(36).substr(2, 6));
             if (!window.__BV_CORE__.components) window.__BV_CORE__.components = {};
             window.__BV_CORE__.components[tName.toLowerCase()] = comp;
             mRoute.Component = tName;
           }
           self.MountRoute(mRoute, mChild, cP, fH);
+        }).catch(function(err) {
+          if (self.FRouterViewEl) {
+            let msg = (err && err.message) ? String(err.message) : String(err || 'Failed to load remote module');
+            self.FRouterViewEl.innerHTML = '<div class="alert alert-danger m-3" role="alert">Remote module unavailable: ' + msg + '</div>';
+          }
         });
       } else this.MountRoute(matchedRoute,matchedChild,cleanP,fullHash);
     };
@@ -4903,6 +4915,9 @@ rtl.module("BlaiseVue",["System","JS","Web","SysUtils","BVReactivity","BVCompile
       if (window.__BV_CORE__.auth && !d.FData.$auth) d.FData.$auth = window.__BV_CORE__.auth;
       if (window.__BV_CORE__.ionic && !d.FData.$ionic) d.FData.$ionic = window.__BV_CORE__.ionic;
       if (window.__BV_CORE__.rpc && !d.FData.$rpc) d.FData.$rpc = window.__BV_CORE__.rpc;
+      if (window.__BV_CORE__.pwa && !d.FData.$pwa) d.FData.$pwa = window.__BV_CORE__.pwa;
+      if (window.__BV_CORE__.federation && !d.FData.$mf) d.FData.$mf = window.__BV_CORE__.federation;
+      if (window.__BV_CORE__.edge && !d.FData.$edge) d.FData.$edge = window.__BV_CORE__.edge;
       
       // Check for SSG Pre-rendered content for instant zero-flicker Hydration
       if (this.FRoot && (this.FRoot.hasAttribute('data-bv-ssg') || this.FRoot.querySelector('[data-bv-ssg]'))) {
@@ -5175,6 +5190,16 @@ rtl.module("BVStoreHistory",["System","JS","Web","SysUtils"],function () {
       this.FOnRestore = undefined;
       pas.System.TObject.$final.call(this);
     };
+    this.Create$1 = function (AMaxSnapshots, ARestoreProc) {
+      pas.System.TObject.Create.call(this);
+      this.FMaxSnapshots = AMaxSnapshots;
+      this.FSnapshots = new Array();
+      this.FCursor = -1;
+      this.FOnRestore = ARestoreProc;
+      this.FIsRestoring = false;
+      this.FEnabled = true;
+      return this;
+    };
     this.Destroy = function () {
       var i = 0;
       var Sn = null;
@@ -5263,6 +5288,7 @@ rtl.module("BVStore",["System","JS","Web","SysUtils","BVReactivity","BVFSM","BVM
       this.FStore = null;
       this.FName = "";
       this.FState = undefined;
+      this.FInitialStateRaw = "";
       this.FMutations = null;
       this.FActions = null;
       this.FGetters = null;
@@ -5301,6 +5327,29 @@ rtl.module("BVStore",["System","JS","Web","SysUtils","BVReactivity","BVFSM","BVM
       };
       Result = Ctx;
       return Result;
+    };
+    this.Create$1 = function (AStore, AName, AInitialState) {
+      var $Self = this;
+      var InitVal = undefined;
+      pas.System.TObject.Create.call(this);
+      this.FStore = AStore;
+      this.FName = pas.SysUtils.Trim(AName);
+      this.FMutations = new Object();
+      this.FActions = new Object();
+      this.FGetters = new Object();
+      this.FMachines = new Object();
+      this.FSubscribers = new Array();
+      this.FPipeline = pas.BVMiddleware.TBVMiddlewarePipeline.$create("Create$1");
+      if (AInitialState != null) {
+        InitVal = AInitialState}
+       else InitVal = new Object();
+      this.FInitialStateRaw = $impl.SnapshotToJSON(InitVal);
+      this.FState = pas.BVReactivity.DefineReactive(InitVal);
+      this.FHistory = pas.BVStoreHistory.TBVStoreHistory.$create("Create$1",[50,function (AStateJSON) {
+        $Self.Patch($impl.JSONToSnapshot(AStateJSON));
+      }]);
+      this.FHistory.RecordSnapshot("@@INIT",null,this.FInitialStateRaw);
+      return this;
     };
     this.Destroy = function () {
       rtl.free(this,"FHistory");
@@ -5407,6 +5456,18 @@ rtl.module("BVStore",["System","JS","Web","SysUtils","BVReactivity","BVFSM","BVM
       Result = this.FHistory.Redo();
       return Result;
     };
+    this.Patch = function (AChanges) {
+      var Keys = [];
+      var i = 0;
+      var K = "";
+      if ((AChanges == null) || (this.FState == null)) return;
+      Keys = Object.keys(AChanges);
+      for (var $l = 0, $end = rtl.length(Keys) - 1; $l <= $end; $l++) {
+        i = $l;
+        K = Keys[i];
+        this.FState[K] = AChanges[K];
+      };
+    };
   });
   rtl.createClass(this,"TBVStore",pas.System.TObject,function () {
     this.$init = function () {
@@ -5443,6 +5504,16 @@ rtl.module("BVStore",["System","JS","Web","SysUtils","BVReactivity","BVFSM","BVM
       };
       rtl.free(this,"FPipeline");
       pas.System.TObject.Destroy.call(this);
+    };
+    this.DefineSlice = function (AName, AInitialState) {
+      var Result = null;
+      var CleanName = "";
+      CleanName = pas.SysUtils.Trim(AName);
+      if (this.FSlices.hasOwnProperty(CleanName)) throw pas.SysUtils.Exception.$create("Create$1",['[BlaiseX] Slice "' + CleanName + '" is already registered.']);
+      Result = $mod.TBVStoreSlice.$create("Create$1",[this,CleanName,AInitialState]);
+      this.FSlices[CleanName] = Result;
+      this.FState[CleanName] = Result.FState;
+      return Result;
     };
     this.Slice = function (AName) {
       var Result = null;
@@ -5521,6 +5592,24 @@ rtl.module("BVStore",["System","JS","Web","SysUtils","BVReactivity","BVFSM","BVM
     Result = $impl.GStore;
     return Result;
   };
+  this.DefineStore = function (ASliceName, AInitialState) {
+    var Result = null;
+    Result = $mod.GetStore().DefineSlice(ASliceName,AInitialState);
+    return Result;
+  };
+  this.BVStore_Define = function (AName, AInitialState) {
+    var Result = null;
+    Result = $mod.DefineStore(AName,AInitialState);
+    return Result;
+  };
+  this.BVStore_Slice = function (AName) {
+    var Result = null;
+    Result = $mod.GetStore().Slice(AName);
+    return Result;
+  };
+  this.BVStore_Commit = function (ATarget, APayload) {
+    $mod.GetStore().Commit(ATarget,APayload);
+  };
   $mod.$implcode = function () {
     $impl.GStore = null;
     $impl.SnapshotToJSON = function (AObj) {
@@ -5533,12 +5622,30 @@ rtl.module("BVStore",["System","JS","Web","SysUtils","BVReactivity","BVFSM","BVM
       };
       return Result;
     };
+    $impl.JSONToSnapshot = function (AJson) {
+      var Result = undefined;
+      try {
+        return JSON.parse(AJson);
+      } catch(e) {
+        return {};
+      };
+      return Result;
+    };
   };
   $mod.$init = function () {
+    if (rtl.isObject(window)) {
+      if (window.__BLAISEX_STORE__) {
+        GStore = window.__BLAISEX_STORE__;
+      };
+    };
     if (!($impl.GStore != null)) $impl.GStore = $mod.TBVStore.$create("Create$1",[new Object()]);
     if (rtl.isObject(window)) {
       window["__BV_PRO_STORE__"] = $impl.GStore.FState;
       window["__BLAISEX_STORE__"] = $impl.GStore;
+      if (window["__BV_CORE__"] == null) window["__BV_CORE__"] = new Object();
+      window["__BV_CORE__"]["defineStore"] = $mod.BVStore_Define;
+      window["__BV_CORE__"]["getStore"] = $mod.BVStore_Slice;
+      window["__BV_CORE__"]["commitStore"] = $mod.BVStore_Commit;
       window.__BLAISEX_DEVTOOLS__ = {
         getSlices: function() {
           return Object.keys(pas.BVStore.GetStore().FSlices);
@@ -6643,6 +6750,17 @@ rtl.module("BVDataSet",["System","JS","Web","SysUtils","Classes","BVReactivity"]
       if (k === "") k = "default";
       this.FPersistStoreKey = k;
       $mod.TBVIndexedDBAdapter.Save("bv_offline_db",k,this.FRecords,this.FDelta,AOnSuccess,AOnError);
+      if (this.FDelta && this.FDelta.length > 0 &&
+          typeof window !== 'undefined' &&
+          window.__BV_CORE__ &&
+          window.__BV_CORE__.pwa &&
+          typeof window.__BV_CORE__.pwa.requestBackgroundSync === 'function') {
+        window.__BV_CORE__.pwa.requestBackgroundSync(
+          'bv-dataset-sync',
+          this.FAutoSyncEndpoint || '/api/dataset/apply',
+          k
+        );
+      };
     };
     this.LoadFromIndexedDB = function (AStoreKey, AOnComplete) {
       var $Self = this;

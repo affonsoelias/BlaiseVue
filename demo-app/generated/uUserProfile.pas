@@ -76,6 +76,7 @@ begin
 
 
   m := TJSObject.new;
+  comp['methods'] := m;
 
   comp['computed'] := TJSObject.new;
   TJSObject(comp['computed'])['userLevel'] := function(_this: TJSObject): JSValue
@@ -86,8 +87,6 @@ begin
     end;
 
 ;
-  comp['methods'] := m;
-
   RegisterComponent('user-profile-page', comp);
 end;
 

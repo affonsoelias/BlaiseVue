@@ -114,7 +114,6 @@ begin
       TComponentThis(_this).currentThemeName := ATheme;
     end;
 
-
   comp['methods'] := m;
 
   RegisterComponent('showcase-page', comp);

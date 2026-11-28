@@ -123,6 +123,9 @@ function CreateStore(AInitialState: JSValue = nil): TBVStore;
 function GetStore: TBVStore; overload;
 function GetStore(const ASliceName: string): TBVStoreSlice; overload;
 function DefineStore(const ASliceName: string; AInitialState: JSValue): TBVStoreSlice;
+function BVStore_Define(const AName: string; AInitialState: JSValue): TBVStoreSlice;
+function BVStore_Slice(const AName: string): TBVStoreSlice;
+procedure BVStore_Commit(const ATarget: string; APayload: JSValue = nil);
 
 implementation
 
@@ -642,6 +645,11 @@ begin
     GStore.Free;
     GStore := TBVStore.Create(AInitialState);
   end;
+  if (JS.isObject(window)) then
+  begin
+    TJSObject(window)['__BV_PRO_STORE__'] := GStore.State;
+    TJSObject(window)['__BLAISEX_STORE__'] := GStore;
+  end;
   Result := GStore;
 end;
 
@@ -662,7 +670,31 @@ begin
   Result := GetStore.DefineSlice(ASliceName, AInitialState);
 end;
 
+function BVStore_Define(const AName: string; AInitialState: JSValue): TBVStoreSlice;
+begin
+  Result := DefineStore(AName, AInitialState);
+end;
+
+function BVStore_Slice(const AName: string): TBVStoreSlice;
+begin
+  Result := GetStore.Slice(AName);
+end;
+
+procedure BVStore_Commit(const ATarget: string; APayload: JSValue);
+begin
+  GetStore.Commit(ATarget, APayload);
+end;
+
 initialization
+  if (JS.isObject(window)) then
+  begin
+    asm
+      if (window.__BLAISEX_STORE__) {
+        GStore = window.__BLAISEX_STORE__;
+      }
+    end;
+  end;
+
   if not Assigned(GStore) then
     GStore := TBVStore.Create(TJSObject.new);
 
@@ -671,6 +703,11 @@ initialization
   begin
     TJSObject(window)['__BV_PRO_STORE__'] := GStore.State;
     TJSObject(window)['__BLAISEX_STORE__'] := GStore;
+    if TJSObject(window)['__BV_CORE__'] = nil then
+      TJSObject(window)['__BV_CORE__'] := TJSObject.new;
+    TJSObject(TJSObject(window)['__BV_CORE__'])['defineStore'] := @BVStore_Define;
+    TJSObject(TJSObject(window)['__BV_CORE__'])['getStore'] := @BVStore_Slice;
+    TJSObject(TJSObject(window)['__BV_CORE__'])['commitStore'] := @BVStore_Commit;
 
     asm
       window.__BLAISEX_DEVTOOLS__ = {
