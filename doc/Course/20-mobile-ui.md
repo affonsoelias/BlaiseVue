@@ -360,7 +360,7 @@ TIonicLoading.Dismiss;
 3. Add a `<bv-ion-refresher>` that simulates an async data reload.
 4. Add a `<bv-ion-card>` containing a `<bv-ion-toggle>` and `<bv-ion-checkbox>`.
 5. Add a `<bv-ion-fab>` with `<bv-ion-fab-button icon="+">` that triggers a `TIonicToast`.
-6. Run `bv mobile emulator` to preview the app in an Android or iOS device simulator!
+6. Run `bv capacitor emulator` to preview the app in an Android or iOS device simulator!
 
 ---
 

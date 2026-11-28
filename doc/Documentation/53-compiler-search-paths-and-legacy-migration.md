@@ -1,6 +1,6 @@
 # 🧭 53. Compiler Search Paths & Legacy Pascal Migration (`bv path`)
 
-The `bv path` suite empowers BlaiseVue developers to inspect, link, and manage compiler unit search paths (`-Fu`) directly inside the project's [`app.cfg`](file:///c:/Users/Pichau/Documents/BlaiseVue/demo-app/app.cfg) configuration file.
+The `bv path` suite empowers BlaiseVue developers to inspect, link, and manage compiler unit search paths (`-Fu`) directly inside the project's [`app.cfg`](../../demo-app/app.cfg) configuration file.
 
 This unlocks two transformative capabilities:
 1. **Instant Access to Pas2JS Official Libraries**: Link any of the 30+ official packages bundled with the Pas2JS compiler distribution (`fcl-base`, `fcl-db`, `chartjs`, `jspdf`, `fpcunit`, etc.) using friendly `pas2js:<package>` shortcuts.

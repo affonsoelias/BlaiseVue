@@ -25,35 +25,35 @@ You don't need to keep Android Studio open just to boot a virtual device. Blaise
 
 ```bash
 # 1. List all Android Virtual Devices (AVDs) installed on your system
-bv mobile emulator list
+bv capacitor emulator list
 
 # 2. Boot a specific emulator in the background
-bv mobile emulator start Pixel_7_API_34
+bv capacitor emulator start Pixel_7_API_34
 
 # 3. Kill any lingering emulator or hung QEMU processes
-bv mobile emulator kill
+bv capacitor emulator kill
 ```
 
 ---
 
-## 🏃 3. The All-in-One Run Command (`bv mobile run android`)
+## 🏃 3. The All-in-One Run Command (`bv capacitor run android`)
 
-The most powerful command during mobile development is `bv mobile run`:
+The most powerful command during mobile development is `bv capacitor run`:
 
 ```bash
 # Option A: Run on a physical phone connected via USB
-bv mobile run android
+bv capacitor run android
 
 # Option B: Automatically boot an emulator, install the app, and launch it!
-bv mobile run android --emulator
+bv capacitor run android --emulator
 
 # Option C: Kill any hung emulator, clean-boot a fresh AVD, build & launch:
-bv mobile run android --emulator --fresh
+bv capacitor run android --emulator --fresh
 ```
 
 ### 🧠 What Happens Behind the Scenes:
 1. Recompiles your latest `.bv` components into `dist/`.
-2. Synchronizes web assets with the native Android project (`bv mobile sync android`).
+2. Synchronizes web assets with the native Android project (`bv capacitor sync android`).
 3. Checks if an emulator or physical device is online; if not, boots the AVD automatically.
 4. Waits for the Android system to report `sys.boot_completed == 1`.
 5. Compiles the native Android project with Gradle.
@@ -85,14 +85,14 @@ When your application is tested and ready to ship, compile using the `--release`
 
 ### 1. Release APK (Direct Device Installation)
 ```bash
-bv mobile build android --release
+bv capacitor build android --release
 ```
 - **Output**: `mobile/bin/android/MyApp-release.apk`
 - **Use Case**: Side-loading on company devices, sending to beta testers, or enterprise internal distribution.
 
 ### 2. Android App Bundle (Google Play Store)
 ```bash
-bv mobile build android --bundle
+bv capacitor build android --bundle
 ```
 - **Output**: `mobile/bin/android/MyApp-release.aab`
 - **Use Case**: Uploading to the Google Play Console. Google Play uses AAB to generate device-optimized split APKs for users.
@@ -115,7 +115,7 @@ When publishing to Google Play:
    keyAlias=my-alias
    keyPassword=YourKeyPassword
    ```
-3. Run `bv mobile build android --bundle`. BlaiseVue will automatically detect the keystore and sign the production App Bundle!
+3. Run `bv capacitor build android --bundle`. BlaiseVue will automatically detect the keystore and sign the production App Bundle!
 
 *(Both `keystore.properties` and `*.jks` are automatically ignored in `.gitignore` to prevent leaking credentials).*
 
@@ -123,12 +123,12 @@ When publishing to Google Play:
 
 ## 🏋️ Practical Exercise
 
-1. Connect an Android phone with USB Debugging enabled (or start an emulator with `bv mobile emulator start`).
+1. Connect an Android phone with USB Debugging enabled (or start an emulator with `bv capacitor emulator start`).
 2. Run `adb devices` in your terminal to verify connection.
-3. Execute `bv mobile run android`.
+3. Execute `bv capacitor run android`.
 4. Open `chrome://inspect` in your desktop browser and open the inspector for your app.
 5. In your Pascal code, add `WriteLn('Mobile app initialized successfully!');` in the `mounted:` hook and verify that the message appears in the Chrome DevTools console!
-6. Generate a standalone release APK with `bv mobile build android --release` and check that the APK file was placed in `mobile/bin/android/`.
+6. Generate a standalone release APK with `bv capacitor build android --release` and check that the APK file was placed in `mobile/bin/android/`.
 
 ---
 

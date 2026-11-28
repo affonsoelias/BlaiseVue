@@ -63,7 +63,7 @@ When you save any `.bv` file:
 
 ### In-Place State Preservation: `bv.patchComponent`
 
-The runtime bridge in [`core/BVCompiler.pas`](file:///c:/Users/Pichau/Documents/BlaiseVue/core/BVCompiler.pas) implements `bv.patchComponent(name, newDef)`:
+The runtime bridge in [`core/BVCompiler.pas`](../../core/BVCompiler.pas) implements `bv.patchComponent(name, newDef)`:
 
 1. **Locates Existing Instances**: Finds all mounted DOM nodes of the component.
 2. **Backs up State**: Extracts the active `this['State']` proxy dictionary.
@@ -75,7 +75,7 @@ The runtime bridge in [`core/BVCompiler.pas`](file:///c:/Users/Pichau/Documents/
 
 ## 🕵️ Part 2: Official Browser DevTools Extension
 
-BlaiseVue includes a dedicated DevTools browser extension located in the [`packages/tools/blaise-devtools/`](file:///c:/Users/Pichau/Documents/BlaiseVue/packages/tools/blaise-devtools/) directory.
+BlaiseVue includes a dedicated DevTools browser extension located in the [`packages/tools/blaise-devtools/`](../../packages/tools/blaise-devtools/) directory.
 
 ```
 packages/tools/blaise-devtools/

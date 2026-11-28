@@ -176,7 +176,7 @@ The extension includes code snippets to speed up development:
 
 ## 🛠️ Extension Source Layout
 
-The extension lives in [`packages/tools/blaise-vscode/`](/BlaiseVue/packages/tools/blaise-vscode/):
+The extension lives in [`packages/tools/blaise-vscode/`](../../packages/tools/blaise-vscode/):
 
 ```text
 packages/tools/blaise-vscode/

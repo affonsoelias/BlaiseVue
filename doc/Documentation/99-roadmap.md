@@ -13,9 +13,9 @@
 | Version | Status | Milestone / Focus | Major Deliverables |
 | :--- | :---: | :--- | :--- |
 | **`v0.1.0`** | ✅ Delivered | **Universal Full-Stack Baseline** | `.bv` Single-File Components, Reactivity Proxy, SPA Router, Scoped Slots, HMR, Validation (`b-validate`), FLIP `<transition-group>`, i18n (`$t`), `bv doc`, `$wasm`, SSG, E2E, Desktop (WebUI/Lazarus), Mobile (Capacitor), mORMot 2 SOA/RPC/Relational CRUD, Zero-`with()` AST Checker (`bv check`), Offline `TBVDataSet` + IndexedDB Delta Sync, Virtual Scroll, BlaiseX (`TBVStore 2.0` + FSM + Middleware + Time-Travel), Vue 3-Style Fragments, Official Packages (`blaise-ui`, `blaise-reports`, etc.), Decentralized Ecosystem (`bv repo`, `bv lib`, `bv tool`), Multi-Version `bv framework` (local FPC build), `bv doctor`, and DelSafe/Zephyr *(experimental)*. |
-| **`v0.1.x` (Phase A)** | 🚀 Next | **Cloud, PWA & Real-Time Era** | Full PWA Engine & Background Sync (`bv pwa`), Node-Free Dynamic SSR (mORMot 2 SSR `<3ms`), BlaiseVue Studio 2.0 (Visual Cockpit & DB Modeler). |
+| **`v0.1.x` (Phase A)** | 🔄 In Progress | **Cloud, PWA & Real-Time Era** | ✅ Full PWA Engine & Background Sync (`bv pwa`), Node-Free Dynamic SSR (mORMot 2 SSR `<3ms`), BlaiseVue Studio 2.0 (Visual Cockpit & DB Modeler). |
 | **`v0.1.x` (Phase B)** | 🗺️ Planned | **Distributed Enterprise Era** | Micro-Frontends & Dynamic Module Federation (`RegisterRemoteModule`, `bv create --mf-host` / `--mf-remote`, federated BlaiseX slices). |
-| **`v0.1.x` (Phase C)** | 🗺️ Planned | **Serverless Edge Era (BlaiseEdge)** | Native `wasm32-wasi` compilation, `bv edge <init|build|deploy>`, `<0.2ms` cold start, sub-2MB microservices for Cloudflare Workers & Fastly. |
+| **`v0.1.x` (Phase C)** | ✅ Delivered (`v0.1.x`) | **Serverless Edge Era (BlaiseEdge)** | ✅ WASI/Pascal Edge Engine (`bv edge <init|build|run|deploy|status|remove>`), `bin/edge-server.js` (`node:wasi`), `core/BVEdge.pas` (`$edge`), `<0.2ms` startup, Cloudflare & Fastly templates. |
 | **`v0.1.x+`** | 🔄 Ongoing | **Continued Pre-Release Evolution** | Further stabilization, performance tuning, community feedback, and ecosystem expansion after Phase C — **continuing in `v0.1.x`**. |
 | **`v1.0.0`** | ⏳ TBD | **Future Official GA (No Forecast)** | Long-term API freeze, cross-platform certification, and standard SemVer 2.0.0 stability guarantees — **no release date scheduled yet**. |
 
@@ -88,7 +88,7 @@
 
 #### 🎮 Interactive Cockpit, Multi-Version SDK & Diagnostics (`bv enter`, `bv framework`, `bv doctor`)
 - **Project Cockpit Shell (`bv enter`, `bv use <name>`, `bv project`)**: Colored project prompt (`[bv: <project>] >`), `[TAB]` autocompletion, cross-session registry, and smart refactoring CLI (`bv rename`).
-- **Local-Compile Multi-Version Framework (`bv framework`)**: Lean sparse checkouts in `~/.blaisevue/versions/blaisevue/<ver>/` compiled locally via FPC with transparent auto-delegation (`.blaisevue-version`), `BV_HOST_SDK` vendor sharing, and safe fallback to `bv channel` (`main`/`develop`).
+- **Local-Compile Multi-Version Framework (`bv framework`)**: Lean sparse checkouts in `~/.blaisevue/versions/blaisevue/<ver>/` compiled locally via FPC with transparent auto-delegation (`.blaisevue-version`), `BV_HOST_SDK` vendor sharing, and safe fallback to `bv channel` (`stable`/`nightly` on `main`).
 - **Cross-Module SDK & Diagnostics (`bv versions`, `bv doctor`)**: Unified management and diagnostics for BlaiseVue, Pas2JS, mORMot 2, Capacitor, DelSafe, and external tools.
 
 #### 🛡️ Project Metadata, Licensing Suite & Clean Slate Reset (`bv license`, `bv meta`, `bv reset`)
@@ -152,13 +152,13 @@
 
 | Phase A Strategic Pillar | Target Track | Focus Subsystem | Primary Architecture |
 |---|:---:|---|---|
-| **Pillar 1: Full PWA Engine & Background Sync (`bv pwa`)** | `v0.1.x` | `bin/bv.pas`, `core/BVDataSet.pas` | Service Worker caching, background sync with `ApplyUpdates` |
+| **Pillar 1: Full PWA Engine & Background Sync (`bv pwa`)** | ✅ Delivered (`v0.1.x`) | `bin/bv.pas`, `core/BVPwa.pas`, `core/BVDataSet.pas`, `core/BlaiseVue.pas` | Service Worker caching, background sync with `ApplyUpdates` |
 | **Pillar 2: Node-Free Dynamic Server-Side Rendering (mORMot 2 SSR)** | `v0.1.x` | `server-mormot/`, `core/BVCompiler.pas` | Native Pascal SSR executed in `<3ms` without Node.js |
 | **Pillar 3: BlaiseVue Studio 2.0 (Visual Modeler & Cockpit)** | `v0.1.x` | `packages/core/blaise-studio/` | Drag-and-drop DB modeler, visual AST editor, live telemetry |
 
 ---
 
-### 📱 Pillar 1: Full PWA Engine & Service Worker Background Sync (`bv pwa`)
+### ✅ Pillar 1: Full PWA Engine & Service Worker Background Sync (`bv pwa`) — Delivered
 **Goal**: Expand the offline capabilities of `TBVDataSet` and the mobile runtime by introducing an automated Progressive Web App engine with declarative Service Worker caching and background synchronization.
 
 - **Architectural Scope**:
@@ -245,7 +245,7 @@
 
 ---
 
-## ☁️ 5. Serverless Edge Era (`v0.1.x` — Phase C) — [Planned 🗺️]
+## ☁️ 5. Serverless Edge Era (`v0.1.x` — Phase C) — [✅ Delivered]
 
 ### 🚀 BlaiseEdge & WASI Serverless Computing
 **Goal**: Compile Pascal business logic, mORMot 2 services, and backend endpoints into native WebAssembly System Interface (`wasm32-wasi`) binaries, delivering sub-millisecond cold starts and sub-2MB memory footprints for global edge cloud platforms within the ongoing `v0.1.x` track.
@@ -280,7 +280,7 @@ Even after Phases A, B, and C (including **Serverless Edge / BlaiseEdge**) are c
 
 1. **Continued `v0.1.x` Iterations**: Completing BlaiseEdge (`wasm32-wasi`) does **not** automatically trigger `v1.0.0`; subsequent `v0.1.x` releases will continue hardening APIs, tooling, and multiplatform stability.
 2. **Future `v1.0.0` GA (No Forecast Yet)**: There is currently **no scheduled date or timeline for `v1.0.0`**. It will only be cut when long-term API stability and cross-platform certification are formally declared.
-3. **Standard SemVer 2.0.0 & Git Channels**: Both pre-release (`v0.1.x`) and future post-`1.0.0` releases follow standard Semantic Versioning 2.0.0 (`MAJOR.MINOR.PATCH`) as defined in [`VERSIONING.md`](../../VERSIONING.md), with `main` as the release channel and `develop` as the active integration branch.
+3. **Standard SemVer 2.0.0 & Git Channels**: Both pre-release (`v0.1.x`) and future post-`1.0.0` releases follow standard Semantic Versioning 2.0.0 (`MAJOR.MINOR.PATCH`) as defined in [`VERSIONING.md`](../../VERSIONING.md), using a single `main` integration branch with `stable` (`v*.*.*` releases) and `nightly` (rolling `main` pre-releases) CLI update channels.
 
 ---
 

@@ -167,9 +167,9 @@ inject:
 
 ## 📖 Deeper Technical Reference
 For advanced composition architectures and animation mechanics:
-- **[Chapter 10: Transitions & Animations](../Documentation/10-transitions.md)** — Transition lifecycle states, CSS hook classes, and JavaScript transition hooks.
-- **[Chapter 16: Scoped Slots & Composition](../Documentation/16-scoped-slots.md)** — Passing slot properties and custom data rows back from child to parent templates.
-- **[Chapter 17: Provide / Inject](../Documentation/17-provide-inject.md)** — Architectural patterns for dependency injection across deep component hierarchies.
+- **[Chapter 14: CSS Transitions & Animations](../Documentation/14-css-transitions.md)** — Transition lifecycle states, CSS hook classes, and JavaScript transition hooks.
+- **[Chapter 13: Advanced Slots & Scoped Slots](../Documentation/13-advanced-slots.md)** — Passing slot properties and custom data rows back from child to parent templates.
+- **[Chapter 16: Dependency Injection (Provide / Inject)](../Documentation/16-provide-inject.md)** — Architectural patterns for dependency injection across deep component hierarchies.
 
 ---
 

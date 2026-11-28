@@ -19,12 +19,12 @@ BlaiseVue achieves this through a high-performance **Hybrid Mobile Architecture*
 │                 Optimized Web Bundle                   │
 │          dist/ (index.html, main.js, css/)             │
 └──────────────────────────┬─────────────────────────────┘
-                           │ Synchronization (bv mobile sync)
+                           │ Synchronization (bv capacitor sync)
 ┌──────────────────────────▼─────────────────────────────┐
 │           Capacitor Native Platform (mobile/)          │
 │   mobile/android/ (Android Studio) / mobile/ios/ (Xcode)│
 └──────────────────────────┬─────────────────────────────┘
-                           │ Compilation (bv mobile build android [--release])
+                           │ Compilation (bv capacitor build android [--release])
 ┌──────────────────────────▼─────────────────────────────┐
 │          Native Installable Packages (mobile/bin/)     │
 │   mobile/bin/android/<App>-debug.apk                   │
@@ -68,16 +68,16 @@ my-project/
 
 ---
 
-## 🔄 3. Synchronizing Web Assets with `bv mobile sync`
+## 🔄 3. Synchronizing Web Assets with `bv capacitor sync`
 
 Whenever you modify your `.bv` views or Pascal business logic, your web bundle must be copied into the native mobile assets folder:
 
 ```bash
 # Recompiles frontend and synchronizes native project assets
-bv mobile sync android
+bv capacitor sync android
 
 # Or sync all mobile platforms simultaneously:
-bv mobile sync all
+bv capacitor sync all
 ```
 
 ---
@@ -130,7 +130,7 @@ end;
 One of the biggest headaches in cross-platform development is Gradle build failures due to incompatible JDK versions (e.g. Java 17 vs Java 21).
 
 BlaiseVue includes an automated **Self-Healing Gradle Engine**:
-- When you execute `bv mobile build android` or `bv mobile run android`, BlaiseVue automatically verifies and harmonizes `build.gradle`, `app/build.gradle`, and `capacitor.build.gradle` to **Java 17 LTS**.
+- When you execute `bv capacitor build android` or `bv capacitor run android`, BlaiseVue automatically verifies and harmonizes `build.gradle`, `app/build.gradle`, and `capacitor.build.gradle` to **Java 17 LTS**.
 - This ensures clean compilation whether your system uses OpenJDK 17, 21, or the bundled JetBrains Runtime (`jbr`) from Android Studio.
 
 ---
@@ -141,10 +141,10 @@ If you want to configure native Android manifests, app icons, splash screens, or
 
 ```bash
 # Opens the native project directly in Android Studio
-bv mobile open android
+bv capacitor open android
 
 # On macOS, opens in Xcode:
-bv mobile open ios
+bv capacitor open ios
 ```
 
 ---
@@ -153,11 +153,11 @@ bv mobile open ios
 
 1. Inside your BlaiseVue workspace, initialize mobile support:
    ```bash
-   bv mobile init MyMobileApp com.example.mymobileapp
+   bv capacitor init MyMobileApp com.example.mymobileapp
    ```
 2. Inspect `mobile/capacitor.config.json` and verify the `appId` and `webDir` properties.
 3. Add a button in your `src/views/Home.bv` that calls a vibration/haptic alert on click.
-4. Run `bv mobile sync android` to ensure the updated view is bundled into the Android project.
+4. Run `bv capacitor sync android` to ensure the updated view is bundled into the Android project.
 
 ---
 

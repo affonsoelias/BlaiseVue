@@ -20,6 +20,7 @@ This document is the official technical reference for all directives, components
 | `<teleport to="...">` | Teleports child DOM elements to an external selector outside the parent container. | `<teleport to="body">...</teleport>` |
 | `<suspense>` | Coordinates asynchronous component loading with `#default` and `#fallback` slots. | `<suspense>...</suspense>` |
 | `<transition-group>` | Smooth list and collection animations on insert, remove, and reorder (FLIP). | `<transition-group name="list" tag="ul">` |
+| `<bv-remote>` | Declaratively loads and mounts an exposed federated micro-frontend component. | `<bv-remote module="billing" component="BillingDashboard">` |
 | `:attr` / `b-bind:` / `v-bind:` | Dynamically synchronizes HTML attributes with Pascal expressions. | `<div :class="{ active: isActive }"></div>` |
 
 
@@ -64,10 +65,13 @@ Configured in `app.bv` under the `router:` block and accessible via `this['$rout
 - **`beforeEnter(to, from)`**: Route-specific navigation guard.
 - **`afterEach(to, from)`**: Global hook executed after navigation completion.
 
-### Runtime Navigation Methods
+### Runtime Navigation & Dynamic Federation Methods
 - **`$router.push(path)`**: Pushes a new URL into the browser history.
 - **`$router.replace(path)`**: Replaces the active history entry.
 - **`$router.back()`**: Navigates to the previous history entry.
+- **`$router.AddRoute(path, compOrAsync, meta, beforeEnter)`**: Dynamically registers or updates a route at runtime (supports `RemoteComponent(...)` lazy loaders).
+- **`$router.RemoveRoute(path)` / `$router.HasRoute(path)`**: Removes or checks dynamic runtime routes.
+- **`GetRouter`**: Returns the active singleton `TBVRouter` instance (`window.__BV_CORE__.router`).
 - **`$router.currentRoute`**: Returns the active route object (`{ path, params, query }`).
 
 ---
@@ -94,6 +98,10 @@ Available directly in template expressions (`{{ $obj }}`) or via `this['$obj']` 
 | `$ionic` | `TIonicController` | Mobile controller bridge (`toast`, `alert`, `confirm`, `getMode()`, `setMode()`). |
 | `$mobile` | `TJSObject` | Capacitor hybrid mobile bridge and native device plugins. |
 | `$desktop` | `TJSObject` | WebUI / Lazarus native desktop window controls and notifications. |
+| `$pwa` | `TBVPwa` | Opt-in Progressive Web App lifecycle, install prompt, Background Sync, and Web Push bridge (`BVPwa.pas`). |
+| `$mf` | `TBVFederation` | Opt-in Module Federation registry, remote loader, and hot reload controller (`BVFederation.pas`). |
+| `$edge` | `TBVEdge` | Opt-in Serverless Edge HTTP/JSON-RPC client for BlaiseEdge WASI/native services (`BVEdge.pas`). |
+| `$blaisex` | `TBVStore` | Modular BlaiseX store container with slices, FSMs, middleware, and time-travel history (`BVStore.pas`). |
 
 ---
 

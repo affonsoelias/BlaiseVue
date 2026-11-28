@@ -5,32 +5,27 @@ We are thrilled that you want to contribute to **BlaiseVue**! Contributing to th
 
 ---
 
-## 1. Git Workflow & Branching Strategy
+## 1. Git Workflow & Release Channels
 
-BlaiseVue follows a strict **Git Flow** branching model to ensure enterprise stability:
+BlaiseVue uses a single **`main`** integration branch paired with short-lived topic branches (`feat/*`, `fix/*`, `docs/*`) and dual CLI update channels defined in [`VERSIONING.md`](../../VERSIONING.md):
 
 ```mermaid
 gitGraph
-    commit id: "v4.3 Release"
-    branch develop
-    checkout develop
-    commit id: "AST Parser enhancements"
-    branch feat/virtual-scroll
-    checkout feat/virtual-scroll
-    commit id: "Implement DOM pool recycling"
-    commit id: "Add 100k benchmarks"
-    checkout develop
-    merge feat/virtual-scroll id: "Merge PR into develop"
-    commit id: "Pass 66 test suites (357 tests)"
+    commit id: "v0.1.0 Stable Tag"
+    branch feat/blaise-edge
+    checkout feat/blaise-edge
+    commit id: "Implement feature + SDK tests"
+    commit id: "Pass bv test --sdk & cli_smoke"
     checkout main
-    merge develop tag: "v0.1.0 Pre-Release"
+    merge feat/blaise-edge id: "Merge PR into main (nightly channel)"
+    commit id: "Release Tag v0.1.x (stable channel)"
 ```
 
-### Branch Rules:
-- **`main`**: Release-ready code only. Tagged with formal SemVer releases (e.g., `v0.1.0`, `v1.0.0`). Direct pushes to `main` are strictly forbidden.
-- **`develop`**: The primary integration branch. All active development, feature branches, and bug fixes merge into `develop`.
-- **Feature Branches (`feat/<feature-name>`)**: Branch off `develop`. Used for new directives, components, or CLI tools.
-- **Fix Branches (`fix/<issue-name>`)**: Branch off `develop`. Used for bug fixes and regression patches.
+### Branch & Release Rules:
+- **`main`**: Active single integration branch. Rolling **`nightly`** channel builds track `main`.
+- **Release Tags (`v*.*.*`)**: Tagged from `main` following SemVer 2.0.0 (`stable` channel).
+- **Feature / Fix Branches (`feat/<name>`, `fix/<name>`)**: Branch directly off `main` and merge back via tested Pull Requests.
+- **Changelogs**: Record notable changes under `## [Unreleased]` in the root [`CHANGELOG.md`](../../CHANGELOG.md) as well as any affected [`packages/core/*`](../../packages/core) or [`packages/tools/*`](../../packages/tools) `CHANGELOG.md`.
 
 ---
 
@@ -160,11 +155,12 @@ end.
 
 ## 6. Pull Request (PR) Checklist
 
-Before submitting a Pull Request to `develop`:
-- [ ] Working branch was created from the latest `develop`.
-- [ ] CLI compiled cleanly with `fpc bin/bv.pas -FEbin`.
-- [ ] All 66 test suites passed (`bv test` shows 357/357 green).
+Before submitting a Pull Request to `main`:
+- [ ] Working branch was created from the latest `main`.
+- [ ] CLI compiled cleanly with `./build.ps1` (or `fpc -FEbin bin/bv.pas`).
+- [ ] Automated suites pass (`bv test --sdk`, `node tests/cli/cli_smoke.mjs`).
 - [ ] New features or bug fixes have dedicated unit tests in `tests/`.
+- [ ] Root [`CHANGELOG.md`](../../CHANGELOG.md) and relevant package changelogs updated under `[Unreleased]`.
 - [ ] Relevant documentation updated in `doc/Documentation/` or `doc/Architecture/`.
 - [ ] Commit messages follow the conventional format:
   - `feat: add BVSlider component to BlaiseUI`

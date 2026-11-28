@@ -37,7 +37,7 @@ BlaiseVue delivers official design-time integration for the **Lazarus IDE**, bri
 
 ## 📦 Package Architecture
 
-The Lazarus package lives in [`packages/tools/blaise-lazarus/`](/BlaiseVue/packages/tools/blaise-lazarus/):
+The Lazarus package lives in [`packages/tools/blaise-lazarus/`](../../packages/tools/blaise-lazarus/):
 
 ```text
 packages/tools/blaise-lazarus/

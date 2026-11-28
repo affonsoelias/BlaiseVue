@@ -60,7 +60,7 @@ bv lib dist
 
 The BlaiseVue CLI's internal architecture is designed to eliminate hardcoded template strings:
 
-1. **Templates Directory**: All initial project files reside in [`bin/templates/`](file:///c:/Users/Pichau/Documents/BlaiseVue/bin/templates/):
+1. **Templates Directory**: All initial project files reside in [`templates/`](../../templates/):
    - `index.html` — Base HTML entry point.
    - `app.bv` — Root component layout.
    - `Home.bv` & `Counter.bv` — Starter page and component.
@@ -266,7 +266,7 @@ bv clear
 - Implemented natively for Windows Console API (`cmd /c cls`) and POSIX ANSI VT100 sequence (`\033[2J\033[H\033[3J`) on Linux & macOS.
 
 ### 7. Hierarchical Project Root Resolution & Safety Guard
-All platform scaffolding commands (`bv mobile init`, `bv desktop init`, `bv mormot init`) and generators (`bv g c`, `bv g v`, `bv g s`, `bv g t`, etc.) feature intelligent upward directory traversal:
+All platform scaffolding commands (`bv capacitor init`, `bv desktop init`, `bv mormot init`, `bv edge init`, `bv pwa init`) and generators (`bv g c`, `bv g v`, `bv g s`, `bv g t`, etc.) feature intelligent upward directory traversal:
 - **Run from Anywhere Inside Project**: Execute commands at root or inside any nested directory (`src/`, `src/components/`, `ttests/services/`); the CLI traverses upwards to discover the project root (`app.cfg`, `package.json`, `src/app.bv`) and places generated files in the canonical root-relative paths (preventing duplicate nested paths like `src/src/...`).
 - **Safety Guard**: If executed outside a BlaiseVue project (e.g. in arbitrary system folders or the Desktop), the CLI refuses to execute and creates zero files or directories.
 
@@ -289,7 +289,10 @@ Within the interactive cockpit (`[bv: <project>] > `), run commands directly wit
 * `update` / `upgrade` — Surgically syncs project infrastructure and Lazarus IDE files (`.lpi` / `.lpr`) with latest framework features.
 * `doctor` — Diagnoses development environment (Git, Lazarus, FPC, Pas2JS, Node.js).
 * `self-update` — Synchronizes and recompiles BlaiseVue engine directly from GitHub.
-* `channel [use <name>]` — Inspects or switches framework branches (main / develop).
+* `pwa [init|status|remove]` — Manages PWA `manifest.json`, icons & `sw.js`.
+* `mf [status|manifest]` — Inspects Module Federation `bv.mf.json` and `remoteEntry.js`.
+* `edge [init|build|run|deploy|status|remove]` — Manages BlaiseEdge `wasm32-wasi` microservices.
+* `channel [use <name>]` — Inspects or switches release channel (`stable` / `nightly` on `main`).
 * `path [list|add|remove|available]` — Manages compiler search paths (-Fu) and official Pas2JS packages.
 * `exit` / `quit` — Exits the cockpit and returns to regular shell.
 
@@ -885,20 +888,20 @@ bv doctor
 ---
 
 ### `bv self-update` (alias: `bv upgrade-cli`)
-Syncs and recompiles your active global channel (`main` or `develop`) directly from GitHub using Git.
+Syncs and recompiles your active global channel (`stable` or `nightly` on `main`) directly from GitHub via Git or binary release downloads.
 
 ```bash
-# Synchronize and update framework on current branch:
+# Synchronize and update framework on current channel:
 bv self-update
 
 # Check for remote updates without downloading:
 bv self-update --check
 
-# Switch to development channel:
-bv self-update --channel=develop
+# Switch to rolling nightly channel:
+bv self-update --channel=nightly
 
-# Switch to official stable release channel:
-bv self-update --channel=main
+# Switch back to official stable release channel:
+bv self-update --channel=stable
 ```
 
 **How it works under the hood:**
@@ -911,19 +914,35 @@ bv self-update --channel=main
 
 ---
 
-### `bv channel` (Global Git Channel Manager)
-Inspects your global framework branch and switches between the release channel (`main`) and development channel (`develop`).
+### `bv channel` (Global Release Channel Manager)
+Inspects your global framework configuration and switches between official releases (`stable`) and rolling pre-releases (`nightly`, tracking `main`; legacy `main`/`develop` aliases remain supported).
 
 ```bash
 # Display active channel, current commit, and repository status:
 bv channel
 
-# Switch to development channel:
-bv channel use develop
+# Switch to rolling nightly channel (latest main improvements):
+bv channel use nightly
 
-# Switch to official stable release channel:
-bv channel use main
+# Switch back to official stable release channel:
+bv channel use stable
 ```
+
+---
+
+### PWA, Module Federation & Serverless Edge Commands
+
+#### `bv pwa <init|status|remove>`
+Scaffolds and manages Progressive Web App support (`public/manifest.json`, synthesized PNG icons `192x192` & `512x512`, `public/sw.js` with Background Sync for `TBVDataSet`), and stamps `dist/sw.js` automatically during `bv build` / `bv build --release`. See [Chapter 60](60-pwa-and-offline-sync.md).
+
+#### `bv create <app> --mf-host | --mf-remote` & `bv mf <status|manifest>`
+Scaffolds Federated Host shells (`--mf-host`) or standalone Remote micro-frontends (`--mf-remote` with `bv.mf.json`, federated BlaiseX store slices, and `dist/remoteEntry.js` Shared-Kernel Proxy compilation during builds). See [Chapter 61](61-micro-frontends-module-federation.md).
+
+#### `bv edge <init|build|run|deploy|status|remove>`
+Scaffolds, compiles (`wasm32-wasi` via `ppcrosswasm32` or automatic native FPC fallback), runs locally behind `bin/edge-server.js` (`node:wasi`, default port `8787`), and prepares Cloudflare Workers / Fastly Compute deployments for BlaiseEdge microservices. See [Chapter 62](62-serverless-edge-blaiseedge.md).
+
+#### Automatic Runtime Tree-Shaking (`AppendRequiredCoreUnits`)
+During SFC compilation, `bv build` scans component and app scripts and links optional core units (`BVPwa`, `BVFederation`, `BVEdge`, `BVDataSet`, `BVRpc`, `BVStore`, `BVFSM`, `BVWasm`, `BVMobile`, `BVDesktop`, `BVClient`, `BVAuth`, `BlaiseIonic`, `BVPascalDX`, etc.) **only when referenced**, keeping clean `--release` starter apps at ~`169.5 KB` raw (~`31.2 KB` gzip).
 
 ---
 

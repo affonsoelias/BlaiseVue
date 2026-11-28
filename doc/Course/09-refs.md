@@ -192,7 +192,7 @@ Replace your view component (e.g. `src/views/Home.bv`) with:
 
 ## 📖 Deeper Technical Reference
 For deep-dive documentation on lifecycle timings and reference proxy caching:
-- **[Chapter 11: Component Lifecycle & Hooks](../Documentation/11-lifecycle-hooks.md)** — Detailed timeline of beforeCreate, created, beforeMount, mounted, beforeUpdate, updated, beforeDestroy, and destroyed hooks.
-- **[Chapter 12: Template References ($refs)](../Documentation/12-template-refs.md)** — Resolving child component instances, direct DOM access, and nextTick synchronization.
+- **[Chapter 17: Component Lifecycle Hooks](../Documentation/17-lifecycle-pro.md)** — Detailed timeline of beforeCreate, created, beforeMount, mounted, beforeUpdate, updated, beforeDestroy, and destroyed hooks.
+- **[Chapter 11: Props, Refs, and Custom Events ($refs)](../Documentation/11-props-refs-emit.md)** — Resolving child component instances, direct DOM access, and nextTick synchronization.
 
 **Ready to master the developer command line? Proceed to [Module 10: The Terminal Maestro (CLI bv)](10-cli.md)!** ⚔️🛡️✨

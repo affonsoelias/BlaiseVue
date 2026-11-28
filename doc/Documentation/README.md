@@ -29,8 +29,12 @@ BlaiseVue delivers full-stack mORMot 2 and DelSafe/Zephyr integration, native mo
 - **🏎️ High-Performance Virtual Scrolling**: DOM virtualization engine (`<bv-virtual-scroll>`) rendering 100,000+ records at a constant 60 FPS in `<bv-data-grid>`.
 - **📦 Standalone Library Scaffolding & Packaging**: Dedicated library generator (`bv create --lib`) with interactive license selection (MIT, Apache, LGPL), isolated HMR playground, autonomous test suite, and release packager (`bv lib pack`).
 - **🛡️ Project Metadata, Licensing Suite & Clean Slate Reset**: Automated licensing (`bv license`), SemVer bumping (`bv meta bump`), Pascal unit sync (`src/uAppVersion.pas`), and clean slate project reset (`bv reset`) with double-layered safety guards.
-- **🛡️ End-to-End Type-Safe Pascal RPC with mORMot 2 (v4.3)**: Shared service interfaces (`ICustomerService`), automated client proxy generation (`bv mormot rpc`), dual HTTP/WebSocket transport, JSON-RPC 2.0, and 100% compile-time API validation in pure Object Pascal.
-- **📊 LiveBindings & Reactive `TBVDataSet` (v4.2)**: Delphi/Lazarus data-aware semantics in modern reactive Web applications. In-memory cursor navigation (`First`, `Next`, `Prior`, `Last`), transactional buffering (`Append`, `Edit`, `Post`, `Delete`), strongly typed fields (`AsString`, `AsInteger`, `AsFloat`, `AsBoolean`), and two-way `b-field` directive.
+- **🛡️ End-to-End Type-Safe Pascal RPC with mORMot 2**: Shared service interfaces (`ICustomerService`), automated client proxy generation (`bv mormot rpc`), dual HTTP/WebSocket transport, JSON-RPC 2.0, and 100% compile-time API validation in pure Object Pascal.
+- **📊 LiveBindings & Reactive `TBVDataSet`**: Delphi/Lazarus data-aware semantics in modern reactive Web applications. In-memory cursor navigation (`First`, `Next`, `Prior`, `Last`), transactional buffering (`Append`, `Edit`, `Post`, `Delete`), strongly typed fields (`AsString`, `AsInteger`, `AsFloat`, `AsBoolean`), and two-way `b-field` directive.
+- **📱 Full PWA Engine & Background Sync (`bv pwa`)**: Zero-dependency Pascal PNG icon synthesis (`192x192`, `512x512`), `manifest.json`, tiered Service Worker caching, VAPID Web Push, and automatic IndexedDB delta background sync (`TBVPwa` / `$pwa`).
+- **🧩 Micro-Frontends & Dynamic Module Federation (`bv mf`)**: Isolated remote bundles (`--mf-host`, `--mf-remote`, `dist/remoteEntry.js`) sharing the live Pascal reactive kernel and BlaiseX store slices at runtime (`TBVFederation` / `$mf` / `<bv-remote>`).
+- **☁️ Serverless Edge Computing (`bv edge` / BlaiseEdge)**: Compiles pure Pascal edge routers & JSON-RPC handlers to `wasm32-wasi` (or native FPC fallback) with zero-dependency `node:wasi` HTTP gateway (`bin/edge-server.js`) and Cloudflare/Fastly deployment configs (`TBVEdge` / `$edge`).
+- **🚀 Tree-Shakeable Core Runtime (`AppendRequiredCoreUnits`)**: Optional modules (`BVPwa`, `BVFederation`, `BVEdge`, `BVDataSet`, `BVWasm`, etc.) are automatically imported only when referenced, keeping clean `--release` starter bundles at ~`169.5 KB` raw (~`31.2 KB` gzip).
 - **📱 Universal Hybrid Mobile Suite (Capacitor & `@blaise-ui-mobile`)**: 22+ adaptive Ionic components with Cupertino (iOS) and Material Design (Android) aesthetics, touch gestures, and safe-area notch handling.
 - **🖥️ Ultra-Lightweight Native Desktop (`bv desktop`)**: Standalone native desktop applications (<10 MB, 40 MB RAM) running across Windows, Linux, and macOS without Electron overhead.
 - **⚡ WebAssembly Acceleration Engine (`BVWasm` / `$wasm`)**: Near-native binary execution for compute-intensive routines in the browser.
@@ -42,7 +46,7 @@ BlaiseVue delivers full-stack mORMot 2 and DelSafe/Zephyr integration, native mo
 
 ## 📚 Complete Documentation Index
 
-> 💡 **New to Pascal or Web Development?** Check out our practical step-by-step **[Complete Course: From Zero to Ninja](../Course/README.md)** (13 beginner-friendly modules with runnable code, analogies, and exercises).
+> 💡 **New to Pascal or Web Development?** Check out our practical step-by-step **[Complete Course: From Zero to Ninja](../Course/README.md)** (29 beginner-friendly modules with runnable code, analogies, and exercises).
 
 
 ### 🏁 1. Getting Started & Core Fundamentals
@@ -61,6 +65,7 @@ BlaiseVue delivers full-stack mORMot 2 and DelSafe/Zephyr integration, native mo
 11. [11. Props, Refs, and Custom Events ($emit)](11-props-refs-emit.md) — Parent-child communication, template refs (`$refs`), and custom event dispatching.
 13. [13. Advanced Slots & Scoped Slots](13-advanced-slots.md) — Content distribution, named slots, and scoped data passing.
 15. [15. Global State Management ($store)](15-global-store.md) — Centralized reactive store pattern across pages and components.
+55. [55. BlaiseX State Store 2.0 & Deterministic FSMs (TBVStore / BVFSM)](55-blaisex-state-machines.md) — Modular domain slices, middleware pipelines, Finite State Machines, and time-travel debugging.
 16. [16. Dependency Injection (Provide / Inject)](16-provide-inject.md) — Cross-hierarchy state sharing without prop-drilling.
 17. [17. Component Lifecycle Hooks](17-lifecycle-pro.md) — `created`, `mounted`, `updated`, and `unmounted` hooks.
 
@@ -69,6 +74,7 @@ BlaiseVue delivers full-stack mORMot 2 and DelSafe/Zephyr integration, native mo
 26. [26. List Transitions (<transition-group>)](26-transition-group.md) — Smooth FLIP animations for entering, leaving, and reordering list items.
 27. [27. Integrated Internationalization (Blaise-i18n)](27-i18n.md) — Multi-locale dictionaries, token interpolation, and runtime `$setLocale`.
 42. [42. LiveBindings & Reactive TBVDataSet](42-livebindings-dataset.md) — Delphi/Lazarus-style in-memory dataset, cursor navigation, CRUD buffers, delta tracking, and `<bv-datagrid :dataset="...">`.
+45. [45. Offline-First TBVDataSet & IndexedDB Delta Sync](45-offline-dataset-delta-sync.md) — Persistent client-side storage, negative client ID reconciliation (`ApplyUpdates`), and conflict resolution policies.
 47. [47. Enterprise UI Performance: Virtual Scrolling](47-virtual-scrolling.md) — DOM node virtualization and recycling engine for 50,000+ records at constant 60 FPS with `<bv-virtual-scroll>` and `<bv-data-grid>`.
 
 ### 📦 4. Official Component Packages & UI Kits
@@ -90,9 +96,12 @@ BlaiseVue delivers full-stack mORMot 2 and DelSafe/Zephyr integration, native mo
 46. [46. Multi-Database ORM & Relational Master-Detail CRUD](46-relational-master-detail-crud.md) — Pluggable database engines (SQLite, Postgres, MySQL, Firebird), foreign key mapping, and parent-child dual-grid CRUD scaffolding (`bv mormot crud`).
 59. [59. DelSafe Integration & Zephyr Native Backend](59-delsafe-integration-and-zephyr-backend.md) — `<script lang="delsafe">` SFCs, DelSafe + Object Pascal interop in `src/services/`, native `.test.dels` testing, and `bv zephyr` server (`server-zephyr/`).
 
-### 📱 6. Universal Multiplatform (Mobile & Desktop)
+### 📱 6. Universal Multiplatform (PWA, Mobile, Desktop, Federation & Edge)
 35. [35. Hybrid Mobile Platform & Capacitor (bv capacitor / bv mobile)](35-mobile-capacitor.md) — Native Android APK builds, emulator management, and responsive 12-column mobile layout.
 36. [36. Multiplatform Desktop & Lazarus IDE (bv desktop)](36-desktop-webui.md) — Ultra-lightweight native desktop apps (<10 MB) via WebUI with dual Debug and Release GUI modes.
+60. [60. Full PWA Engine & Service Worker Background Sync (bv pwa)](60-pwa-and-offline-sync.md) — Manifest generation, pure-Pascal PNG icons, tiered Service Worker caching, and `TBVDataSet` background delta sync.
+61. [61. Micro-Frontends & Dynamic Module Federation (bv mf)](61-micro-frontends-module-federation.md) — Shared-Kernel `remoteEntry.js` bundles, `--mf-host` / `--mf-remote` scaffolding, `<bv-remote>`, and federated BlaiseX slices.
+62. [62. Serverless Edge Computing (bv edge / BlaiseEdge)](62-serverless-edge-blaiseedge.md) — Compiling Pascal endpoints to `wasm32-wasi` (with native fallback), `node:wasi` HTTP gateway, and Cloudflare/Fastly deployment.
 
 ### 🛠️ 7. Tooling, Optimization & Developer Experience
 12. [12. Debugging & Error Handling](12-debugging.md) — Source maps, runtime error boundaries, and console inspection.
@@ -116,9 +125,11 @@ BlaiseVue delivers full-stack mORMot 2 and DelSafe/Zephyr integration, native mo
 57. [57. Developer Tools & Dynamic CLI Extension (bv tool)](57-developer-tools-ecosystem.md) — Pluggable tooling engine, Cargo/Git-style dynamic CLI dispatch (bv <tool>), tool.json manifest specification, lifecycle hooks, and SHA-256 release packaging (bv tool pack).
 58. [58. Framework & Project Diagnostics (bv doctor)](58-framework-diagnostics-and-doctor.md) — Automated host environment verification, contextual project SDK alignment, immutable factory fallbacks, and actionable dependency notices.
 
-### 📖 8. Technical References & Roadmaps
+### 📖 8. Technical References, Changelogs & Roadmaps
 - [API Technical Reference](api-reference.md) — Complete technical specification of global helpers, classes, and directives.
-- [Technical Roadmap](99-roadmap.md) — Detailed milestone history and upcoming feature specifications.
+- [Technical Roadmap](99-roadmap.md) — Detailed milestone history and ongoing `v0.1.x` pre-release roadmap.
+- [Framework Changelog](../../CHANGELOG.md) — Root release history (`packages/core/*` and `packages/tools/*` also carry per-package `CHANGELOG.md` files).
+- [Versioning Policy](../../VERSIONING.md) — SemVer 2.0.0 rules and `stable`/`nightly` CLI release channels.
 
 ---
 
@@ -127,12 +138,12 @@ BlaiseVue delivers full-stack mORMot 2 and DelSafe/Zephyr integration, native mo
 The BlaiseVue CLI is a single, zero-dependency native executable compiled locally with Free Pascal (`build.ps1` / `build.bat` / `build.sh`).
 
 ```bash
-  BlaiseVue CLI v0.1.0 (Universal Pascal Full-Stack Platform)
+  BlaiseVue CLI v0.1.x (Universal Pascal Full-Stack Platform)
   ============================================================
   Usage: bv <command> [options]
 
   # === Scaffolding & Generators ===
-  bv create <name>           Scaffolds a new project with 4-tier testing hierarchy & domain services
+  bv create <name> [--demo] [--delsafe] [--mf-host|--mf-remote] [--backend=<mormot|zephyr|<tool>>] Scaffolds clean project (+ MF / backends)
   bv g c <Name>              Scaffolds a component (.bv) & test in tests/components/ (alias: bv new c)
   bv g v <Name>              Scaffolds a route view (.bv) & test in tests/views/ (alias: bv new v)
   bv g s <Name>              Scaffolds a pure Pascal domain service in src/services/ (alias: bv new s)
@@ -157,9 +168,21 @@ The BlaiseVue CLI is a single, zero-dependency native executable compiled locall
   bv build --release         Builds optimized production bundle with hashes in dist/
   bv preview                 Local HTTP preview of production build (port 5000)
   bv ssg                     Pre-renders all routes into static HTML (SSG)
+  bv pwa <init|status|remove> Scaffolds PWA manifest, PNG icons & Service Worker
+  bv mf <status|manifest>    Inspects Module Federation manifest & remoteEntry.js
   bv wasm <info|benchmark>   WebAssembly acceleration and performance benchmarks
   bv check [file]            Validates component templates against script declarations (AST Type-Checker)
   bv clean                   Cleans generated build files (generated/ and dist/)
+
+  # === Serverless Edge (BlaiseEdge / WASI) ===
+  bv edge init [name]        Scaffolds wasm32-wasi microservice & Wrangler/Fastly configs
+  bv edge build [--release]  Compiles server.wasm (or native fallback)
+  bv edge run [--port <p>]   Starts local BlaiseEdge gateway (default port 8787)
+  bv edge deploy [--dry-run] Publishes to Cloudflare Workers or Fastly Compute
+  bv edge status             Inspects wasm32-wasi toolchain and edge bundle status
+
+  # === Native DelSafe Backend (Zephyr) ===
+  bv zephyr <init|build|run|deploy|status|remove> Manages DelSafe-native HTTP/WS backend (port 8091)
 
   # === Backend & Full-Stack (mORMot 2) ===
   bv mormot init             Scaffolds mORMot 2 backend server in server/
@@ -262,7 +285,7 @@ The BlaiseVue CLI is a single, zero-dependency native executable compiled locall
   # === Framework Diagnostics & Maintenance ===
   bv doctor                  Diagnoses environment tools (Git, Lazarus, FPC, Pas2JS, Node)
   bv self-update [--check] [--force] Syncs & recompiles BlaiseVue directly from GitHub via Git
-  bv channel [use <name>]    Inspects or switches framework branch (main/develop)
+  bv channel [use <name>]    Inspects or switches release channel (stable/nightly on main)
   bv rollback                Restores previous CLI binary from backup (bv.bak)
   bv update [--dry-run]      Surgically syncs project infrastructure with latest framework features
 ```

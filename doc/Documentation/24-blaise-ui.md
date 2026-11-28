@@ -10,13 +10,13 @@
 ## 📦 Unified Architecture
 
 BlaiseUI replaces legacy fragmented libraries (such as `bootstrap-bv` and `chart-bv`) with a **single package directory**:
-- **Source Package**: [`packages/blaise-ui/`](file:///c:/Users/Pichau/Documents/BlaiseVue/packages/blaise-ui/)
-- **Application Integration**: [`demo-app/lib/blaise-ui/`](file:///c:/Users/Pichau/Documents/BlaiseVue/demo-app/lib/blaise-ui/)
+- **Source Package**: [`packages/core/blaise-ui/`](../../packages/core/blaise-ui/)
+- **Application Integration**: [`demo-app/lib/`](../../demo-app/lib/)
 
 Through the automatic autoloading mechanism of BlaiseVue's `lib/` directory:
 1. All components with the `bv-*` prefix are **registered globally** without requiring manual imports.
-2. The [`blaise-ui.css`](file:///c:/Users/Pichau/Documents/BlaiseVue/packages/blaise-ui/blaise-ui.css) stylesheet is automatically injected into `<head>`.
-3. The bundled [`chart.min.js`](file:///c:/Users/Pichau/Documents/BlaiseVue/packages/blaise-ui/chart.min.js) script is automatically injected before application bootstrap.
+2. The [`blaise-ui.css`](../../packages/core/blaise-ui/blaise-ui.css) stylesheet is automatically injected into `<head>`.
+3. The bundled [`chart.min.js`](../../packages/core/blaise-charts/chart.min.js) script is automatically injected before application bootstrap.
 
 ---
 

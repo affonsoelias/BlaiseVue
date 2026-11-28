@@ -105,8 +105,8 @@ bv theme use darkly
 
 ### Step 7: Initialize Cross-Platform Mobile Support
 ```bash
-# Configure Capacitor native Android project
-bv mobile init EnterpriseHub com.company.enterprisehub
+# Configure Capacitor native Android project (alias: bv mobile init)
+bv capacitor init EnterpriseHub com.company.enterprisehub
 ```
 
 ### Step 8: Quality Assurance & Automated Testing

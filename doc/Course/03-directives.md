@@ -239,8 +239,8 @@ Copy and paste this code into your view file (e.g. `src/views/Home.bv`):
 
 ## 📖 Deeper Technical Reference
 To explore compiler AST generation and conditional directive performance:
-- **[Chapter 02: Template Syntax & Data Binding](../Documentation/02-templates.md)** — Comprehensive specification of expressions, text interpolation, and attribute binding.
-- **[Chapter 39: Conditional Directives (b-if, b-else-if, b-else, v-if)](../Documentation/39-conditional-directives.md)** — Architectural design of conditional comment boundary markers, AST branch optimization, and DOM node recycling.
+- **[Chapter 06: Data Binding & Directives](../Documentation/06-data-binding.md)** — Comprehensive specification of expressions, text interpolation, and attribute binding.
+- **[Chapter 06: Conditional Directives (b-if, b-else-if, b-else, v-if)](../Documentation/06-data-binding.md)** — Architectural design of conditional comment boundary markers, AST branch optimization, and DOM node recycling.
 
 ---
 

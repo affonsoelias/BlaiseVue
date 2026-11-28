@@ -125,7 +125,7 @@ When nesting components (for example, wrapping a generic table inside a searchab
 
 ## 🛠️ Architectural Implementation
 
-In [`core/BVCompiler.pas`](file:///c:/Users/Pichau/Documents/BlaiseVue/core/BVCompiler.pas):
+In [`core/BVCompiler.pas`](../../core/BVCompiler.pas):
 - Inverted slot traversal ensures all cloned child elements are mounted into `sNode.parentNode` with lexical scope resolution before the reactive engine recursively traverses the node.
 - The compiler dynamically creates an execution closure that binds the child's slot attributes (`:row`, `:index`) to the parent template scope variable (`slotProps`).
 

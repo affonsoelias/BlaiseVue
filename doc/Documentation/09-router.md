@@ -243,3 +243,18 @@ methods:
     this['$router'].push('/order-confirmation?id=9928');
   end;
 ```
+
+### Dynamic Route Registration (`AddRoute` / `RemoveRoute` / `HasRoute`)
+Register or remove routes at runtime — ideal for lazy Micro-Frontends (`BVFederation.RemoteComponent`) and modular plugins:
+
+| Method | Description |
+|---|---|
+| `Router.AddRoute(Path, CompOrAsync, Meta, BeforeEnter)` | Registers a new route or updates an existing route matching `Path` |
+| `Router.RemoveRoute(Path)` | Removes dynamic route matching `Path` (`Boolean`) |
+| `Router.HasRoute(Path)` | Returns `True` if `Path` is registered (`Boolean`) |
+| `GetRouter` | Global helper returning the active `TBVRouter` singleton |
+
+```pascal
+if GetRouter <> nil then
+  GetRouter.AddRoute('/billing', RemoteComponent('billing', 'BillingDashboard'));
+```

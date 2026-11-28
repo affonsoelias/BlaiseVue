@@ -240,7 +240,7 @@ Replace your view component (e.g. `src/views/Home.bv`) with:
 
 ## 📖 Deeper Technical Reference
 For advanced custom validation rules and validation event hooks:
-- **[Chapter 09: Form Validation (b-validate)](../Documentation/09-form-validation.md)** — Architectural design of the validation engine, custom regular expressions, and internationalized error dictionary messages.
+- **[Chapter 25: Form Validation Engine (b-validate)](../Documentation/25-form-validation.md)** — Architectural design of the validation engine, custom regular expressions, and internationalized error dictionary messages.
 
 ---
 

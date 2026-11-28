@@ -254,7 +254,7 @@ Replace your view component (e.g. `src/views/Home.bv`) with:
 
 ## 📖 Deeper Technical Reference
 To learn how the dependency graph caches and recalculates computed functions:
-- **[Chapter 07: Computed Properties & Watchers](../Documentation/07-computed-watch.md)** — Architectural details of getter dependency caching, dirty flags, and active effect subscriber invalidation.
+- **[Chapter 05: Reactivity Engine, Computed Properties & Watchers](../Documentation/05-reactivity.md)** — Architectural details of getter dependency caching, dirty flags, and active effect subscriber invalidation.
 
 ---
 

@@ -318,8 +318,8 @@ Replace your view component (e.g. `src/views/Home.bv`) with:
 
 ## 📖 Deeper Technical Reference
 For advanced form controls, modifiers, and custom component bindings:
-- **[Chapter 08: Form Inputs & Two-Way Binding (b-model)](../Documentation/08-forms-model.md)** — Complete specification of `b-model` / `v-model`, modifiers (`.trim`, `.number`, `.lazy`), and text synchronization.
-- **[Chapter 38: Enhanced Form Controls (Select, Radio, Focused)](../Documentation/38-enhanced-form-controls.md)** — Binding radio button groups, dynamic multi-select arrays, and input focus states.
+- **[Chapter 06: Data Binding & Form Controls (b-model)](../Documentation/06-data-binding.md)** — Complete specification of `b-model` / `v-model`, modifiers (`.trim`, `.number`, `.lazy`), and text synchronization.
+- **[Chapter 42: LiveBindings & Reactive TBVDataSet](../Documentation/42-livebindings-dataset.md)** — Binding radio button groups, dynamic multi-select arrays, and input focus states.
 
 ---
 

@@ -219,8 +219,8 @@ Now open `src/views/Home.bv` and consume your `<product-card>`:
 
 ## 📖 Deeper Technical Reference
 For advanced component mechanics, slots composition, and fragment compilation:
-- **[Chapter 01: Component Architecture & Props](../Documentation/01-components.md)** — Exhaustive props type system (`string`, `integer`, `real`, `boolean`, `TJSObject`), default values, and validator functions.
-- **[Chapter 16: Scoped Slots & Composition](../Documentation/16-scoped-slots.md)** — Passing template fragments and child slot properties back to parent containers.
-- **[Chapter 48: Vue 3-Style Component Fragments](../Documentation/48-vue3-fragments.md)** — Multi-root template architecture, comment anchor boundaries, and automatic attribute fallthrough.
+- **[Chapter 08: Component Basics & SFC](../Documentation/08-components.md)** — Exhaustive props type system (`string`, `integer`, `real`, `boolean`, `TJSObject`), default values, and validator functions.
+- **[Chapter 13: Advanced Slots & Scoped Slots](../Documentation/13-advanced-slots.md)** — Passing template fragments and child slot properties back to parent containers.
+- **[Chapter 11: Props, Refs, and Custom Events ($emit)](../Documentation/11-props-refs-emit.md)** — Multi-root template architecture, comment anchor boundaries, and automatic attribute fallthrough.
 
 **Now that components know how to look good, how do they talk to each other? Let's find out in [Module 07: Communication & Events ($emit)](07-events.md)!** ⚔️🛡️✨

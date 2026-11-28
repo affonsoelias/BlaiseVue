@@ -51,6 +51,7 @@ Validates the fundamental compilers and libraries required to build full-stack P
 - **Synopse mORMot 2 (Bundled)**: Confirms the presence of the immutable core backend framework in `vendor/mormot2/`.
 - **DelSafe Compiler & Backends (Optional)**: Detects `delsafec` (checking `DELSAFEC_PATH`, sibling workspace `../DelSafe/bin`, `~/.delsafe/bin`, and system `PATH`), reports its version, and probes `delsafec --doctor` to verify native C (`GCC`), WebAssembly (`Clang`), and Pascal (`FPC`) backend readiness. Absence of `delsafec` is marked `[!]` (optional) and never blocks standard Object Pascal projects.
 - **Zephyr SDK (Bundled)**: Verifies the bundled native DelSafe HTTP/1.1 + WebSocket SDK in `vendor/zephyr/src/zephyr.dels`.
+- **FPC `wasm32-wasi` (Optional)**: Checks for `ppcrosswasm32` in `PATH`, beside FPC, or in `fpcupdeluxe` paths for native `wasm32-wasi` BlaiseEdge builds (when absent, `bv edge build` falls back cleanly to a native FPC binary).
 
 ### [2] Ecosystem & Testing Tools
 Audits developer extension runtimes and test suites:
@@ -74,7 +75,7 @@ When run inside an active project, `bv doctor` performs a deep dependency reconc
 
 ```
 [4] Active Project Alignment (demo-app):
-  [v] BlaiseVue Framework:  v0.1.0 (tracking global channel: develop)
+  [v] BlaiseVue Framework:  v0.1.1 (tracking global channel: main)
   [v] Pas2JS Compiler:      v3.2.0 (using factory baseline at vendor/pas2js)
   [-] DelSafe Language:     Not used in this project (optional, use --delsafe to enable)
   [v] mORMot 2 Framework:   bundled (using factory baseline at vendor/mormot2)
@@ -82,7 +83,7 @@ When run inside an active project, `bv doctor` performs a deep dependency reconc
   [v] Capacitor Mobile:     v8.5.3 (installed in node_modules, ready)
 ```
 
-- **BlaiseVue Framework**: Inspects `.blaisevue-version`. If unset or `channel`, tracks the global Git channel (`main`/`develop`). If pinned to a specific version (e.g. `0.1.0`), verifies that `~/.blaisevue/versions/blaisevue/<ver>/` and its locally compiled CLI binary exist; if absent, falls back safely to the global channel and suggests `bv framework upgrade --version=<v>`.
+- **BlaiseVue Framework**: Inspects `.blaisevue-version`. If unset or `channel`, tracks your active global update channel (`stable` / `nightly` on `main`). If pinned to a specific version (e.g. `0.1.0`), verifies that `~/.blaisevue/versions/blaisevue/<ver>/` and its locally compiled CLI binary exist; if absent, falls back safely to the global channel and suggests `bv framework upgrade --version=<v>`.
 - **Pas2JS Compiler**: Inspects `.pas2js-version`. If a pinned version (e.g., `3.4.0`) is configured:
   - If installed in `~/.blaisevue/versions/pas2js/3.4.0`: Marked `[v]`.
   - If missing locally: Marked `[!]`, activates the safe factory fallback (`vendor/pas2js`), and suggests `bv pas2js upgrade --version=<v>`.

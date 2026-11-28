@@ -1,6 +1,6 @@
 # 22. Static Hoisting & Compiler Optimization
 
-In high-performance Single Page Applications, optimizing the re-rendering and patching cycles is critical. BlaiseVue features **Static Hoisting and Compiler Pruning** in [`core/BVCompiler.pas`](file:///c:/Users/Pichau/Documents/BlaiseVue/core/BVCompiler.pas), reducing runtime overhead and eliminating redundant DOM diffing.
+In high-performance Single Page Applications, optimizing the re-rendering and patching cycles is critical. BlaiseVue features **Static Hoisting and Compiler Pruning** in [`core/BVCompiler.pas`](../../core/BVCompiler.pas), reducing runtime overhead and eliminating redundant DOM diffing.
 
 ---
 

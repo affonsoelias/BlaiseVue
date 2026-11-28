@@ -131,7 +131,7 @@ Are you sure you want to permanently delete pas2js version '3.4.0'? (y/N): y
 
 ## 🚀 BlaiseVue Framework Multi-Version Manager (`bv framework`)
 
-Similar to `fvm` for Flutter or `rustup` toolchains, **`bv framework`** lets different projects on the same machine target different versions of **BlaiseVue itself** without changing your global `bv channel` (`main`/`develop`):
+Similar to `fvm` for Flutter or `rustup` toolchains, **`bv framework`** lets different projects on the same machine target different versions of **BlaiseVue itself** without changing your global `bv channel` (`stable` / `nightly` on `main`):
 
 1. **Lean Sparse Checkout + Local FPC Compilation (Zero Pre-Built Binaries Required)**:
    - `bv framework upgrade` queries GitHub tags via `git ls-remote --tags --refs` and performs a lean sparse checkout (`bin/`, `core/`, `packages/core/`, `templates/`, `vendor/zephyr/`), skipping heavy `vendor/pas2js`, `vendor/mormot2`, `demo-app/`, and `doc/` (~5–15 MB per cached version).
@@ -152,14 +152,14 @@ bv framework upgrade --version=0.1.0
 # 3. Pin the current project to v0.1.0 (.blaisevue-version):
 bv framework use 0.1.0
 
-# 4. Unpin and follow your global channel (main/develop) again:
+# 4. Unpin and follow your global channel (stable/nightly) again:
 bv framework use channel
 
 # 5. Remove a cached version:
 bv framework remove-version 0.1.0 -y
 ```
 
-> **Note (`bv channel` vs. `bv framework use channel`):** `bv channel use <main|develop>` switches your **global** SDK installation branch, whereas `bv framework use channel` configures the **current project** to track whichever global channel is active.
+> **Note (`bv channel` vs. `bv framework use channel`):** `bv channel use <stable|nightly>` switches your **global** SDK update channel on `main`, whereas `bv framework use channel` configures the **current project** to track whichever global channel is active.
 
 ---
 

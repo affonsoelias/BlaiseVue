@@ -86,7 +86,7 @@ When offline modifications clash with changes made concurrently on the server:
 
 ## 🛠️ Object Pascal API Reference
 
-### Core Methods on `TBVDataSet` ([`core/BVDataSet.pas`](file:///c:/Users/Pichau/Documents/BlaiseVue/core/BVDataSet.pas))
+### Core Methods on `TBVDataSet` ([`core/BVDataSet.pas`](../../core/BVDataSet.pas))
 
 | Method / Property | Signature / Type | Description |
 |---|---|---|
@@ -106,7 +106,7 @@ When offline modifications clash with changes made concurrently on the server:
 
 ---
 
-### Zero-ASM Pascal DX Helpers ([`core/BVPascalDX.pas`](file:///c:/Users/Pichau/Documents/BlaiseVue/core/BVPascalDX.pas))
+### Zero-ASM Pascal DX Helpers ([`core/BVPascalDX.pas`](../../core/BVPascalDX.pas))
 
 ```pascal
 procedure DataSetSaveIndexedDB(DS: JSValue; const StoreKey: string = ''; OnSuccess: JSValue = nil; OnError: JSValue = nil);
@@ -201,7 +201,7 @@ end.
 
 ## 🧪 Verification & Automated Test Coverage
 
-The offline dataset and synchronization engine is covered by an automated test suite in [`demo-app/tests/dataset_offline.test.pas`](file:///c:/Users/Pichau/Documents/BlaiseVue/demo-app/tests/dataset_offline.test.pas):
+The offline dataset and synchronization engine is covered by an automated test suite in [`tests/state/dataset_offline.test.pas`](../../tests/state/dataset_offline.test.pas):
 
 | Test Case | Verification Target | Status |
 |---|---|:---:|

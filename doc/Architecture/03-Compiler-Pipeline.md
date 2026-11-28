@@ -170,7 +170,7 @@ pas2js -Jc -Jmin -O4 -Tbrowser -Fu./core -Fu./generated main.pas
 ```
 - **`-O4` Maximum Optimization**: Inlines small routines and folds constant expressions.
 - **`-Jmin` Production Minification**: Strips identifiers, comments, and whitespace.
-- **Smart Linking & Tree-Shaking**: Any unused Pascal classes or units from the RTL are stripped from the final JavaScript artifact.
+- **Automatic Unit-Graph Tree-Shaking (`AppendRequiredCoreUnits`)**: `bin/bv.pas` inspects component and app scripts and links optional core units (`BVPwa`, `BVFederation`, `BVEdge`, `BVDataSet`, `BVRpc`, `BVStore`, `BVFSM`, `BVWasm`, `BVMobile`, `BVDesktop`, `BVClient`, `BVAuth`, `BlaiseIonic`, `BVPascalDX`, etc.) **only when referenced**. Clean starter `--release` bundles remain ~`169.5 KB` raw (~`31.2 KB` gzip, `15` modules).
 - **Scoped CSS & Asset Pipeline**: Merges component styles into `dist/css/app.css` and injects versioned script tags (`app.js?v=hash`) into `dist/index.html` for cache busting.
 
 ---

@@ -1,5 +1,5 @@
 # 🏛️ BlaiseVue Core Architecture & Internals
-**Enterprise Universal Architecture Specification (Version 4.4)**
+**Enterprise Universal Architecture Specification (`v0.1.x` Pre-Release Series)**
 
 Welcome to the internal engineering and architectural specifications of the **BlaiseVue Framework**.
 
@@ -66,7 +66,7 @@ flowchart TD
 | 🏗️ [**01. Architecture Overview**](01-Architecture-Overview.md) | Platform Layers | Complete 4-tier universal architecture, execution lifecycle, memory model, and runtime targets. |
 | 🧠 [**02. Reactivity Engine**](02-Reactivity-Engine.md) | Proxy & DOM Patching | Deep dive into `TBVProxy`, dependency tracking (`Track`/`Trigger`), async microtask scheduler, and `TBVDataSet` LiveBindings. |
 | ⚙️ [**03. Compiler Pipeline**](03-Compiler-Pipeline.md) | Transpilation & AST | 5-phase compilation pipeline: SFC stripping, AST Fast Evaluator (`bv.fastEval`), CSP compliance, `bv check`, and Pas2JS linking. |
-| 🛡️ [**04. Contributing Guide**](04-Contributing-Guide.md) | Contributor Standards | Git branching strategy (`develop` $\rightarrow$ `main`), building the CLI, running 66 test suites (357 tests), and BlaiseUI standards. |
+| 🛡️ [**04. Contributing Guide**](04-Contributing-Guide.md) | Contributor Standards | Git workflow (`main` + `stable`/`nightly` channels), building the CLI, running SDK & CLI smoke suites, and BlaiseUI standards. |
 | 💾 [**05. Data & RPC Architecture**](05-Data-and-RPC-Architecture.md) | Database & SOA | Internal mechanics of `TBVDataSet`, in-memory cursor, delta log (`FDelta`), offline IndexedDB sync, and mORMot 2 RPC. |
 | ⚡ [**06. Virtual DOM & Virtual Scroll**](06-Virtual-DOM-and-Virtual-Scroll.md) | Rendering & Performance | Fine-grained direct DOM patching, directive binding lifecycles, and $O(1)$ memory virtual scroll engine for 100k+ records at 60 FPS. |
 | 🔌 [**07. Multiplatform Runtimes & Bridges**](07-Multiplatform-Runtimes-and-Bridges.md) | Host OS Interop | Low-level C-ABI WebUI bindings (<10MB desktop), Capacitor 7+ mobile bridge, hardware plugins, and Web Worker threads. |
@@ -78,6 +78,6 @@ flowchart TD
 ## 🗺️ Framework Reference Ecosystem
 
 For end-user development guides, practical tutorials, and API manuals:
-- 📖 [**Technical Documentation (55 Manuals)**](../Documentation/README.md) – Complete reference for all directives, components, and tools.
+- 📖 [**Technical Documentation (62 Manuals)**](../Documentation/README.md) – Complete reference for all directives, components, PWA, Module Federation, BlaiseEdge, and tools.
 - 🎓 [**Practical Course (29 Modules)**](../Course/README.md) – Step-by-step masterclass covering Web, Mobile, Desktop, and mORMot 2.
-- 🗺️ [**Technical Roadmap (v2.0 – v5.0)**](../Documentation/99-roadmap.md) – Framework evolution, enterprise milestones, and future horizons.
+- 🗺️ [**Technical Roadmap (`v0.1.x`)**](../Documentation/99-roadmap.md) – Framework evolution, enterprise milestones, and delivered Phases A–C.

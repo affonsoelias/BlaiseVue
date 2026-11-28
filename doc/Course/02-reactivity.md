@@ -192,7 +192,7 @@ Now it's your turn to experiment:
 ## 📖 Deeper Technical Reference
 For advanced architectural deep-dives into BlaiseVue's reactive core:
 - **[Chapter 05: Reactivity Engine & Practical State Management](../Documentation/05-reactivity.md)** — Learn how ES6 `Proxy`, `track()`, `trigger()`, and microtask batching provide $O(1)$ fine-grained DOM patching without virtual DOM diffing overhead.
-- **[Chapter 29: Zero-ASM Object Pascal DX Patterns](../Documentation/29-zero-asm-dx.md)** — Writing 100% clean Pascal without inline `asm ... end;` blocks using pure DX wrappers.
+- **[Chapter 05: Reactivity Engine & State Management](../Documentation/05-reactivity.md)** — Writing 100% clean Pascal without inline `asm ... end;` blocks using pure DX wrappers.
 
 ---
 

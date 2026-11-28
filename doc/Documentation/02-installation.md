@@ -21,7 +21,7 @@ Before installing BlaiseVue, ensure the following core tools are installed on yo
    - Powers the development server with live Hot Module Replacement (HMR) on port `8080` & WebSocket `8081` (`bv dev`).
    - Serves local production previews (`bv preview`) and interactive component documentation (`bv doc --serve`).
    - Runs the automated test suite (`bv test` via Vitest).
-   - Manages mobile dependencies and synchronization (`bv mobile init`, `bv mobile sync`).
+   - Manages mobile dependencies and synchronization (`bv capacitor init`, `bv capacitor sync`, alias `bv mobile`).
    - Download: [https://nodejs.org](https://nodejs.org) (LTS version recommended; must be on your system `PATH`).
 
 4. **Python (v3.8+)** *(Recommended for Developer Tool Packages)*:
@@ -31,7 +31,7 @@ Before installing BlaiseVue, ensure the following core tools are installed on yo
    - *Note*: InstantFPC (bundled with Lazarus / Free Pascal) is also supported as a pure Pascal scripting alternative.
 
 5. **Android Studio** *(Recommended for Mobile App Development)*:
-   - Required for building native Android packages (`.apk` / `.aab`), configuring Android emulators (AVD), and running `bv mobile open android`.
+   - Required for building native Android packages (`.apk` / `.aab`), configuring Android emulators (AVD), and running `bv capacitor open android`.
    - Bundles the Android SDK, Build-Tools, Platform-Tools (`adb`), and Java JDK.
    - Download: [https://developer.android.com/studio](https://developer.android.com/studio).
 
@@ -49,17 +49,17 @@ Before installing BlaiseVue, ensure the following core tools are installed on yo
 
 Clone the BlaiseVue SDK using Git. Choose the channel that best suits your workflow:
 
-### Option A: Official Stable Release Channel (`main`)
+### Option A: Official Stable Release Channel (`stable`)
 Recommended for end users and production application development:
 ```bash
 git clone https://github.com/affonsoelias/BlaiseVue.git
 cd BlaiseVue
 ```
 
-### Option B: Bleeding-Edge Development Channel (`develop`)
-Recommended for framework contributors and developers who want the latest cutting-edge features:
+### Option B: Rolling Pre-Release Channel (`nightly` on `main`)
+Recommended for contributors and developers who want the latest `main` improvements:
 ```bash
-git clone -b develop https://github.com/affonsoelias/BlaiseVue.git
+git clone -b main https://github.com/affonsoelias/BlaiseVue.git
 cd BlaiseVue
 ```
 
@@ -233,7 +233,7 @@ bv mormot run
 
 ### 2. Native Mobile on Android Emulator (Capacitor)
 ```bash
-bv mobile run android --emulator
+bv capacitor run android --emulator   # (alias: bv mobile run android --emulator)
 ```
 
 ### 3. Native Desktop Application (WebUI)
@@ -263,11 +263,11 @@ The updater automatically:
 
 ### 3. Switch between Channels:
 ```bash
-# Switch to bleeding-edge development channel:
-bv channel use develop
+# Switch to rolling nightly pre-releases (main):
+bv channel use nightly
 
-# Switch back to stable release channel:
-bv channel use main
+# Switch back to official stable SemVer releases:
+bv channel use stable
 ```
 
 ---

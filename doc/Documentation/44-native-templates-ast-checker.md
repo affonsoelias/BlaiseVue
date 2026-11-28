@@ -2,7 +2,7 @@
 
 > **Architecture Pillar**: Pillar 1 (Enterprise Resilience & Compiler Verification)  
 > **Status**: Completed & Verified (457 Automated Tests Passing across 26 Test Suites)  
-> **Core Units**: [`core/BVCompiler.pas`](file:///c:/Users/Pichau/Documents/BlaiseVue/core/BVCompiler.pas), [`core/BVReactivity.pas`](file:///c:/Users/Pichau/Documents/BlaiseVue/core/BVReactivity.pas), [`core/BVRouting.pas`](file:///c:/Users/Pichau/Documents/BlaiseVue/core/BVRouting.pas), [`bin/bv.pas`](file:///c:/Users/Pichau/Documents/BlaiseVue/bin/bv.pas)
+> **Core Units**: [`core/BVCompiler.pas`](../../core/BVCompiler.pas), [`core/BVReactivity.pas`](../../core/BVReactivity.pas), [`core/BVRouting.pas`](../../core/BVRouting.pas), [`bin/bv.pas`](../../bin/bv.pas)
 
 ---
 
@@ -185,7 +185,7 @@ bv check src/views/About.bv
 
 ## 5. Automated Unit Test Verification
 
-The engine is verified through 8 dedicated automated unit tests in [`demo-app/tests/template_checker.test.pas`](file:///c:/Users/Pichau/Documents/BlaiseVue/demo-app/tests/template_checker.test.pas):
+The engine is verified through 8 dedicated automated unit tests in [`tests/sfc_compiler/template_checker.test.pas`](../../tests/sfc_compiler/template_checker.test.pas):
 
 | Test Case | Description | Result |
 |---|---|:---:|
