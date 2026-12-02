@@ -4200,6 +4200,44 @@ Begin
   If Result = '' Then Result := 'custom-component';
 End;
 
+{ Ensures Vitest config, tests/setup.js, and rtl.js exist in a project/library root. }
+Procedure EnsureVitestHarness(Const BaseDir: String);
+
+Var
+  DirNorm, SetupPath, Content, RTLFile: string;
+Begin
+  DirNorm := IncludeTrailingPathDelimiter(BaseDir);
+  SetupPath := DirNorm + 'tests' + DirectorySeparator + 'setup.js';
+  If Not FileExists(SetupPath) Then
+    Begin
+      ForceDir(DirNorm + 'tests');
+      Content := GetTemplate('TPL_SETUP_JS', 'setup.js');
+      WriteStringToFile(SetupPath, Content);
+    End;
+
+  If Not FileExists(DirNorm + 'vitest.config.js') Then
+    WriteStringToFile(DirNorm + 'vitest.config.js',
+                      'import { defineConfig } from ''vitest/config'';' + #10 +
+                      'import { dirname, resolve } from ''path'';' + #10 +
+                      'import { fileURLToPath } from ''url'';' + #10#10 +
+                      'const __dirname = dirname(fileURLToPath(import.meta.url));' + #10#10 +
+                      'export default defineConfig({' + #10 +
+                      '  test: {' + #10 +
+                      '    globals: true,' + #10 +
+                      '    environment: ''jsdom'',' + #10 +
+                      '    setupFiles: [resolve(__dirname, ''tests/setup.js'')],' + #10 +
+                      '    include: [''generated/tests/**/*.test.js''],' + #10 +
+                      '  },' + #10 +
+                      '});' + #10);
+
+  If Not FileExists(DirNorm + 'rtl.js') Then
+    Begin
+      RTLFile := GetRTLPath;
+      If RTLFile <> '' Then
+        CopyFile(RTLFile, DirNorm + 'rtl.js');
+    End;
+End;
+
 { Scaffolds a dedicated external component library project }
 Procedure CmdCreateLib(Const LibName: String; Const SelectedLicense: String;
                          Const UseDelSafe: Boolean = False;
@@ -4526,10 +4564,7 @@ KebabName := ToKebabCase(LibName);
 PascalName := ToPascalCase(LibName);
 DelsModName := StringReplace(LowerCase(KebabName), '-', '_', [rfReplaceAll]) +
                '_core';
-If Copy(LowerCase(KebabName), 1, 3) = 'bv-' Then
-  TagName := KebabName
-Else
-  TagName := 'bv-' + KebabName;
+TagName := KebabName;
 
 If UseDelSafe Then
   WriteLn('Scaffolding BlaiseVue DelSafe + Pascal hybrid library: ' + LibName)
@@ -4645,7 +4680,7 @@ If UseDelSafe Then
             '</script>' + #10#10
 Else
   BvComp := '<template>' + #10 +
-            '  <div class="bv-lib-component" :class="variantClass">' + #10 +
+            '  <div class="bv-lib-component" :class="variantClass" :data-version="libVersion">' + #10 +
             '    <span class="bv-lib-label">{{ label }}</span>' + #10 +
             '    <span v-if="showCount" class="bv-lib-badge">{{ count }}</span>' +
             #10 +
@@ -4654,45 +4689,31 @@ Else
             '    </button>' + #10 +
             '  </div>' + #10 +
             '</template>' + #10#10 +
-            '<script>' + #10 +
-            'unit u' + PascalName + ';' + #10#10 +
-            '{$mode objfpc}{$H+}' + #10#10 +
-            'interface' + #10#10 +
-            'uses' + #10 +
-            '  SysUtils, Classes, JS, Web;' + #10#10 +
-            'type' + #10 +
-            '  T' + PascalName + ' = class' + #10 +
-            '  private' + #10 +
-            '    FLabel: string;' + #10 +
-            '    FVariant: string;' + #10 +
-            '    FCount: Integer;' + #10 +
-            '    FShowCount: Boolean;' + #10 +
-            '    FActionText: string;' + #10 +
-            '  public' + #10 +
-            '    property label: string read FLabel write FLabel;' + #10 +
-            '    property variant: string read FVariant write FVariant;' + #10 +
-            '    property count: Integer read FCount write FCount;' + #10 +
-            '    property showCount: Boolean read FShowCount write FShowCount;' +
-            #10 +
-            '    property actionText: string read FActionText write FActionText;'
-            + #10#10 +
+            '<script uses="' + PascalName + '">' + #10 +
+            '  props:' + #10 +
+            '    label: string = ''Label'';' + #10 +
+            '    variant: string = ''primary'';' + #10 +
+            '    count: integer = 0;' + #10 +
+            '    showCount: boolean = false;' + #10 +
+            '    actionText: string = ''Action'';' + #10#10 +
+            '  computed:' + #10 +
             '    function variantClass: string;' + #10 +
+            '    begin' + #10 +
+            '      if this.variant <> '''' then' + #10 +
+            '        Result := ''bv-variant-'' + LowerCase(this.variant)' + #10 +
+            '      else' + #10 +
+            '        Result := ''bv-variant-primary'';' + #10 +
+            '    end;' + #10#10 +
+            '    function libVersion: string;' + #10 +
+            '    begin' + #10 +
+            '      Result := Get' + PascalName + 'Version;' + #10 +
+            '    end;' + #10#10 +
+            '  methods:' + #10 +
             '    procedure handleAction;' + #10 +
-            '  end;' + #10#10 +
-            'implementation' + #10#10 +
-            'function T' + PascalName + '.variantClass: string;' + #10 +
-            'begin' + #10 +
-            '  if FVariant <> '''' then' + #10 +
-            '    Result := ''bv-variant-'' + LowerCase(FVariant)' + #10 +
-            '  else' + #10 +
-            '    Result := ''bv-variant-primary'';' + #10 +
-            'end;' + #10#10 +
-            'procedure T' + PascalName + '.handleAction;' + #10 +
-            'begin' + #10 +
-            '  Inc(FCount);' + #10 +
-            '  Emit(''action'', FCount);' + #10 +
-            'end;' + #10#10 +
-            'end.' + #10 +
+            '    begin' + #10 +
+            '      this.count := this.count + 1;' + #10 +
+            '      Emit(this, ''action'', this.count);' + #10 +
+            '    end;' + #10 +
             '</script>' + #10#10;
 BvComp := BvComp +
           '<style scoped>' + #10 +
@@ -4849,29 +4870,13 @@ DemoApp := '<template>' + #10 +
            '  </div>' + #10 +
            '</template>' + #10#10 +
            '<script>' + #10 +
-           'unit app;' + #10#10 +
-           '{$mode objfpc}{$H+}' + #10#10 +
-           'interface' + #10#10 +
-           'uses' + #10 +
-           '  SysUtils, Classes, JS, Web;' + #10#10 +
-           'type' + #10 +
-           '  TApp = class' + #10 +
-           '  private' + #10 +
-           '    FClickCount: Integer;' + #10 +
-           '  public' + #10 +
-
-
-
-          '    property clickCount: Integer read FClickCount write FClickCount;'
-           + #10 +
+           '  data:' + #10 +
+           '    clickCount: integer = 0;' + #10#10 +
+           '  methods:' + #10 +
            '    procedure onAction(ANewCount: Integer);' + #10 +
-           '  end;' + #10#10 +
-           'implementation' + #10#10 +
-           'procedure TApp.onAction(ANewCount: Integer);' + #10 +
-           'begin' + #10 +
-           '  FClickCount := ANewCount;' + #10 +
-           'end;' + #10#10 +
-           'end.' + #10 +
+           '    begin' + #10 +
+           '      this.clickCount := ANewCount;' + #10 +
+           '    end;' + #10 +
            '</script>' + #10;
 WriteStringToFile(Base + 'demo' + DirectorySeparator + 'app.bv', DemoApp);
 
@@ -4886,6 +4891,7 @@ UnitTest := 'program ' + StringReplace(KebabName, '-', '_', [rfReplaceAll]) +
             '  Props: TJSObject;' + #10 +
             '  Lbl, Btn: TJSHTMLElement;' + #10#10 +
             'begin' + #10 +
+            '  Register_u' + PascalName + ';' + #10 +
             '  Describe(''' + LibName + ' Component Suite'', procedure' + #10 +
             '    begin' + #10 +
             '      It(''should mount library component and render initial state'', procedure' + #10 +
@@ -5013,6 +5019,8 @@ If UseDelSafe Then
                       StringReplace(LowerCase(KebabName), '-', '_', [rfReplaceAll]) +
                       '.test.dels', DelsTest);
   End;
+EnsureVitestHarness(Base);
+WriteLn('  [+] src/' + PascalName + '.bv');
 WriteLn('  [+] src/' + PascalName + '.bv');
 WriteLn('  [+] src/' + PascalName + '.pas');
 If UseDelSafe Then
@@ -5892,61 +5900,8 @@ Begin
                         '- Initial project scaffold generated with BlaiseVue v'
                         + GetCliVersion + ' (`bv create`).' + #10);
 
-    // Ensure tests/setup.js exists
-    If Not FileExists(Base + 'tests' + DirectorySeparator + 'setup.js') Then
-      Begin
-        ForceDir(Base + 'tests');
-        Content := GetTemplate('TPL_SETUP_JS', 'setup.js');
-        WriteStringToFile(Base + 'tests' + DirectorySeparator + 'setup.js',
-                          Content);
-      End;
-
-    // Ensure vitest.config.js exists
-    If Not FileExists(Base + 'vitest.config.js') Then
-      WriteStringToFile(Base + 'vitest.config.js',
-                        'import { defineConfig } from ''vitest/config'';' + #10
-                        +
-                        'import { dirname, resolve } from ''path'';' + #10 +
-                        'import { fileURLToPath } from ''url'';' + #10 +
-                        #10 +
-
-
-
-                    'const __dirname = dirname(fileURLToPath(import.meta.url));'
-                        + #10 +
-                        #10 +
-                        'export default defineConfig({' + #10 +
-                        '  test: {' + #10 +
-                        '    globals: true,' + #10 +
-                        '    environment: ''jsdom'',' + #10 +
-
-
-
-                     '    setupFiles: [resolve(__dirname, ''tests/setup.js'')],'
-                        + #10 +
-                        '    include: [''generated/tests/**/*.test.js''],' + #10
-                        +
-                        '  },' + #10 +
-                        '});'
-      );
-
-    // Always ensure rtl.js exists
-
-    If Not FileExists(Base + 'rtl.js') Then
-      Begin
-        If GetRTLPath <> '' Then
-          Begin
-            CopyFile(GetRTLPath, Base + 'rtl.js');
-            WriteLn('  rtl.js                 copied');
-          End
-
-        Else
-          WriteLn(
-
-
-            '  WARNING: rtl.js not found. Copy it manually to the project root.'
-          );
-      End;
+    // Ensure Vitest test harness (tests/setup.js, vitest.config.js, rtl.js)
+    EnsureVitestHarness(Base);
 
     // Note: No blocking npm install during "bv create".
     // Core commands (bv build, bv dev, bv studio) work with zero node_modules;
@@ -18289,12 +18244,8 @@ Begin
             Halt(1);
           End;
 
-        // Ensure rtl.js is accessible in project root for test runner
-        RTLFile := GetRTLPath;
-        If (RTLFile <> '') And Not FileExists(CurDir + DirectorySeparator +
-           'rtl.js')
-          Then
-          CopyFile(RTLFile, CurDir + DirectorySeparator + 'rtl.js');
+        // Ensure Vitest test harness (rtl.js, vitest.config.js, tests/setup.js)
+        EnsureVitestHarness(CurDir);
 
         // Ensure app.cfg is accessible in project root for test compilation
         If Not FileExists(CurDir + DirectorySeparator + 'app.cfg') Then
