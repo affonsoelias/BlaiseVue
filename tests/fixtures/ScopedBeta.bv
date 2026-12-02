@@ -1,0 +1,14 @@
+<template>
+  <div class="card">
+    <button class="btn">{{ label }}</button>
+  </div>
+</template>
+
+<script>
+  data:
+    label: string = 'Beta';
+</script>
+
+<style scoped>
+  .btn { color: rgb(0, 128, 0); }
+</style>

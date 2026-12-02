@@ -1,0 +1,32 @@
+<template>
+  <div class="card">
+    <button class="btn" :disabled="count > 0">{{ label }}</button>
+    <input class="field" />
+    <span v-if="count >= 0" class="cond">Active</span>
+    <scoped-beta class="nested-beta" />
+  </div>
+</template>
+
+<script>
+  data:
+    label: string = 'Alpha';
+    count: integer = 0;
+</script>
+
+<style>
+  .global-badge { font-weight: 700; }
+</style>
+
+<style scoped>
+  .btn { color: rgb(255, 0, 0); }
+  .btn:hover { opacity: 0.85; }
+  .card > .btn::after { content: "!"; }
+  .card :deep(.child-inner) { border: 1px solid red; }
+  @media (min-width: 100px) {
+    .card { padding: 4px; }
+  }
+  @keyframes fadeAlpha {
+    0% { opacity: 0; }
+    100% { opacity: 1; }
+  }
+</style>

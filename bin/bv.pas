@@ -1450,6 +1450,8 @@ Type
   TBVParsed = Record
     Template: string;
     Style: string;
+    ScopedStyle: string;
+    ScopeId: string;
     ScriptUses: string;
     ScriptLang: string;
     ScriptTarget: string;
@@ -1768,6 +1770,62 @@ Begin
     End;
 End;
 
+{ Returns True when an opening tag header contains the named attribute outside quotes. }
+Function HasOpenTagAttr(Const TagHeader, AttrName: String): Boolean;
+
+Var
+  LowTag, Target, Token: string;
+  I, N: Integer;
+  Q: Char;
+Begin
+  Result := False;
+  LowTag := LowerCase(TagHeader);
+  Target := LowerCase(AttrName);
+  N := Length(LowTag);
+  If (N = 0) Or (Length(Target) = 0) Then Exit;
+  I := 1;
+  Q := #0;
+  If LowTag[1] = '<' Then
+    Begin
+      Inc(I);
+      While (I <= N) And (LowTag[I] > ' ') And (LowTag[I] <> '>') And
+            (LowTag[I] <> '/') Do
+        Inc(I);
+    End;
+  While I <= N Do
+    Begin
+      If Q <> #0 Then
+        Begin
+          If LowTag[I] = Q Then Q := #0;
+          Inc(I);
+          Continue;
+        End;
+      If (LowTag[I] = '''') Or (LowTag[I] = '"') Then
+        Begin
+          Q := LowTag[I];
+          Inc(I);
+          Continue;
+        End;
+      If LowTag[I] = '>' Then Break;
+      If (LowTag[I] <= ' ') Or (LowTag[I] = '/') Then
+        Begin
+          Inc(I);
+          Continue;
+        End;
+      Token := '';
+      While (I <= N) And (LowTag[I] > ' ') And (LowTag[I] <> '=') And
+            (LowTag[I] <> '>') And (LowTag[I] <> '/') Do
+        Begin
+          Token := Token + LowTag[I];
+          Inc(I);
+        End;
+      If Token = Target Then
+        Exit(True);
+      If (I <= N) And (LowTag[I] = '=') Then
+        Inc(I);
+    End;
+End;
+
 
 
 
@@ -1779,11 +1837,13 @@ Var
   i: Integer;
   Line, Trimmed: string;
   Section: Integer;
-  // 0=none, 1=template, 2=script, 3=style
+  // 0=none, 1=template, 2=script, 3=style, 4=scoped style
   ScriptBlock: string;
 Begin
   Parsed.Template := '';
   Parsed.Style := '';
+  Parsed.ScopedStyle := '';
+  Parsed.ScopeId := '';
   Parsed.ScriptUses := '';
   Parsed.ScriptLang := '';
   Parsed.ScriptTarget := '';
@@ -1843,7 +1903,10 @@ Begin
 
         If Pos('<style', LowerCase(Trimmed)) = 1 Then
           Begin
-            Section := 3;
+            If HasOpenTagAttr(Trimmed, 'scoped') Then
+              Section := 4
+            Else
+              Section := 3;
             Continue;
           End;
 
@@ -1872,8 +1935,13 @@ Begin
           1: Parsed.Template := Parsed.Template + Line + #10;
           2: ScriptBlock := ScriptBlock + Line + #10;
           3: Parsed.Style := Parsed.Style + Line + #10;
+          4: Parsed.ScopedStyle := Parsed.ScopedStyle + Line + #10;
         End;
       End;
+
+    If Trim(Parsed.ScopedStyle) <> '' Then
+      Parsed.ScopeId := 'data-v-' +
+        ComputeTextHash(LowerCase(ExpandFileName(FileName)));
 
     Parsed.RawScriptBlock := ScriptBlock;
 
@@ -2876,8 +2944,616 @@ End;
 
 
 
+Function IsScopeSkippedHtmlTag(Const LowTag: String): Boolean;
+Begin
+  Result := (LowTag = 'template') Or (LowTag = 'slot') Or
+            (LowTag = 'script') Or (LowTag = 'style') Or
+            (LowTag = 'transition') Or (LowTag = 'b-transition') Or
+            (LowTag = 'transition-group') Or (LowTag = 'b-transition-group') Or
+            (LowTag = 'teleport') Or (LowTag = 'b-teleport') Or
+            (LowTag = 'suspense') Or (LowTag = 'b-suspense');
+End;
+
+{ Injects the component scope attribute (e.g. data-v-xxxxxxxx) into opening HTML/component tags. }
+Function ScopeHtmlTemplate(Const Html, ScopeId: String): string;
+
+Var
+  I, N, TagEnd, InsertPos, NameStart: Integer;
+  TagName, TagText: string;
+  Q: Char;
+  SelfClosing: Boolean;
+Begin
+  If (ScopeId = '') Or (Trim(Html) = '') Then
+    Begin
+      Result := Html;
+      Exit;
+    End;
+  Result := '';
+  I := 1;
+  N := Length(Html);
+  While I <= N Do
+    Begin
+      If Copy(Html, I, 4) = '<!--' Then
+        Begin
+          TagEnd := PosEx('-->', Html, I + 4);
+          If TagEnd = 0 Then
+            Begin
+              Result := Result + Copy(Html, I, N - I + 1);
+              Break;
+            End;
+          Result := Result + Copy(Html, I, (TagEnd + 3) - I);
+          I := TagEnd + 3;
+          Continue;
+        End;
+
+      If (Html[I] = '<') And (I < N) And
+         (((Html[I + 1] >= 'a') And (Html[I + 1] <= 'z')) Or
+          ((Html[I + 1] >= 'A') And (Html[I + 1] <= 'Z'))) Then
+        Begin
+          NameStart := I + 1;
+          TagEnd := NameStart;
+          While (TagEnd <= N) And
+                (((Html[TagEnd] >= 'a') And (Html[TagEnd] <= 'z')) Or
+                 ((Html[TagEnd] >= 'A') And (Html[TagEnd] <= 'Z')) Or
+                 ((Html[TagEnd] >= '0') And (Html[TagEnd] <= '9')) Or
+                 (Html[TagEnd] = '-') Or (Html[TagEnd] = '_') Or
+                 (Html[TagEnd] = ':')) Do
+            Inc(TagEnd);
+          TagName := Copy(Html, NameStart, TagEnd - NameStart);
+
+          Q := #0;
+          While TagEnd <= N Do
+            Begin
+              If Q <> #0 Then
+                Begin
+                  If Html[TagEnd] = Q Then Q := #0;
+                  Inc(TagEnd);
+                  Continue;
+                End;
+              If (Html[TagEnd] = '''') Or (Html[TagEnd] = '"') Then
+                Begin
+                  Q := Html[TagEnd];
+                  Inc(TagEnd);
+                  Continue;
+                End;
+              If Html[TagEnd] = '>' Then Break;
+              Inc(TagEnd);
+            End;
+
+          If TagEnd > N Then
+            Begin
+              Result := Result + Copy(Html, I, N - I + 1);
+              Break;
+            End;
+
+          TagText := Copy(Html, I, TagEnd - I + 1);
+          If IsScopeSkippedHtmlTag(LowerCase(TagName)) Or
+             (Pos(ScopeId, TagText) > 0) Then
+            Result := Result + TagText
+          Else
+            Begin
+              SelfClosing := (TagEnd > I + 1) And (Html[TagEnd - 1] = '/');
+              If SelfClosing Then
+                InsertPos := TagEnd - 1
+              Else
+                InsertPos := TagEnd;
+              If (InsertPos > I) And
+                 (Html[InsertPos - 1] In [' ', #9, #10, #13]) Then
+                Begin
+                  If SelfClosing Then
+                    Result := Result +
+                              Copy(Html, I, InsertPos - I) +
+                              ScopeId + ' />'
+                  Else
+                    Result := Result +
+                              Copy(Html, I, InsertPos - I) +
+                              ScopeId + '>';
+                End
+              Else If SelfClosing Then
+                Result := Result +
+                          Copy(Html, I, InsertPos - I) +
+                          ' ' + ScopeId + '/>'
+              Else
+                Result := Result +
+                          Copy(Html, I, InsertPos - I) +
+                          ' ' + ScopeId + '>';
+            End;
+          I := TagEnd + 1;
+          Continue;
+        End;
+
+      Result := Result + Html[I];
+      Inc(I);
+    End;
+End;
+
+Function StripCssComments(Const S: String): string;
+
+Var
+  I, N, EndP: Integer;
+  Q: Char;
+Begin
+  Result := '';
+  I := 1;
+  N := Length(S);
+  Q := #0;
+  While I <= N Do
+    Begin
+      If Q <> #0 Then
+        Begin
+          Result := Result + S[I];
+          If (S[I] = '\') And (I < N) Then
+            Begin
+              Inc(I);
+              Result := Result + S[I];
+            End
+          Else If S[I] = Q Then
+            Q := #0;
+          Inc(I);
+          Continue;
+        End;
+      If (S[I] = '''') Or (S[I] = '"') Then
+        Begin
+          Q := S[I];
+          Result := Result + S[I];
+          Inc(I);
+          Continue;
+        End;
+      If (I < N) And (S[I] = '/') And (S[I + 1] = '*') Then
+        Begin
+          EndP := PosEx('*/', S, I + 2);
+          If EndP = 0 Then Break;
+          I := EndP + 2;
+          Continue;
+        End;
+      Result := Result + S[I];
+      Inc(I);
+    End;
+End;
+
+Function FindDeepPseudoPos(Const Sel: String; Out MatchLen: Integer): Integer;
+
+Var
+  LowSel: string;
+  I, N, BrDepth: Integer;
+  Q: Char;
+Begin
+  Result := 0;
+  MatchLen := 0;
+  LowSel := LowerCase(Sel);
+  N := Length(LowSel);
+  I := 1;
+  BrDepth := 0;
+  Q := #0;
+  While I <= N Do
+    Begin
+      If Q <> #0 Then
+        Begin
+          If (LowSel[I] = '\') And (I < N) Then
+            Inc(I)
+          Else If LowSel[I] = Q Then
+            Q := #0;
+          Inc(I);
+          Continue;
+        End;
+      If (LowSel[I] = '''') Or (LowSel[I] = '"') Then
+        Begin
+          Q := LowSel[I];
+          Inc(I);
+          Continue;
+        End;
+      If LowSel[I] = '[' Then
+        Inc(BrDepth)
+      Else If (LowSel[I] = ']') And (BrDepth > 0) Then
+        Dec(BrDepth)
+      Else If BrDepth = 0 Then
+        Begin
+          If Copy(LowSel, I, 9) = '::v-deep(' Then
+            Begin
+              MatchLen := 9;
+              Exit(I);
+            End;
+          If Copy(LowSel, I, 6) = ':deep(' Then
+            Begin
+              MatchLen := 6;
+              Exit(I);
+            End;
+        End;
+      Inc(I);
+    End;
+End;
+
+Function AppendScopeAttrToCompound(Const Sel, ScopeAttr: String): string;
+
+Var
+  I, N, BrDepth, ParDepth, LastCombEnd, CompoundStart, ColonPos: Integer;
+  Q: Char;
+Begin
+  Result := Trim(Sel);
+  If Result = '' Then Exit;
+  N := Length(Result);
+  BrDepth := 0;
+  ParDepth := 0;
+  Q := #0;
+  LastCombEnd := 0;
+  For I := 1 To N Do
+    Begin
+      If Q <> #0 Then
+        Begin
+          If (Result[I] = '\') And (I < N) Then
+            Continue
+          Else If Result[I] = Q Then
+            Q := #0;
+          Continue;
+        End;
+      If (Result[I] = '''') Or (Result[I] = '"') Then
+        Begin
+          Q := Result[I];
+          Continue;
+        End;
+      If Result[I] = '[' Then
+        Inc(BrDepth)
+      Else If (Result[I] = ']') And (BrDepth > 0) Then
+        Dec(BrDepth)
+      Else If Result[I] = '(' Then
+        Inc(ParDepth)
+      Else If (Result[I] = ')') And (ParDepth > 0) Then
+        Dec(ParDepth)
+      Else If (BrDepth = 0) And (ParDepth = 0) Then
+        Begin
+          If Result[I] In [' ', #9, #10, #13, '>', '+', '~'] Then
+            LastCombEnd := I;
+        End;
+    End;
+
+  CompoundStart := LastCombEnd + 1;
+  If CompoundStart > N Then Exit;
+
+  BrDepth := 0;
+  ParDepth := 0;
+  Q := #0;
+  ColonPos := 0;
+  For I := CompoundStart To N Do
+    Begin
+      If Q <> #0 Then
+        Begin
+          If Result[I] = Q Then Q := #0;
+          Continue;
+        End;
+      If (Result[I] = '''') Or (Result[I] = '"') Then
+        Begin
+          Q := Result[I];
+          Continue;
+        End;
+      If Result[I] = '[' Then
+        Inc(BrDepth)
+      Else If (Result[I] = ']') And (BrDepth > 0) Then
+        Dec(BrDepth)
+      Else If Result[I] = '(' Then
+        Inc(ParDepth)
+      Else If (Result[I] = ')') And (ParDepth > 0) Then
+        Dec(ParDepth)
+      Else If (BrDepth = 0) And (ParDepth = 0) And (Result[I] = ':') Then
+        Begin
+          ColonPos := I;
+          Break;
+        End;
+    End;
+
+  If ColonPos > 0 Then
+    Result := Copy(Result, 1, ColonPos - 1) + ScopeAttr +
+              Copy(Result, ColonPos, N - ColonPos + 1)
+  Else
+    Result := Result + ScopeAttr;
+End;
+
+Function ScopeSingleCssSelector(Const RawSel, ScopeId: String): string;
+
+Var
+  Sel, ScopeAttr, Before, CombPart, Inner, After: string;
+  DeepPos, MatchLen, OpenParen, CloseParen, Depth, I, N: Integer;
+  Q: Char;
+Begin
+  Sel := Trim(RawSel);
+  If (Sel = '') Or (ScopeId = '') Then Exit(Sel);
+  ScopeAttr := '[' + ScopeId + ']';
+  DeepPos := FindDeepPseudoPos(Sel, MatchLen);
+  If DeepPos > 0 Then
+    Begin
+      OpenParen := DeepPos + MatchLen - 1;
+      Depth := 1;
+      Q := #0;
+      CloseParen := 0;
+      N := Length(Sel);
+      I := OpenParen + 1;
+      While I <= N Do
+        Begin
+          If Q <> #0 Then
+            Begin
+              If (Sel[I] = '\') And (I < N) Then
+                Inc(I)
+              Else If Sel[I] = Q Then
+                Q := #0;
+              Inc(I);
+              Continue;
+            End;
+          If (Sel[I] = '''') Or (Sel[I] = '"') Then
+            Q := Sel[I]
+          Else If Sel[I] = '(' Then
+            Inc(Depth)
+          Else If Sel[I] = ')' Then
+            Begin
+              Dec(Depth);
+              If Depth = 0 Then
+                Begin
+                  CloseParen := I;
+                  Break;
+                End;
+            End;
+          Inc(I);
+        End;
+
+      If CloseParen > OpenParen Then
+        Begin
+          Before := TrimRight(Copy(Sel, 1, DeepPos - 1));
+          Inner := Trim(Copy(Sel, OpenParen + 1, CloseParen - OpenParen - 1));
+          After := Copy(Sel, CloseParen + 1, N - CloseParen);
+          CombPart := '';
+          If (Before <> '') And (Before[Length(Before)] In ['>', '+', '~']) Then
+            Begin
+              CombPart := ' ' + Before[Length(Before)];
+              Before := TrimRight(Copy(Before, 1, Length(Before) - 1));
+            End;
+          If Before = '' Then
+            Before := ScopeAttr
+          Else
+            Before := AppendScopeAttrToCompound(Before, ScopeAttr);
+          If Inner <> '' Then
+            Result := Before + CombPart + ' ' + Inner + After
+          Else
+            Result := Before + After;
+          Exit;
+        End;
+    End;
+
+  Result := AppendScopeAttrToCompound(Sel, ScopeAttr);
+End;
+
+Function ScopeCssSelectorList(Const SelectorList, ScopeId: String): string;
+
+Var
+  CleanList, Part, ScopedPart: string;
+  I, N, StartIdx, BrDepth, ParDepth: Integer;
+  Q: Char;
+Begin
+  CleanList := StripCssComments(SelectorList);
+  Result := '';
+  N := Length(CleanList);
+  StartIdx := 1;
+  BrDepth := 0;
+  ParDepth := 0;
+  Q := #0;
+  For I := 1 To N + 1 Do
+    Begin
+      If I <= N Then
+        Begin
+          If Q <> #0 Then
+            Begin
+              If (CleanList[I] = '\') And (I < N) Then Continue;
+              If CleanList[I] = Q Then Q := #0;
+              Continue;
+            End;
+          If (CleanList[I] = '''') Or (CleanList[I] = '"') Then
+            Begin
+              Q := CleanList[I];
+              Continue;
+            End;
+          If CleanList[I] = '[' Then
+            Begin
+              Inc(BrDepth);
+              Continue;
+            End;
+          If (CleanList[I] = ']') And (BrDepth > 0) Then
+            Begin
+              Dec(BrDepth);
+              Continue;
+            End;
+          If CleanList[I] = '(' Then
+            Begin
+              Inc(ParDepth);
+              Continue;
+            End;
+          If (CleanList[I] = ')') And (ParDepth > 0) Then
+            Begin
+              Dec(ParDepth);
+              Continue;
+            End;
+          If Not ((CleanList[I] = ',') And (BrDepth = 0) And (ParDepth = 0)) Then
+            Continue;
+        End;
+
+      Part := Trim(Copy(CleanList, StartIdx, I - StartIdx));
+      StartIdx := I + 1;
+      If Part <> '' Then
+        Begin
+          ScopedPart := ScopeSingleCssSelector(Part, ScopeId);
+          If Result = '' Then
+            Result := ScopedPart
+          Else
+            Result := Result + ', ' + ScopedPart;
+        End;
+    End;
+End;
+
+Function FindCssBlockEnd(Const S: String; OpenBraceIdx: Integer): Integer;
+
+Var
+  I, N, Depth, CommentEnd: Integer;
+  Q: Char;
+Begin
+  N := Length(S);
+  Depth := 1;
+  I := OpenBraceIdx + 1;
+  Q := #0;
+  While I <= N Do
+    Begin
+      If Q <> #0 Then
+        Begin
+          If (S[I] = '\') And (I < N) Then
+            Inc(I)
+          Else If S[I] = Q Then
+            Q := #0;
+          Inc(I);
+          Continue;
+        End;
+      If (S[I] = '''') Or (S[I] = '"') Then
+        Begin
+          Q := S[I];
+          Inc(I);
+          Continue;
+        End;
+      If (I < N) And (S[I] = '/') And (S[I + 1] = '*') Then
+        Begin
+          CommentEnd := PosEx('*/', S, I + 2);
+          If CommentEnd = 0 Then Exit(N);
+          I := CommentEnd + 2;
+          Continue;
+        End;
+      If S[I] = '{' Then
+        Inc(Depth)
+      Else If S[I] = '}' Then
+        Begin
+          Dec(Depth);
+          If Depth = 0 Then Exit(I);
+        End;
+      Inc(I);
+    End;
+  Result := N;
+End;
+
+{ Rewrites CSS selectors so rules match only elements carrying [ScopeId]. }
+Function ScopeCssSelectors(Const Css, ScopeId: String): string;
+
+Var
+  I, N, CommentEnd, HeaderStart, BlockEnd: Integer;
+  Header, LowHdr, InnerBlock: string;
+  Q: Char;
+  Delimiter: Char;
+Begin
+  If (ScopeId = '') Or (Trim(Css) = '') Then
+    Begin
+      Result := Css;
+      Exit;
+    End;
+  Result := '';
+  I := 1;
+  N := Length(Css);
+  While I <= N Do
+    Begin
+      If Css[I] In [' ', #9, #10, #13] Then
+        Begin
+          Result := Result + Css[I];
+          Inc(I);
+          Continue;
+        End;
+
+      If (I < N) And (Css[I] = '/') And (Css[I + 1] = '*') Then
+        Begin
+          CommentEnd := PosEx('*/', Css, I + 2);
+          If CommentEnd = 0 Then
+            Begin
+              Result := Result + Copy(Css, I, N - I + 1);
+              Break;
+            End;
+          Result := Result + Copy(Css, I, (CommentEnd + 2) - I);
+          I := CommentEnd + 2;
+          Continue;
+        End;
+
+      HeaderStart := I;
+      Q := #0;
+      Delimiter := #0;
+      While I <= N Do
+        Begin
+          If Q <> #0 Then
+            Begin
+              If (Css[I] = '\') And (I < N) Then
+                Inc(I)
+              Else If Css[I] = Q Then
+                Q := #0;
+              Inc(I);
+              Continue;
+            End;
+          If (Css[I] = '''') Or (Css[I] = '"') Then
+            Begin
+              Q := Css[I];
+              Inc(I);
+              Continue;
+            End;
+          If (I < N) And (Css[I] = '/') And (Css[I + 1] = '*') Then
+            Begin
+              CommentEnd := PosEx('*/', Css, I + 2);
+              If CommentEnd = 0 Then
+                Begin
+                  I := N + 1;
+                  Break;
+                End;
+              I := CommentEnd + 2;
+              Continue;
+            End;
+          If (Css[I] = '{') Or (Css[I] = ';') Then
+            Begin
+              Delimiter := Css[I];
+              Break;
+            End;
+          Inc(I);
+        End;
+
+      If Delimiter = #0 Then
+        Begin
+          Result := Result + Copy(Css, HeaderStart, N - HeaderStart + 1);
+          Break;
+        End;
+
+      If Delimiter = ';' Then
+        Begin
+          Result := Result + Copy(Css, HeaderStart, I - HeaderStart + 1);
+          Inc(I);
+          Continue;
+        End;
+
+      Header := TrimRight(Copy(Css, HeaderStart, I - HeaderStart));
+      BlockEnd := FindCssBlockEnd(Css, I);
+      If (BlockEnd > I) And (Css[BlockEnd] = '}') Then
+        InnerBlock := Copy(Css, I + 1, BlockEnd - I - 1)
+      Else
+        InnerBlock := Copy(Css, I + 1, BlockEnd - I);
+
+      LowHdr := LowerCase(Trim(Header));
+      If (LowHdr <> '') And (LowHdr[1] = '@') Then
+        Begin
+          If (Pos('@keyframes', LowHdr) = 1) Or
+             (Pos('@-webkit-keyframes', LowHdr) = 1) Or
+             (Pos('@-moz-keyframes', LowHdr) = 1) Or
+             (Pos('@font-face', LowHdr) = 1) Or
+             (Pos('@page', LowHdr) = 1) Or
+             (Pos('@property', LowHdr) = 1) Then
+            Result := Result + Header + ' {' + InnerBlock + '}'
+          Else
+            Result := Result + Header + ' {' +
+                      ScopeCssSelectors(InnerBlock, ScopeId) + '}';
+        End
+      Else
+        Result := Result + ScopeCssSelectorList(Header, ScopeId) +
+                  ' {' + InnerBlock + '}';
+
+      I := BlockEnd + 1;
+    End;
+End;
+
 { Compiles <style> tag content into a client-side stylesheet injector for scoped and global component styling. }
-Function GenerateStyleInjection(Const Style: String): string;
+Function GenerateStyleInjection(Const Style: String; Const ScopeId: String = ''):
+                                string;
 
 Var 
   CleanCSS: string;
@@ -2897,16 +3573,21 @@ Begin
 
   CleanCSS := StringReplace(CleanCSS, '''', '''''', [rfReplaceAll]);
 
-
-
-  Result := 
-
-            '  _styleEl := TJSHTMLElement(document.createElement(''style''));' +
-            #10 +
-
-            '  _styleEl.textContent := ''' + CleanCSS + ''';' + #10 +
-
-            '  document.head.appendChild(_styleEl);' + #10;
+  If ScopeId <> '' Then
+    Result :=
+              '  if not Assigned(document.querySelector(''style[data-bv-scope="' + ScopeId + '"]'')) then' + #10 +
+              '  begin' + #10 +
+              '    _styleEl := TJSHTMLElement(document.createElement(''style''));' + #10 +
+              '    _styleEl.setAttribute(''data-bv-scope'', ''' + ScopeId + ''');' + #10 +
+              '    _styleEl.textContent := ''' + CleanCSS + ''';' + #10 +
+              '    document.head.appendChild(_styleEl);' + #10 +
+              '  end;' + #10
+  Else
+    Result :=
+              '  _styleEl := TJSHTMLElement(document.createElement(''style''));' +
+              #10 +
+              '  _styleEl.textContent := ''' + CleanCSS + ''';' + #10 +
+              '  document.head.appendChild(_styleEl);' + #10;
 End;
 
 
@@ -3359,11 +4040,23 @@ Begin
   End;
 End;
 
+Procedure PrepareScopedAssets(Const Parsed: TBVParsed; out TplOut,
+                                ScopedCssOut: String);
+Begin
+  TplOut := Parsed.Template;
+  ScopedCssOut := '';
+  If (Trim(Parsed.ScopedStyle) <> '') And (Parsed.ScopeId <> '') Then
+    Begin
+      TplOut := ScopeHtmlTemplate(TplOut, Parsed.ScopeId);
+      ScopedCssOut := ScopeCssSelectors(Parsed.ScopedStyle, Parsed.ScopeId);
+    End;
+End;
+
 Function GenerateComponentUnit(Const UnitName, TagName, BVFileName: String;
                                Const Parsed: TBVParsed): string;
 
 Var 
-  UsesLine, TypedThisCode: string;
+  UsesLine, TypedThisCode, TplOut, ScopedCssOut: string;
 Begin
   UsesLine := 'JS, Web, SysUtils, BVComponents, BVReactivity';
   AppendRequiredCoreUnits(UsesLine, Parsed);
@@ -3378,6 +4071,7 @@ Begin
     AppendUsesListUnique(UsesLine, Parsed.ScriptUses);
 
   TypedThisCode := GenerateComponentThisType(Parsed.DataFields);
+  PrepareScopedAssets(Parsed, TplOut, ScopedCssOut);
 
   Result := 
 
@@ -3423,11 +4117,13 @@ Begin
 
             GenerateStyleInjection(Parsed.Style) +
 
+            GenerateStyleInjection(ScopedCssOut, Parsed.ScopeId) +
+
             '  comp := TJSObject.new;' + #10 +
 
             '  comp[''template''] :=' + #10 +
 
-            GenerateTemplateString(Parsed.Template) + ';' + #10 +
+            GenerateTemplateString(TplOut) + ';' + #10 +
 
             #10 +
 
@@ -3500,7 +4196,8 @@ Function GenerateAppUnit(Const Parsed: TBVParsed; Const AllUnits: TStringList):
 ;
 
 Var 
-  UsesLine, RouteCode, DataCode, Val, TypedThisCode: string;
+  UsesLine, RouteCode, DataCode, Val, TypedThisCode, TplOut,
+  ScopedCssOut: string;
   UniqueUnits: TStringList;
   i: Integer;
 Begin
@@ -3587,6 +4284,7 @@ Begin
       End;
 
     TypedThisCode := GenerateComponentThisType(Parsed.DataFields);
+    PrepareScopedAssets(Parsed, TplOut, ScopedCssOut);
 
     Result := 
 
@@ -3681,7 +4379,9 @@ Begin
 
               '  asm console.log("[Init] Injecting Styles..."); end;' + #10 +
 
-              GenerateStyleInjection(Parsed.Style);
+              GenerateStyleInjection(Parsed.Style) +
+
+              GenerateStyleInjection(ScopedCssOut, Parsed.ScopeId);
 
     // Register components
 
@@ -3709,7 +4409,7 @@ Begin
               '  TJSHTMLElement(document.querySelector(''#app'')).innerHTML :='
               + #10 +
 
-              GenerateTemplateString(Parsed.Template) + ';' + #10 + #10;
+              GenerateTemplateString(TplOut) + ';' + #10 + #10;
 
     // Data
 
@@ -17113,13 +17813,17 @@ Function GenerateComponentJS(Const UnitName, TagName: String; Const Parsed:
                              TBVParsed): string;
 
 Var 
-  Tpl, Style, DataCode: string;
+  TplOut, ScopedCssOut, CombinedStyle, DataCode: string;
   i: Integer;
 Begin
-  Tpl := StringReplace(Parsed.Template, #10, ' ', [rfReplaceAll]);
-  Tpl := StringReplace(Tpl, '''', '''''', [rfReplaceAll]);
-  Style := StringReplace(Parsed.Style, #10, ' ', [rfReplaceAll]);
-  Style := StringReplace(Style, '''', '''''', [rfReplaceAll]);
+  PrepareScopedAssets(Parsed, TplOut, ScopedCssOut);
+  CombinedStyle := Parsed.Style;
+  If Trim(ScopedCssOut) <> '' Then
+    Begin
+      If Trim(CombinedStyle) <> '' Then
+        CombinedStyle := TrimRight(CombinedStyle) + #10;
+      CombinedStyle := CombinedStyle + ScopedCssOut;
+    End;
   DataCode := 'function() { return { ';
   For i := 0 To High(Parsed.DataFields) Do
     Begin
@@ -17134,9 +17838,9 @@ Begin
 
             'export default {' + #10 +
 
-            '  template: `' + Parsed.Template + '`,' + #10 +
+            '  template: `' + TplOut + '`,' + #10 +
 
-            '  style: `' + Parsed.Style + '`,' + #10 +
+            '  style: `' + CombinedStyle + '`,' + #10 +
 
             '  data: ' + DataCode + ',' + #10 +
 
