@@ -85,7 +85,7 @@ BaseUnix, termio,
 {$ENDIF}
 SysUtils, Classes, StrUtils, DateUtils, Process, Sockets,
 fphttpclient, openssl, opensslsockets, zipper, zstream, fpjson, jsonparser,
-uBVUpgrade;
+uBVUpgrade, uBVNpm;
 
 // =====================================================================
 
@@ -1542,7 +1542,9 @@ Procedure CmdLibOutdated(IsGlobal: Boolean = False);
 forward;
 Procedure CmdLibSearch(Const Query: String);
 forward;
-Procedure CmdCreateLib(Const LibName: String; Const SelectedLicense: String);
+Procedure CmdCreateLib(Const LibName: String; Const SelectedLicense: String;
+                         Const UseDelSafe: Boolean = False;
+                         Const IsNpmPkg: Boolean = False);
 forward;
 Procedure CmdLibPack(Const TargetDir: String; SkipTests: Boolean);
 forward;
@@ -4199,17 +4201,16 @@ Begin
 End;
 
 { Scaffolds a dedicated external component library project }
-Procedure CmdCreateLib(Const LibName: String; Const SelectedLicense: String);
+Procedure CmdCreateLib(Const LibName: String; Const SelectedLicense: String;
+                         Const UseDelSafe: Boolean = False;
+                         Const IsNpmPkg: Boolean = False);
 
 Var 
-  Base, PascalName, KebabName, TagName: string;
+  Base, PascalName, KebabName, TagName, DelsModName: string;
   LicenseId, LicenseTitle, LicenseBody, InputChoice: string;
-  NormalizedLic: string;
-  PkgJson, BvComp, PasUnit, CssStyle, DemoHtml, DemoApp, UnitTest, Readme:
-
-
-                                                                          string
-  ;
+  NormalizedLic, BlaiseVueMetaJson, NpmEntryJson, ScriptsJson: string;
+  PkgJson, BvComp, PasUnit, DelsMod, DelsTest, CssStyle, DemoHtml, DemoApp,
+  UnitTest, Readme: string;
 Begin
   If IsReservedCorePackageName(LibName) Then
     Begin
@@ -4523,17 +4524,71 @@ Else
 
 KebabName := ToKebabCase(LibName);
 PascalName := ToPascalCase(LibName);
+DelsModName := StringReplace(LowerCase(KebabName), '-', '_', [rfReplaceAll]) +
+               '_core';
 If Copy(LowerCase(KebabName), 1, 3) = 'bv-' Then
   TagName := KebabName
 Else
   TagName := 'bv-' + KebabName;
 
-WriteLn('Scaffolding BlaiseVue library: ' + LibName);
+If UseDelSafe Then
+  WriteLn('Scaffolding BlaiseVue DelSafe + Pascal hybrid library: ' + LibName)
+Else
+  WriteLn('Scaffolding BlaiseVue library: ' + LibName);
 ForceDir(Base + 'src');
 ForceDir(Base + 'styles');
 ForceDir(Base + 'demo');
 ForceDir(Base + 'tests');
 ForceDir(Base + 'dist');
+
+If UseDelSafe Then
+  BlaiseVueMetaJson := '  "blaisevue": {' + #10 +
+                       '    "type": "library",' + #10 +
+                       '    "languages": ["pascal", "delsafe"],' + #10 +
+                       '    "paths": {' + #10 +
+                       '      "pascal": ["src"],' + #10 +
+                       '      "delsafe": ["src"]' + #10 +
+                       '    }' + #10 +
+                       '  },' + #10
+Else
+  BlaiseVueMetaJson := '  "blaisevue": {' + #10 +
+                       '    "type": "library",' + #10 +
+                       '    "languages": ["pascal"],' + #10 +
+                       '    "paths": {' + #10 +
+                       '      "pascal": ["src"]' + #10 +
+                       '    }' + #10 +
+                       '  },' + #10;
+
+If IsNpmPkg Then
+  Begin
+    NpmEntryJson := '  "main": "./dist/index.cjs",' + #10 +
+                    '  "module": "./dist/index.mjs",' + #10 +
+                    '  "types": "./dist/index.d.ts",' + #10 +
+                    '  "exports": {' + #10 +
+                    '    ".": {' + #10 +
+                    '      "types": "./dist/index.d.ts",' + #10 +
+                    '      "import": "./dist/index.mjs",' + #10 +
+                    '      "require": "./dist/index.cjs"' + #10 +
+                    '    }' + #10 +
+                    '  },' + #10 +
+                    '  "files": ["dist/", "src/", "styles/", "README.md", "LICENSE", "CHANGELOG.md"],' + #10;
+    ScriptsJson := '  "scripts": {' + #10 +
+                   '    "dev": "bv run dev",' + #10 +
+                   '    "build": "bv npm build",' + #10 +
+                   '    "test": "bv test",' + #10 +
+                   '    "pack": "bv npm pack",' + #10 +
+                   '    "prepublishOnly": "bv npm build && bv test"' + #10 +
+                   '  }' + #10;
+  End
+Else
+  Begin
+    NpmEntryJson := '  "main": "src/' + PascalName + '.bv",' + #10;
+    ScriptsJson := '  "scripts": {' + #10 +
+                   '    "dev": "bv dev",' + #10 +
+                   '    "test": "bv test",' + #10 +
+                   '    "pack": "bv lib pack"' + #10 +
+                   '  }' + #10;
+  End;
 
 // 1. package.json
 PkgJson := '{' + #10 +
@@ -4541,17 +4596,11 @@ PkgJson := '{' + #10 +
            '  "version": "1.0.0",' + #10 +
            '  "description": "BlaiseVue component library: ' + LibName + '",' +
            #10 +
-           '  "main": "src/' + PascalName + '.bv",' + #10 +
+           NpmEntryJson +
            '  "style": "styles/' + KebabName + '.css",' + #10 +
            '  "license": "' + LicenseId + '",' + #10 +
-           '  "blaisevue": {' + #10 +
-           '    "type": "library"' + #10 +
-           '  },' + #10 +
-           '  "scripts": {' + #10 +
-           '    "dev": "bv dev",' + #10 +
-           '    "test": "bv test",' + #10 +
-           '    "pack": "bv lib pack"' + #10 +
-           '  }' + #10 +
+           BlaiseVueMetaJson +
+           ScriptsJson +
            '}' + #10;
 WriteStringToFile(Base + 'package.json', PkgJson);
 
@@ -4570,56 +4619,82 @@ WriteStringToFile(Base + 'CHANGELOG.md',
   '- Initial BlaiseVue library package scaffold (`' + LibName + '`).' + #10);
 
 // 3. src/<PascalName>.bv
-BvComp := '<template>' + #10 +
-          '  <div class="bv-lib-component" :class="variantClass">' + #10 +
-          '    <span class="bv-lib-label">{{ label }}</span>' + #10 +
-          '    <span v-if="showCount" class="bv-lib-badge">{{ count }}</span>' +
-          #10 +
-          '    <button class="bv-lib-btn" @click="handleAction">' + #10 +
-          '      {{ actionText }}' + #10 +
-          '    </button>' + #10 +
-          '  </div>' + #10 +
-          '</template>' + #10#10 +
-          '<script>' + #10 +
-          'unit u' + PascalName + ';' + #10#10 +
-          '{$mode objfpc}{$H+}' + #10#10 +
-          'interface' + #10#10 +
-          'uses' + #10 +
-          '  SysUtils, Classes, JS, Web;' + #10#10 +
-          'type' + #10 +
-          '  T' + PascalName + ' = class' + #10 +
-          '  private' + #10 +
-          '    FLabel: string;' + #10 +
-          '    FVariant: string;' + #10 +
-          '    FCount: Integer;' + #10 +
-          '    FShowCount: Boolean;' + #10 +
-          '    FActionText: string;' + #10 +
-          '  public' + #10 +
-          '    property label: string read FLabel write FLabel;' + #10 +
-          '    property variant: string read FVariant write FVariant;' + #10 +
-          '    property count: Integer read FCount write FCount;' + #10 +
-          '    property showCount: Boolean read FShowCount write FShowCount;' +
-          #10 +
-          '    property actionText: string read FActionText write FActionText;'
-          + #10#10 +
-          '    function variantClass: string;' + #10 +
-          '    procedure handleAction;' + #10 +
-          '  end;' + #10#10 +
-          'implementation' + #10#10 +
-          'function T' + PascalName + '.variantClass: string;' + #10 +
-          'begin' + #10 +
-          '  if FVariant <> '''' then' + #10 +
-          '    Result := ''bv-variant-'' + LowerCase(FVariant)' + #10 +
-          '  else' + #10 +
-          '    Result := ''bv-variant-primary'';' + #10 +
-          'end;' + #10#10 +
-          'procedure T' + PascalName + '.handleAction;' + #10 +
-          'begin' + #10 +
-          '  Inc(FCount);' + #10 +
-          '  Emit(''action'', FCount);' + #10 +
-          'end;' + #10#10 +
-          'end.' + #10 +
-          '</script>' + #10#10 +
+If UseDelSafe Then
+  BvComp := '<template>' + #10 +
+            '  <div class="bv-lib-component" :class="variant = ''success'' ? ''bv-variant-success'' : ''bv-variant-primary''" :data-version="Get' + PascalName + 'Version()">' + #10 +
+            '    <span class="bv-lib-label">{{ label }}</span>' + #10 +
+            '    <span v-if="showCount" class="bv-lib-badge">{{ count }}</span>' +
+            #10 +
+            '    <button class="bv-lib-btn" @click="$emit(''action'', nextStep(count))">' + #10 +
+            '      {{ actionText }}' + #10 +
+            '    </button>' + #10 +
+            '  </div>' + #10 +
+            '</template>' + #10#10 +
+            '<script lang="delsafe" uses="' + DelsModName + ', ' + PascalName + '">' + #10 +
+            '  props:' + #10 +
+            '    label: string = '''';' + #10 +
+            '    variant: string = ''primary'';' + #10 +
+            '    count: integer = 0;' + #10 +
+            '    showCount: boolean = false;' + #10 +
+            '    actionText: string = ''Action'';' + #10#10 +
+            '  methods:' + #10 +
+            '    function nextStep(current: Int32) return Int32 is' + #10 +
+            '    begin' + #10 +
+            '      return ' + DelsModName + '.nextCount(current);' + #10 +
+            '    end nextStep;' + #10 +
+            '</script>' + #10#10
+Else
+  BvComp := '<template>' + #10 +
+            '  <div class="bv-lib-component" :class="variantClass">' + #10 +
+            '    <span class="bv-lib-label">{{ label }}</span>' + #10 +
+            '    <span v-if="showCount" class="bv-lib-badge">{{ count }}</span>' +
+            #10 +
+            '    <button class="bv-lib-btn" @click="handleAction">' + #10 +
+            '      {{ actionText }}' + #10 +
+            '    </button>' + #10 +
+            '  </div>' + #10 +
+            '</template>' + #10#10 +
+            '<script>' + #10 +
+            'unit u' + PascalName + ';' + #10#10 +
+            '{$mode objfpc}{$H+}' + #10#10 +
+            'interface' + #10#10 +
+            'uses' + #10 +
+            '  SysUtils, Classes, JS, Web;' + #10#10 +
+            'type' + #10 +
+            '  T' + PascalName + ' = class' + #10 +
+            '  private' + #10 +
+            '    FLabel: string;' + #10 +
+            '    FVariant: string;' + #10 +
+            '    FCount: Integer;' + #10 +
+            '    FShowCount: Boolean;' + #10 +
+            '    FActionText: string;' + #10 +
+            '  public' + #10 +
+            '    property label: string read FLabel write FLabel;' + #10 +
+            '    property variant: string read FVariant write FVariant;' + #10 +
+            '    property count: Integer read FCount write FCount;' + #10 +
+            '    property showCount: Boolean read FShowCount write FShowCount;' +
+            #10 +
+            '    property actionText: string read FActionText write FActionText;'
+            + #10#10 +
+            '    function variantClass: string;' + #10 +
+            '    procedure handleAction;' + #10 +
+            '  end;' + #10#10 +
+            'implementation' + #10#10 +
+            'function T' + PascalName + '.variantClass: string;' + #10 +
+            'begin' + #10 +
+            '  if FVariant <> '''' then' + #10 +
+            '    Result := ''bv-variant-'' + LowerCase(FVariant)' + #10 +
+            '  else' + #10 +
+            '    Result := ''bv-variant-primary'';' + #10 +
+            'end;' + #10#10 +
+            'procedure T' + PascalName + '.handleAction;' + #10 +
+            'begin' + #10 +
+            '  Inc(FCount);' + #10 +
+            '  Emit(''action'', FCount);' + #10 +
+            'end;' + #10#10 +
+            'end.' + #10 +
+            '</script>' + #10#10;
+BvComp := BvComp +
           '<style scoped>' + #10 +
           '.bv-lib-component {' + #10 +
           '  display: inline-flex;' + #10 +
@@ -4688,6 +4763,22 @@ PasUnit := 'unit ' + PascalName + ';' + #10#10 +
            'end.' + #10;
 WriteStringToFile(Base + 'src' + DirectorySeparator + PascalName + '.pas',
                   PasUnit);
+
+If UseDelSafe Then
+  Begin
+    // 4b. src/<DelsModName>.dels (DelSafe domain module interoperating with .pas)
+    DelsMod := 'module ' + DelsModName + ';' + #10#10 +
+               'interface' + #10 +
+               '  function nextCount(current: Int32) return Int32;' + #10#10 +
+               'implementation' + #10 +
+               '  function nextCount(current: Int32) return Int32 is' + #10 +
+               '  begin' + #10 +
+               '    return current + 1;' + #10 +
+               '  end nextCount;' + #10#10 +
+               'end ' + DelsModName + '.' + #10;
+    WriteStringToFile(Base + 'src' + DirectorySeparator + DelsModName + '.dels',
+                      DelsMod);
+  End;
 
 // 5. styles/<KebabName>.css
 CssStyle := '/* BlaiseVue Library Stylesheet: ' + LibName + ' */' + #10 +
@@ -4789,41 +4880,38 @@ UnitTest := 'program ' + StringReplace(KebabName, '-', '_', [rfReplaceAll]) +
             '_test;' + #10#10 +
             '{$mode objfpc}{$H+}' + #10#10 +
             'uses' + #10 +
-            '  JS, Web, BVTestUtils, u' + PascalName + ';' + #10#10 +
+            '  JS, Web, BVTestUtils, u' + PascalName + ', ' + PascalName + ';' + #10#10 +
             'var' + #10 +
-            '  Wrapper: TWrapper;' + #10#10 +
+            '  Wrapper: TWrapper;' + #10 +
+            '  Props: TJSObject;' + #10 +
+            '  Lbl, Btn: TJSHTMLElement;' + #10#10 +
             'begin' + #10 +
             '  Describe(''' + LibName + ' Component Suite'', procedure' + #10 +
             '    begin' + #10 +
-
-
-
-'      It(''should mount library component and render initial state'', procedure'
-            + #10 +
+            '      It(''should mount library component and render initial state'', procedure' + #10 +
             '        begin' + #10 +
-            '          Wrapper := Mount(''<' + TagName +
-            ' label="Testing" variant="success"></' + TagName + '>'');' + #10 +
-            '          Expect(Wrapper.Exists).ToBe(True);' + #10 +
-
-
-
-'          Expect(Wrapper.Find(''.bv-lib-label'').Text).ToContain(''Testing'');'
-            + #10 +
-            '          Wrapper.Destroy;' + #10 +
+            '          Props := TJSObject.new;' + #10 +
+            '          Props[''label''] := ''Testing'';' + #10 +
+            '          Props[''variant''] := ''success'';' + #10 +
+            '          Wrapper := Mount(''' + TagName + ''', Props);' + #10 +
+            '          Expect(Wrapper.Element <> nil).ToBe(True);' + #10 +
+            '          Lbl := Wrapper.Find(''.bv-lib-label'');' + #10 +
+            '          Expect(Lbl <> nil).ToBe(True);' + #10 +
+            '          Expect(Lbl.textContent).ToContain(''Testing'');' + #10 +
+            '          Expect(Get' + PascalName + 'Version).ToBe(''1.0.0'');' + #10 +
             '        end);' + #10#10 +
-            '      It(''should emit action event on button click'', procedure' +
-            #10 +
-            '        var' + #10 +
-            '          Btn: TTestElement;' + #10 +
+            '      It(''should emit action event on button click'', procedure' + #10 +
             '        begin' + #10 +
-            '          Wrapper := Mount(''<' + TagName +
-            ' label="Count" :count="5" :showCount="true" actionText="Plus"></' +
-            TagName + '>'');' + #10 +
+            '          Props := TJSObject.new;' + #10 +
+            '          Props[''label''] := ''Count'';' + #10 +
+            '          Props[''count''] := 5;' + #10 +
+            '          Props[''showCount''] := True;' + #10 +
+            '          Props[''actionText''] := ''Plus'';' + #10 +
+            '          Wrapper := Mount(''' + TagName + ''', Props);' + #10 +
             '          Btn := Wrapper.Find(''.bv-lib-btn'');' + #10 +
-            '          Expect(Btn.Exists).ToBe(True);' + #10 +
-            '          Btn.Trigger(''click'');' + #10 +
+            '          Expect(Btn <> nil).ToBe(True);' + #10 +
+            '          Btn.click;' + #10 +
             '          Expect(Wrapper.Emitted(''action'')).ToBe(True);' + #10 +
-            '          Wrapper.Destroy;' + #10 +
             '        end);' + #10 +
             '    end);' + #10 +
             'end.' + #10;
@@ -4909,11 +4997,31 @@ Readme := '# ' + LibName + #10#10 +
           'This library is licensed under the ' + LicenseTitle +
           '. See [LICENSE](LICENSE) for details.' + #10;
 WriteStringToFile(Base + 'README.md', Readme);
+If UseDelSafe Then
+  Begin
+    DelsTest := 'module ' + StringReplace(LowerCase(KebabName), '-', '_', [rfReplaceAll]) + '_test;' + #10#10 +
+                'import ' + DelsModName + ';' + #10#10 +
+                'program Main;' + #10 +
+                'var' + #10 +
+                '  nextVal: Int32;' + #10 +
+                'begin' + #10 +
+                '  nextVal := ' + DelsModName + '.nextCount(5);' + #10 +
+                '  Assert(nextVal = 6);' + #10 +
+                '  PrintLn("PASS: ' + DelsModName + '.nextCount");' + #10 +
+                'end ' + StringReplace(LowerCase(KebabName), '-', '_', [rfReplaceAll]) + '_test.' + #10;
+    WriteStringToFile(Base + 'tests' + DirectorySeparator +
+                      StringReplace(LowerCase(KebabName), '-', '_', [rfReplaceAll]) +
+                      '.test.dels', DelsTest);
+  End;
 WriteLn('  [+] src/' + PascalName + '.bv');
 WriteLn('  [+] src/' + PascalName + '.pas');
+If UseDelSafe Then
+  WriteLn('  [+] src/' + DelsModName + '.dels');
 WriteLn('  [+] styles/' + KebabName + '.css');
 WriteLn('  [+] demo/index.html & demo/app.bv');
 WriteLn('  [+] tests/' + KebabName + '.test.pas');
+If UseDelSafe Then
+  WriteLn('  [+] tests/' + StringReplace(LowerCase(KebabName), '-', '_', [rfReplaceAll]) + '.test.dels');
 WriteLn('  [+] package.json (License: ' + LicenseId + ')');
 WriteLn('  [+] LICENSE (' + LicenseTitle + ')');
 WriteLn('  [+] README.md');
@@ -4923,8 +5031,13 @@ WriteLn('Next steps:');
 WriteLn('  cd ' + LibName);
 WriteLn('  bv run dev        # Launch interactive component playground');
 WriteLn('  bv test           # Run autonomous test suite');
-WriteLn('  bv lib pack       # Assemble production artifact in dist/' + LibName
-        + '-1.0.0.zip');
+If IsNpmPkg Then
+  Begin
+    WriteLn('  bv npm build      # Emit RTL-isolated dist/index.mjs, index.cjs & index.d.ts');
+    WriteLn('  bv npm pack       # Package npm tarball + BlaiseVue hybrid sources');
+  End
+Else
+  WriteLn('  bv lib pack       # Assemble production artifact in dist/' + LibName + '-1.0.0.zip');
 End;
 
 Procedure SyncLazarusProject(Const TargetDir: String; DryRun: Boolean;
@@ -4939,7 +5052,7 @@ Procedure CmdCreate(Const ProjectName: String);
 Var 
   Base, TemplatePath, DownloadedDemoDir, DemoErr: string;
   Content, ArgLow, OldDir, BE, ExtToolName, ServerLabel, Suffix: string;
-  IsLib, IsDemo, UseDelSafe, IsMFHost, IsMFRemote, SkipNext, LazCreated, LazUpdated: Boolean;
+  IsLib, IsNpmPkg, IsDemo, UseDelSafe, IsMFHost, IsMFRemote, SkipNext, LazCreated, LazUpdated: Boolean;
   LicenseArg, RealProjectName, LazCleanName, MfSlug, MfPascal, MfCompTag, MfStoreUnit, MfCompName: string;
   i, k, RC, LazUnitsCount: Integer;
   RequestedBackends: TStringList;
@@ -4995,6 +5108,7 @@ End;
 
 Begin
   IsLib := False;
+  IsNpmPkg := False;
   IsDemo := False;
   UseDelSafe := False;
   IsMFHost := False;
@@ -5014,6 +5128,11 @@ Begin
         ArgLow := LowerCase(Trim(ParamStr(i)));
         If (ArgLow = '--lib') Or (ArgLow = '-l') Or (ArgLow = '--library') Then
           IsLib := True
+        Else If ArgLow = '--npm' Then
+               Begin
+                 IsNpmPkg := True;
+                 IsLib := True;
+               End
         Else If (ArgLow = '--demo') Or (ArgLow = '--template=demo') Then
                IsDemo := True
         Else If (ArgLow = '--template') And (i + 1 <= ParamCount) Then
@@ -5070,7 +5189,7 @@ Begin
 
     If IsLib Then
       Begin
-        CmdCreateLib(RealProjectName, LicenseArg);
+        CmdCreateLib(RealProjectName, LicenseArg, UseDelSafe, IsNpmPkg);
         Exit;
       End;
 
@@ -7591,14 +7710,48 @@ End;
 
 Procedure ResolveDelSafeSearchPaths(Const ProjectRoot: String; OutPaths:
                                    TStringList);
+Var
+  LibRoot, LibSrc: string;
+  SR: TSearchRec;
+  I: Integer;
+  Dup: Boolean;
 Begin
   ResolveJsonSearchPaths(ProjectRoot, 'delsafe', OutPaths, True);
+  LibRoot := IncludeTrailingPathDelimiter(ProjectRoot) + 'lib' + DirectorySeparator;
+  If DirectoryExists(LibRoot) Then
+    Begin
+      If FindFirst(LibRoot + '*', faDirectory, SR) = 0 Then
+        Begin
+          Repeat
+            If (SR.Name <> '.') And (SR.Name <> '..') And
+               ((SR.Attr And faDirectory) <> 0) Then
+              Begin
+                LibSrc := ExcludeTrailingPathDelimiter(LibRoot + SR.Name +
+                          DirectorySeparator + 'src');
+                If DirectoryExists(LibSrc) Then
+                  Begin
+                    Dup := False;
+                    For I := 0 To OutPaths.Count - 1 Do
+                      If LowerCase(OutPaths[I]) = LowerCase(LibSrc) Then
+                        Begin
+                          Dup := True;
+                          Break;
+                        End;
+                    If Not Dup Then OutPaths.Add(LibSrc);
+                  End;
+              End;
+          Until FindNext(SR) <> 0;
+          FindClose(SR);
+        End;
+    End;
+  NpmCollectHybridSearchPaths(ProjectRoot, 'delsafe', OutPaths);
 End;
 
 Procedure ResolvePascalSearchPaths(Const ProjectRoot: String; OutPaths:
                                    TStringList);
 Begin
   ResolveJsonSearchPaths(ProjectRoot, 'pascal', OutPaths, False);
+  NpmCollectHybridSearchPaths(ProjectRoot, 'pascal', OutPaths);
 End;
 
 Function BuildExtraPascalFuFlags(Const ProjectRoot: String; Const Quoted:
@@ -8534,6 +8687,22 @@ Begin
       BVFiles.Add(GetCurrentDir + DirectorySeparator + 'src' +
                   DirectorySeparator + 'app.bv');
 
+    // Also include top-level src/*.bv components (e.g. standalone --lib projects)
+    If FindFirst(GetCurrentDir + DirectorySeparator + 'src' +
+                 DirectorySeparator + '*.bv', faAnyFile, SR) = 0 Then
+      Begin
+        Try
+          Repeat
+            If ((SR.Attr And faDirectory) = 0) And
+               (LowerCase(SR.Name) <> 'app.bv') Then
+              BVFiles.Add(GetCurrentDir + DirectorySeparator + 'src' +
+                          DirectorySeparator + SR.Name);
+          Until FindNext(SR) <> 0;
+        Finally
+          FindClose(SR);
+        End;
+      End;
+
     // Scans src and lib recursively
 
     ScanDirForBV(GetCurrentDir + DirectorySeparator + 'src' + DirectorySeparator
@@ -8541,6 +8710,7 @@ Begin
     ScanDirForBV(GetCurrentDir + DirectorySeparator + 'src' + DirectorySeparator
                  + 'views', BVFiles);
     ScanDirForBV(GetCurrentDir + DirectorySeparator + 'lib', BVFiles);
+    NpmCollectHybridBVAndCssFiles(GetCurrentDir, BVFiles, Nil);
     If BVFiles.Count = 0 Then
       Begin
         WriteLn('  (No .bv components found in src/ or lib/)');
@@ -8758,6 +8928,7 @@ Begin
     ScanDirForBV(GetCurrentDir + DirectorySeparator + 'lib', BVFiles);
     ScanDirForCSS(GetCurrentDir + DirectorySeparator + 'lib', CSSFiles);
     ScanDirForJS(GetCurrentDir + DirectorySeparator + 'lib', JSFiles);
+    NpmCollectHybridBVAndCssFiles(GetCurrentDir, BVFiles, CSSFiles);
     If BVFiles.Count = 0 Then
       Begin
         WriteLn('No .bv files found in src/ or lib/');
@@ -8963,6 +9134,7 @@ Begin
                    rfReplaceAll]);
 
     IndexHTML := InjectFrameworkVersionTag(IndexHTML);
+    NpmProcessBuildHtmlAndVendor(GetCurrentDir, DistPath, TagName, False, IndexHTML);
     WriteStringToFile(DistPath + 'index.html', IndexHTML);
     WriteLn('  index.html -> dist/ (cache bust v=' + TagName + ')');
 End;
@@ -16774,6 +16946,7 @@ Begin
 
       CSSFiles := TStringList.Create;
       ScanDirForCSS(GetCurrentDir + DirectorySeparator + 'lib', CSSFiles);
+      NpmCollectHybridBVAndCssFiles(GetCurrentDir, Nil, CSSFiles);
       ConfigThemes := TStringList.Create;
       Try
         GetProjectThemesConfig(DefTheme, ConfigThemes);
@@ -16829,6 +17002,7 @@ Begin
     End;
 
   IndexHTML := InjectFrameworkVersionTag(IndexHTML);
+  NpmProcessBuildHtmlAndVendor(GetCurrentDir, DistPath, Hash, True, IndexHTML);
   WriteStringToFile(DistPath + 'index.html', IndexHTML);
 End;
 
@@ -41175,6 +41349,17 @@ Begin
            Result.Add('outdated');
            Result.Add('pack');
          End
+  Else If Cmd = 'npm' Then
+         Begin
+           Result.Add('install');
+           Result.Add('remove');
+           Result.Add('sync');
+           Result.Add('list');
+           Result.Add('dts');
+           Result.Add('build');
+           Result.Add('pack');
+           Result.Add('publish');
+         End
   Else If Cmd = 'path' Then
          Begin
            Result.Add('list');
@@ -41667,6 +41852,17 @@ Begin
 
 
 '   pack [dir]                 Assembles & verifies release artifact (.zip with SHA-256)'
+  Else If Cmd = 'npm' Then
+         Result :=
+                   '  [HINT] Available subcommands for ''npm'' (Bidirectional JS/TS & Pascal/DelSafe):' + LineEnding +
+                   '   install <pkg...>           Installs npm package & generates typed bindings' + LineEnding +
+                   '   remove <pkg...>            Uninstalls npm package & cleans bindings' + LineEnding +
+                   '   sync                       Syncs node_modules/ assets & generated/npm/ bindings' + LineEnding +
+                   '   list                       Lists npm deps ([Hybrid Pascal/DelSafe] vs [JS/TS])' + LineEnding +
+                   '   dts <pkg> [--eject]        Regenerates Pascal binding (or ejects to src/bindings/)' + LineEnding +
+                   '   build                      Compiles .pas/.dels -> dist/index.mjs, .cjs & .d.ts' + LineEnding +
+                   '   pack [--skip-tests]        Builds, tests & creates npm tarball in dist/' + LineEnding +
+                   '   publish                    Builds, tests & publishes package to npm'
   Else If Cmd = 'tool' Then
          Result := 
                    '  [HINT] Available subcommands for ''tool'':' + LineEnding +
@@ -47296,11 +47492,14 @@ Begin
       WriteLn('');
       WriteLn('  # === Scaffolding & Generators ===');
       If Not IsValidBlaiseVueProject Then
-        WriteLn(
-
-
+        Begin
+          WriteLn(
 '  bv create <name> [--demo] [--delsafe] [--mf-host|--mf-remote] [--backend=<mormot|zephyr|<tool>>] Scaffolds clean project (+ MF / backends)'
-        );
+          );
+          WriteLn(
+'  bv create <name> --lib [--delsafe] [--npm] [--license <mit|apache|lgpl|commercial|none>] Scaffolds library (.bv + .pas / .dels / npm)'
+          );
+        End;
       WriteLn(
 
 
@@ -47740,6 +47939,12 @@ Begin
 '  bv lib pack [dir]          Assembles & verifies release artifact (.zip with SHA-256)'
       );
       WriteLn(
+'  bv install                 Restores npm dependencies, blaisevue.libraries (lib/) & typed bindings'
+      );
+      WriteLn(
+'  bv npm <install|remove|sync|list|dts|build|pack|publish> Bidirectional npm JS/TS <-> Pascal/DelSafe engine'
+      );
+      WriteLn(
 
 
 '  bv theme [list]            Displays active and available themes in @blaise-themes'
@@ -47940,6 +48145,26 @@ Begin
   Cmd := LowerCase(ParamStr(1));
   If Cmd = 'create' Then
     Begin
+      If (ParamCount >= 2) And ((LowerCase(ParamStr(2)) = '--help') Or
+         (LowerCase(ParamStr(2)) = '-h')) Then
+        Begin
+          WriteLn('');
+          WriteLn('Usage: bv create <project-name> [options]');
+          WriteLn('');
+          WriteLn('Options:');
+          WriteLn('  --demo                     Scaffold full enterprise showcase app');
+          WriteLn('  --delsafe                  Enable DelSafe (.dels / <script lang="delsafe">) alongside Object Pascal');
+          WriteLn('  --lib                      Scaffold a reusable component/logic library (.bv + .pas / .dels)');
+          WriteLn('  --npm                      Configure library for dual npm (ESM/CJS/d.ts) & BlaiseVue publishing');
+          WriteLn('  --license <type>           License for --lib (mit, apache, lgpl, commercial, none)');
+          WriteLn('  --mf-host                  Scaffold Module Federation host shell');
+          WriteLn('  --mf-remote                Scaffold Module Federation remote micro-frontend');
+          WriteLn('  --backend=<name>           Attach backend (mormot, zephyr, or installed tool)');
+          WriteLn('  --mormot | --zephyr        Shortcut for --backend=mormot or --backend=zephyr');
+          WriteLn('');
+          Halt(0);
+        End;
+
       If ParamCount < 2 Then
         Begin
           WriteLn(
@@ -48366,27 +48591,27 @@ Begin
          Begin
            If ParamCount < 2 Then
              Begin
-               WriteLn('Usage: bv install <package[@version]|url> [--global|-g]'
-               );
-               Halt(1);
-             End;
-           IsGlobalArg := False;
-           PkgNameArg := '';
-           For i := 2 To ParamCount Do
+               CmdInstallAll(GetCurrentDir, GetSDKPath, GetPas2JSPath, GetRTLPath,
+                             GetPas2JSLibPath, FindDelsafecPath, @CmdLibInstall);
+             End
+           Else
              Begin
-               CurP := ParamStr(i);
-               If (CurP = '--global') Or (CurP = '-g') Then
-                 IsGlobalArg := True
-               Else If PkgNameArg = '' Then
-                      PkgNameArg := CurP;
+               IsGlobalArg := False;
+               PkgNameArg := '';
+               For i := 2 To ParamCount Do
+                 Begin
+                   CurP := ParamStr(i);
+                   If (CurP = '--global') Or (CurP = '-g') Then
+                     IsGlobalArg := True
+                   Else If PkgNameArg = '' Then
+                          PkgNameArg := CurP;
+                 End;
+               If PkgNameArg = '' Then
+                 CmdInstallAll(GetCurrentDir, GetSDKPath, GetPas2JSPath, GetRTLPath,
+                               GetPas2JSLibPath, FindDelsafecPath, @CmdLibInstall)
+               Else
+                 CmdLibInstall(PkgNameArg, IsGlobalArg);
              End;
-           If PkgNameArg = '' Then
-             Begin
-               WriteLn('Usage: bv install <package[@version]|url> [--global|-g]'
-               );
-               Halt(1);
-             End;
-           CmdLibInstall(PkgNameArg, IsGlobalArg);
          End
   Else If (Cmd = 'theme') Or (Cmd = 'themes') Then
          Begin
@@ -48544,6 +48769,33 @@ Begin
              CmdEdge('status')
            Else
              CmdEdge(LowerCase(ParamStr(2)), ParamStr(3), ParamStr(4));
+         End
+
+  Else If Cmd = 'npm' Then
+         Begin
+           If ParamCount < 2 Then
+             PrintNpmHelp
+           Else
+             Begin
+               TypeArg := '';
+               NameArg := '';
+               DirArg := '';
+               SkipTestsArg := False;
+               IsGlobalArg := False;
+               For i := 3 To ParamCount Do
+                 Begin
+                   CurP := LowerCase(ParamStr(i));
+                   If CurP = '--skip-tests' Then SkipTestsArg := True
+                   Else If CurP = '--eject' Then IsGlobalArg := True
+                   Else If TypeArg = '' Then TypeArg := ParamStr(i)
+                   Else If NameArg = '' Then NameArg := ParamStr(i)
+                   Else If DirArg = '' Then DirArg := ParamStr(i);
+                 End;
+               CmdNpm(GetCurrentDir, GetSDKPath, GetPas2JSPath, GetRTLPath,
+                      GetPas2JSLibPath, FindDelsafecPath,
+                      LowerCase(ParamStr(2)), TypeArg, NameArg, DirArg,
+                      SkipTestsArg, IsGlobalArg, @CmdTest);
+             End;
          End
 
   Else If Cmd = 'mormot' Then

@@ -76,7 +76,7 @@ mkdir -p "$STAGE_DIR/bin" "$STAGE_DIR/vendor/pas2js"
 # 1. CLI binary & helper scripts
 cp "bin/bv" "$STAGE_DIR/bin/bv"
 chmod +x "$STAGE_DIR/bin/bv"
-for helper in dev-server.js studio-server.js; do
+for helper in dev-server.js edge-server.js studio-server.js bv-npm.js; do
   if [[ -f "bin/$helper" ]]; then
     cp "bin/$helper" "$STAGE_DIR/bin/$helper"
   fi

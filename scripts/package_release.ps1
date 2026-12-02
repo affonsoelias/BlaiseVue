@@ -80,7 +80,7 @@ try {
 
     # 1. CLI binary & companion Node scripts / studio assets
     Copy-Item $exePath (Join-Path $StageDir "bin\bv.exe") -Force
-    foreach ($helperScript in @("dev-server.js", "studio-server.js")) {
+    foreach ($helperScript in @("dev-server.js", "edge-server.js", "studio-server.js", "bv-npm.js")) {
         $srcHelper = Join-Path $RepoRoot "bin\$helperScript"
         if (Test-Path $srcHelper) {
             Copy-Item $srcHelper (Join-Path $StageDir "bin\$helperScript") -Force

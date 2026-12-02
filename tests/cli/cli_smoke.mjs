@@ -207,12 +207,12 @@ async function main() {
       verOut.includes(`BlaiseVue CLI v${EXPECTED_VER}`),
       `Expected CLI v${EXPECTED_VER}, got: ${verOut.trim()}`
     );
-    console.log(`[PASS] 1/8 bv --version -> BlaiseVue CLI v${EXPECTED_VER}`);
+    console.log(`[PASS] 1/10 bv --version -> BlaiseVue CLI v${EXPECTED_VER}`);
 
     // 2. CLI channel
     const chOut = runBv(['channel']);
     assert.match(chOut, /(stable|nightly)/i, `Unexpected bv channel output: ${chOut}`);
-    console.log('[PASS] 2/8 bv channel');
+    console.log('[PASS] 2/10 bv channel');
 
     // 3. Clean project scaffold + dev build + release build
     runBv(['create', 'smoke_app'], tmpBase);
@@ -257,7 +257,7 @@ async function main() {
     assert.match(relHtml, /js\/main\.[a-f0-9]+\.js/i, 'Release dist/index.html missing hashed main.<hash>.js');
     // Rebuild dev mode so dev-server serves BVDevTools bundle cleanly
     runBv(['build'], appDir);
-    console.log('[PASS] 3/8 Clean bv create + bv build + bv build --release');
+    console.log('[PASS] 3/10 Clean bv create + bv build + bv build --release');
 
     // 4. Native dev-server.js HTTP + RFC 6455 WebSocket
     const httpPort = await getFreePort();
@@ -280,7 +280,7 @@ async function main() {
     assert.equal(pong.opcode, 0xA, 'dev-server WebSocket did not answer Ping with Pong');
     devWs.close();
     await stopChild(devSrv);
-    console.log('[PASS] 4/8 bin/dev-server.js HTTP + native WebSocket');
+    console.log('[PASS] 4/10 bin/dev-server.js HTTP + native WebSocket');
 
     // 5. Native studio-server.js HTTP + RFC 6455 WebSocket welcome
     const studioPort = await getFreePort();
@@ -304,7 +304,7 @@ async function main() {
     );
     studioWs.close();
     await stopChild(studioSrv);
-    console.log(`[PASS] 5/8 bin/studio-server.js HTTP + native WebSocket (v${EXPECTED_VER})`);
+    console.log(`[PASS] 5/10 bin/studio-server.js HTTP + native WebSocket (v${EXPECTED_VER})`);
 
     // 6. PWA engine: bv pwa init + bv pwa status + stamped dist/sw.js + clean remove
     const cleanMainSize = fs.statSync(path.join(appDir, 'dist', 'js', 'main.js')).size;
@@ -338,7 +338,7 @@ async function main() {
     runBv(['pwa', 'remove', '-y'], appDir);
     assert.ok(!fs.existsSync(manifestPath), 'bv pwa remove did not delete public/manifest.json');
     assert.ok(cleanMainSize > 0, 'clean bundle baseline verified');
-    console.log('[PASS] 6/8 bv pwa init / status / stamped release build / remove');
+    console.log('[PASS] 6/10 bv pwa init / status / stamped release build / remove');
 
     // 7. Module Federation: bv create --mf-remote & --mf-host + live Shared-Kernel remoteEntry execution
     runBv(['create', 'billing_mf', '--mf-remote'], tmpBase);
@@ -437,7 +437,7 @@ async function main() {
     assert.ok(exposedComp && typeof exposedComp.template === 'string' && exposedComp.template.includes('billing_mf'), 'Exposed BillingMfDashboard missing template');
     const sharedSlice = sandbox.__BLAISEX_STORE__ && sandbox.__BLAISEX_STORE__.Slice('billing_mf');
     assert.ok(sharedSlice && sharedSlice.FState && sharedSlice.FState.itemsCount === 3, 'Remote store slice billing_mf not registered onto Host __BLAISEX_STORE__');
-    console.log('[PASS] 7/8 bv create --mf-remote / --mf-host + Shared-Kernel remoteEntry.js runtime');
+    console.log('[PASS] 7/10 bv create --mf-remote / --mf-host + Shared-Kernel remoteEntry.js runtime');
 
     // 8. Serverless Edge (BlaiseEdge / WASI + native Pascal fallback)
     runBv(['edge', 'init', 'smoke-edge'], appDir);
@@ -534,7 +534,138 @@ async function main() {
     runBv(['edge', 'remove', '-y'], appDir);
     assert.ok(!fs.existsSync(path.join(appDir, 'server-edge')), 'bv edge remove did not delete server-edge/');
     assert.ok(!fs.existsSync(path.join(appDir, 'dist', 'edge')), 'bv edge remove did not delete dist/edge/');
-    console.log('[PASS] 8/8 bv edge <init|build|run|deploy|status|remove> + live WASI/native gateway');
+    console.log('[PASS] 8/10 bv edge <init|build|run|deploy|status|remove> + live WASI/native gateway');
+
+    // 9. Pascal -> npm (`bv create --lib --npm`, `bv npm build`) with isolated RTL ESM & CJS runtime
+    const npmPasDir = path.join(tmpBase, 'npm-pas-a');
+    const npmPasDirB = path.join(tmpBase, 'npm-pas-b');
+    runBv(['create', 'npm-pas-a', '--lib', '--npm', '--license', 'mit'], tmpBase);
+    runBv(['create', 'npm-pas-b', '--lib', '--npm', '--license', 'mit'], tmpBase);
+    // Add custom exported helper to pkg B to verify separate instances and args
+    const unitB = path.join(npmPasDirB, 'src', 'NpmPasB.pas');
+    fs.writeFileSync(
+      unitB,
+      fs.readFileSync(unitB, 'utf8')
+        .replace(
+          'function GetNpmPasBVersion: string;',
+          'function GetNpmPasBVersion: string;\nfunction MultiplyInts(A, B: Integer): Integer;'
+        )
+        .replace(
+          /Result\s*:=\s*'1\.0\.0';\s*\r?\nend;/,
+          "Result := '1.0.0';\nend;\n\nfunction MultiplyInts(A, B: Integer): Integer;\nbegin\n  Result := A * B;\nend;"
+        ),
+      'utf8'
+    );
+
+    runBv(['npm', 'build'], npmPasDir);
+    runBv(['npm', 'build'], npmPasDirB);
+    for (const dir of [npmPasDir, npmPasDirB]) {
+      assert.ok(fs.existsSync(path.join(dir, 'dist', 'index.mjs')), 'missing dist/index.mjs');
+      assert.ok(fs.existsSync(path.join(dir, 'dist', 'index.cjs')), 'missing dist/index.cjs');
+      assert.ok(fs.existsSync(path.join(dir, 'dist', 'index.d.ts')), 'missing dist/index.d.ts');
+    }
+    const pkgBMeta = JSON.parse(fs.readFileSync(path.join(npmPasDirB, 'package.json'), 'utf8'));
+    assert.equal(pkgBMeta.types, './dist/index.d.ts');
+    assert.ok(pkgBMeta.blaisevue && Array.isArray(pkgBMeta.blaisevue.languages), 'blaisevue metadata preserved');
+    const dtsB = fs.readFileSync(path.join(npmPasDirB, 'dist', 'index.d.ts'), 'utf8');
+    assert.ok(dtsB.includes('MultiplyInts(A: number, B: number): number'), 'dist/index.d.ts missing typed function');
+
+    // Execute BOTH packages simultaneously via ESM import() and CJS require() in a child Node process
+    const esmCheckOut = execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `
+        import { createRequire } from 'node:module';
+        import assert from 'node:assert/strict';
+        const require = createRequire(import.meta.url);
+        const modA = await import(${JSON.stringify(new URL('file://' + path.join(npmPasDir, 'dist', 'index.mjs').replace(/\\/g, '/')).href)});
+        const modB = await import(${JSON.stringify(new URL('file://' + path.join(npmPasDirB, 'dist', 'index.mjs').replace(/\\/g, '/')).href)});
+        assert.equal(modA.GetNpmPasAVersion(), '1.0.0');
+        assert.equal(modB.GetNpmPasBVersion(), '1.0.0');
+        assert.equal(modB.MultiplyInts(6, 7), 42);
+        const cjsA = require(${JSON.stringify(path.join(npmPasDir, 'dist', 'index.cjs'))});
+        const cjsB = require(${JSON.stringify(path.join(npmPasDirB, 'dist', 'index.cjs'))});
+        assert.equal(cjsA.GetNpmPasAVersion(), '1.0.0');
+        assert.equal(cjsB.MultiplyInts(9, 5), 45);
+        console.log('DUAL_OK');
+        `
+      ],
+      { encoding: 'utf8' }
+    );
+    assert.ok(esmCheckOut.includes('DUAL_OK'), 'Simultaneous ESM/CJS isolated-RTL check failed');
+    console.log('[PASS] 9/10 Pascal -> npm (`bv create --lib --npm`, `bv npm build`) isolated ESM/CJS & index.d.ts');
+
+    // 10. npm -> Pascal + Hybrid Pascal npm + `bv install`
+    const esmVendorSrc = path.join(tmpBase, 'esm-vendor-lib');
+    fs.mkdirSync(path.join(esmVendorSrc, 'dist'), { recursive: true });
+    fs.writeFileSync(
+      path.join(esmVendorSrc, 'package.json'),
+      JSON.stringify({
+        name: 'esm-vendor-lib',
+        version: '1.0.0',
+        type: 'module',
+        exports: { '.': { types: './dist/index.d.ts', import: './dist/index.mjs' } },
+        style: './dist/vendor.css'
+      }, null, 2)
+    );
+    fs.writeFileSync(path.join(esmVendorSrc, 'dist', 'index.mjs'), 'export function shoutLabel(s) { return String(s).toUpperCase(); }\n');
+    fs.writeFileSync(path.join(esmVendorSrc, 'dist', 'index.d.ts'), 'export declare function shoutLabel(s: string): string;\n');
+    fs.writeFileSync(path.join(esmVendorSrc, 'dist', 'vendor.css'), '.esm-vendor { border-radius: 4px; }\n');
+
+    const cjsVendorSrc = path.join(tmpBase, 'cjs-math-lib');
+    fs.mkdirSync(cjsVendorSrc, { recursive: true });
+    fs.writeFileSync(
+      path.join(cjsVendorSrc, 'package.json'),
+      JSON.stringify({ name: 'cjs-math-lib', version: '1.0.0', main: './index.js', types: './index.d.ts' }, null, 2)
+    );
+    fs.writeFileSync(path.join(cjsVendorSrc, 'index.js'), 'exports.square = function(n) { return n * n; };\n');
+    fs.writeFileSync(path.join(cjsVendorSrc, 'index.d.ts'), 'export declare function square(n: number): number;\n');
+
+    runBv(['create', 'npm-consumer', '--no-git'], tmpBase);
+    const consumerDir = path.join(tmpBase, 'npm-consumer');
+    const consumerPkg = JSON.parse(fs.readFileSync(path.join(consumerDir, 'package.json'), 'utf8'));
+    consumerPkg.dependencies = {
+      'esm-vendor-lib': 'file:../esm-vendor-lib',
+      'cjs-math-lib': 'file:../cjs-math-lib',
+      'npm-pas-b': 'file:../npm-pas-b'
+    };
+    fs.writeFileSync(path.join(consumerDir, 'package.json'), JSON.stringify(consumerPkg, null, 2));
+
+    // Single reproducible `bv install` offline using file: dependencies
+    runBv(['install'], consumerDir);
+
+    const esmBindingPath = path.join(consumerDir, 'generated', 'npm', 'uNpm_EsmVendorLib.pas');
+    const cjsBindingPath = path.join(consumerDir, 'generated', 'npm', 'uNpm_CjsMathLib.pas');
+    assert.ok(fs.existsSync(esmBindingPath), 'missing generated/npm/uNpm_EsmVendorLib.pas');
+    assert.ok(fs.existsSync(cjsBindingPath), 'missing generated/npm/uNpm_CjsMathLib.pas');
+    assert.ok(fs.readFileSync(esmBindingPath, 'utf8').includes('function shoutLabel(s: string): string;'), 'missing typed shoutLabel binding');
+    assert.ok(fs.readFileSync(cjsBindingPath, 'utf8').includes('function square(n: Double): Double;'), 'missing typed square binding');
+
+    runBv(['npm', 'dts', 'esm-vendor-lib', '--eject'], consumerDir);
+    assert.ok(fs.existsSync(path.join(consumerDir, 'src', 'bindings', 'uNpm_EsmVendorLib.pas')), 'missing ejected binding in src/bindings/');
+
+    const consumerHomePath = path.join(consumerDir, 'src', 'views', 'Home.bv');
+    fs.writeFileSync(
+      consumerHomePath,
+      fs.readFileSync(consumerHomePath, 'utf8').replace(
+        'SysUtils, Classes, JS, Web;',
+        'SysUtils, Classes, JS, Web, uNpm_EsmVendorLib, uNpm_CjsMathLib, NpmPasB;'
+      ),
+      'utf8'
+    );
+
+    runBv(['build'], consumerDir);
+    execFileSync(process.execPath, ['--check', path.join(consumerDir, 'dist', 'js', 'main.js')]);
+    runBv(['build', '--release'], consumerDir);
+    const consumerHtml = fs.readFileSync(path.join(consumerDir, 'dist', 'index.html'), 'utf8');
+    assert.ok(consumerHtml.includes('<script type="importmap">'), 'dist/index.html missing <script type="importmap">');
+    assert.ok(consumerHtml.includes('esm-vendor-lib'), 'dist/index.html importmap missing esm-vendor-lib');
+    assert.ok(consumerHtml.includes('cjs-math-lib'), 'dist/index.html importmap missing cjs-math-lib shim');
+    assert.ok(consumerHtml.includes('css/vendor/esm-vendor-lib/vendor.css'), 'dist/index.html missing vendor css');
+    assert.ok(consumerHtml.includes('window.__BV_NPM__'), 'dist/index.html missing window.__BV_NPM__ bootstrap');
+    console.log('[PASS] 10/10 bv install + npm -> Pascal bindings (.d.ts) + CJS->ESM shim + hybrid npm discovery');
   } finally {
     await Promise.all(children.map(stopChild));
     fs.rmSync(tmpBase, { recursive: true, force: true });
