@@ -1,0 +1,19 @@
+# GitHub Linguist language detection configuration for BlaiseVue
+#
+# Note: GitHub Linguist only recognizes languages registered in github-linguist/linguist (languages.yml).
+# Until "DelSafe" is officially registered upstream, *.dels is mapped to Pascal for immediate
+# syntax highlighting and language bar detection on GitHub.
+# When DelSafe is registered in github-linguist/linguist, swap to:
+#   *.dels linguist-language=DelSafe
+
+*.dels linguist-detectable=true
+*.dels linguist-language=Pascal
+
+# Ensure Zephyr's DelSafe sources inside vendor/zephyr/ are counted and highlighted (not skipped as vendored)
+vendor/zephyr/**/*.dels linguist-vendored=false linguist-detectable=true linguist-language=Pascal
+
+# Exclude generated sources and build outputs from repository language statistics
+.blaisevue/** linguist-generated=true
+generated/** linguist-generated=true
+**/generated/** linguist-generated=true
+dist/** linguist-generated=true
