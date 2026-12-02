@@ -78,6 +78,6 @@ flowchart TD
 ## 🗺️ Framework Reference Ecosystem
 
 For end-user development guides, practical tutorials, and API manuals:
-- 📖 [**Technical Documentation (62 Manuals)**](../Documentation/README.md) – Complete reference for all directives, components, PWA, Module Federation, BlaiseEdge, and tools.
+- 📖 [**Technical Documentation (64 Manuals)**](../Documentation/README.md) – Complete reference for all directives, components, PWA, Module Federation, BlaiseEdge, npm integration, and tools.
 - 🎓 [**Practical Course (29 Modules)**](../Course/README.md) – Step-by-step masterclass covering Web, Mobile, Desktop, and mORMot 2.
 - 🗺️ [**Technical Roadmap (`v0.1.x`)**](../Documentation/99-roadmap.md) – Framework evolution, enterprise milestones, and delivered Phases A–C.

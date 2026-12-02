@@ -197,6 +197,7 @@ bv test
 
 ---
 
-## 🌐 Ecosystem Publishing & Documentation
+## 🌐 Ecosystem & npm Publishing
 
-To learn how to submit your packaged library to the decentralized BlaiseVue Ecosystem, contribute runnable examples, and publish documentation, see **[50. Package Ecosystem & Registries](50-package-ecosystem-and-registries.md)**.
+- For decentralized BlaiseVue package registries (`bv repo`, `bv lib install`), see **[50. Package Ecosystem & Registries](50-package-ecosystem-and-registries.md)**.
+- To scaffold hybrid Object Pascal + DelSafe libraries (`bv create <name> --lib --delsafe --npm`) and compile RTL-isolated ESM, CommonJS, and TypeScript `.d.ts` bundles for the npm registry (`bv npm build`, `bv npm pack`), see **[63. Bidirectional npm Integration](63-npm-integration.md)**.

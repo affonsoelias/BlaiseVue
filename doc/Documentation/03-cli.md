@@ -34,14 +34,29 @@ bv create my-app --backend=horse   # Any installed external backend tool
 - **`--delsafe`**: Generates an DelSafe-first frontend where all `.bv` files use `<script lang="delsafe">`, paired with `src/services/pricing.dels` and `src/services/uFormatters.pas` demonstrating DelSafe + Object Pascal interoperability.
 - **`--backend=<name>`**: Initializes a built-in backend (`mormot` in `server-mormot/`, `zephyr` in `server-zephyr/`) or dynamically discovers installed external backend tools in `~/.blaisevue/tools/` (such as `horse` in `server-horse/`).
 
-### 1b. Scaffold Dedicated Library: `bv create <name> --lib [--license <type>]`
+### 1b. Scaffold Dedicated Library: `bv create <name> --lib [--delsafe] [--npm] [--license <type>]`
 Creates an isolated library repository with component templates, standalone CSS, autonomous test suite, and interactive development sandbox:
 ```bash
 bv create my-ui-kit --lib
+bv create my-hybrid-kit --lib --delsafe
+bv create my-npm-pkg --lib --npm --license mit
+bv create my-full-pkg --lib --delsafe --npm --license mit
 ```
 - Prompts for license selection interactively: **MIT**, **Apache-2.0**, **LGPL-3.0**, **Commercial**, or **None**.
 - In CI pipelines, specify `--license <type>` non-interactively (e.g. `bv create my-ui-kit --lib --license mit`).
-- Scaffolds `src/`, `styles/`, `demo/`, `tests/`, `package.json`, `LICENSE`, and `README.md`.
+- **`--delsafe`**: Adds a companion `.dels` domain module (`src/<name>_core.dels`), DelSafe unit test (`tests/<name>.test.dels`), and `<script lang="delsafe">` component wiring alongside `src/<Name>.pas`.
+- **`--npm`**: Configures `package.json` exports (`main`, `module`, `types`, `exports`) for dual JS/TS npm + BlaiseVue distribution via `bv npm build` and `bv npm pack`.
+- Scaffolds `src/`, `styles/`, `demo/`, `tests/`, `package.json`, `LICENSE`, `CHANGELOG.md`, and `README.md`.
+
+### 1c. Bidirectional npm Integration & Project Bootstrap (`bv npm`, `bv install`)
+```bash
+bv install                  # Restores npm dependencies, blaisevue.libraries (lib/) & bindings
+bv npm install <pkg>        # Installs npm package & generates generated/npm/uNpm_<Pkg>.pas
+bv npm sync                 # Syncs node_modules/ assets, hybrid paths & .d.ts bindings
+bv npm build                # Compiles .pas/.dels library to RTL-isolated ESM/CJS & index.d.ts
+bv npm pack                 # Builds, tests & creates npm tarball inside dist/
+```
+See [63. Bidirectional npm Integration](63-npm-integration.md) for the complete reference.
 
 ### 2. Assemble Release Artifact: `bv lib pack [dir] [--skip-tests]`
 Prepares a production release package in `dist/<name>-<version>.zip` with SHA-256 verification:

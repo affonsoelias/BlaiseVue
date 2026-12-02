@@ -102,6 +102,7 @@ BlaiseVue delivers full-stack mORMot 2 and DelSafe/Zephyr integration, native mo
 60. [60. Full PWA Engine & Service Worker Background Sync (bv pwa)](60-pwa-and-offline-sync.md) — Manifest generation, pure-Pascal PNG icons, tiered Service Worker caching, and `TBVDataSet` background delta sync.
 61. [61. Micro-Frontends & Dynamic Module Federation (bv mf)](61-micro-frontends-module-federation.md) — Shared-Kernel `remoteEntry.js` bundles, `--mf-host` / `--mf-remote` scaffolding, `<bv-remote>`, and federated BlaiseX slices.
 62. [62. Serverless Edge Computing (bv edge / BlaiseEdge)](62-serverless-edge-blaiseedge.md) — Compiling Pascal endpoints to `wasm32-wasi` (with native fallback), `node:wasi` HTTP gateway, and Cloudflare/Fastly deployment.
+63. [63. Bidirectional npm Integration (`bv npm` & `bv install`)](63-npm-integration.md) — Consuming npm JS/TS packages with typed bindings + `<script type="importmap">`, hybrid `.pas`/`.dels` npm discovery, and compiling RTL-isolated `dist/index.mjs`, `.cjs` & `.d.ts` packages for npm.
 
 ### 🛠️ 7. Tooling, Optimization & Developer Experience
 12. [12. Debugging & Error Handling](12-debugging.md) — Source maps, runtime error boundaries, and console inspection.
@@ -246,6 +247,8 @@ The BlaiseVue CLI is a single, zero-dependency native executable compiled locall
   bv lib list [--global|-g]  Lists installed libraries
   bv lib search [[<repo>:]term] Searches packages in registered repositories
   bv lib pack [dir]          Assembles & verifies release artifact (.zip with SHA-256)
+  bv install                 Restores npm dependencies, blaisevue.libraries (lib/) & typed bindings
+  bv npm <install|remove|sync|list|dts|build|pack|publish> Bidirectional npm JS/TS <-> Pascal/DelSafe engine
   bv theme [list]            Displays active and available themes in @blaise-themes
   bv theme add <name>        Adds a theme to package.json for optimized bundling
   bv theme remove <name>     Removes a theme from package.json
