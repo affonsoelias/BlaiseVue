@@ -40,14 +40,17 @@ BlaiseVue achieves this through a high-performance **Hybrid Mobile Architecture*
 
 ## 🛠️ 2. Initializing Mobile with `bv capacitor init` (or `bv mobile init`)
 
-To turn any existing BlaiseVue project into a multi-platform mobile application, run:
+Clean projects created with `bv create my-app` start lightweight **without a `mobile/` folder** (`--demo` projects include `mobile/` upfront). Unlike desktop (`bv desktop run`), **`bv capacitor run` and `bv capacitor build` do NOT create `mobile/` automatically** — you must initialize mobile once first:
 
 ```bash
-# Syntax: bv capacitor init [AppName] [PackageIdentifier] (or: bv mobile init)
+# Recommended for most projects (auto-uses package.json name & com.blaisevue.<name>):
+bv capacitor init
+
+# Optional: pass a custom display name and Android/iOS bundle ID:
 bv capacitor init MyApp com.mycompany.myapp
 ```
 
-This single command sets up Capacitor, downloads runtime dependencies, and configures the native Android Studio project structure in `mobile/`.
+This single command sets up Capacitor, downloads runtime dependencies, and configures the native Android Studio project structure in `mobile/` (if you skip it and run `bv capacitor run android --emulator` directly in a clean project, the CLI asks you to run `bv capacitor init` first).
 
 ### 📂 Directory Structure (`mobile/`):
 

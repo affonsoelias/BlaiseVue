@@ -35,8 +35,16 @@ This architecture produces ultra-lightweight desktop binaries (**< 10 MB** on di
 
 ## 🛠️ CLI Commands (`bv desktop`)
 
+> [!NOTE]
+> **Clean Projects vs `--demo` & `bv desktop run` Auto-Init:**
+> - **`bv create my-demo --demo`** already includes `desktop/`. **Clean projects (`bv create my-app`)** do **not** include `desktop/` by default.
+> - **`[AppName]` is optional:** running plain **`bv desktop init`** automatically names the Lazarus project (`.lpr` / `.lpi`) after your project folder name.
+> - **`bv desktop run` vs `bv desktop build`:** if no `.lpr` exists in `desktop/` yet, **`bv desktop run`** automatically runs `bv desktop init` first and launches the window. By contrast, **`bv desktop build`** stops with an error asking you to run `bv desktop init` first.
+
 ```bash
 # 1. Scaffolding complete desktop project (Lazarus .lpi, .lpr, bridges, assets, bin/, units/)
+#    [AppName] is optional (defaults to project folder name):
+bv desktop init
 bv desktop init [AppName]
 
 # 2. Synchronize production build (dist/) into desktop/assets/

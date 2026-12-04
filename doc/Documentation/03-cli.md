@@ -475,7 +475,7 @@ For projects preferring a lightweight microframework (Express.js-style in Pascal
 ## 5. 📱 Hybrid Mobile Platform (`bv capacitor` / `bv mobile` - Android & iOS via Capacitor)
 
 Manages the complete mobile development lifecycle using Capacitor within a unified `mobile/` architecture:
-- **`bv capacitor init [name] [id] [--version=<ver>]`**: Scaffolds the mobile directory structure inside `mobile/` (supports `--version=8` for v8 LTS, `--version=7`, `--version=latest`, or `--version=next`) (`mobile/android/`, `mobile/ios/`, `mobile/bin/android/`, `mobile/bin/ios/`, `mobile/README.md`) and configures `capacitor.config.json`.
+- **`bv capacitor init [name] [id] [--version=<ver>]`**: Scaffolds the mobile directory structure inside `mobile/` (supports `--version=8` for v8 LTS, `--version=7`, `--version=latest`, or `--version=next`) (`mobile/android/`, `mobile/ios/`, `mobile/bin/android/`, `mobile/bin/ios/`, `mobile/README.md`) and configures `capacitor.config.json`. Both `[name]` and `[id]` are **optional** — if omitted, the CLI automatically uses `package.json`'s `name` (or folder name) and generates `com.blaisevue.<name>`. (Required once in clean `bv create` projects; `--demo` projects already include `mobile/`.)
 - **`bv capacitor upgrade [--check] [--target=<ver>]`**: Upgrades Capacitor packages and runs native platform migration (`npx cap migrate`) with Universal Self-Healing for Android Gradle. If run without arguments, presents an interactive menu to choose target version. Use `--check` to audit available updates without modifying files.
 - **`bv capacitor versions`**: Lists the active Capacitor version in the project (`package.json`) and any cached user SDK versions in `~/.blaisevue/versions/capacitor/`.
 - **`bv capacitor remove-version [ver] [-y]`**: Interactively selects and removes a cached Capacitor version from `~/.blaisevue/versions/capacitor/` to free disk space.
@@ -497,7 +497,7 @@ Manages the complete mobile development lifecycle using Capacitor within a unifi
     - `--release` (`-r`): Builds optimized Release APK (R8/ProGuard) before running.
     - `--fresh`: Kills any lingering/ghost emulator or QEMU processes and boots clean with `-no-snapshot-load`.
     - `--no-build`: Runs the existing APK without recompiling frontend or Gradle.
-  - **Auto-Scaffolding**: If `mobile/android` has not been initialized yet, `bv capacitor run` auto-scaffolds it transparently!
+  - **Requires `bv capacitor init` on Clean Projects**: Clean `bv create my-app` projects do **not** include `mobile/` upfront (`--demo` projects do). Unlike `bv desktop run`, `bv capacitor run` and `bv capacitor build` do **not** auto-create `mobile/` — run `bv capacitor init` once first.
 - **`bv capacitor open [target]`**: Opens the native IDE (`open android` for Android Studio, `open ios` for Xcode on macOS).
 - **`bv mobile <...>`**: Fully supported as a transparent backward-compatible alias for all `bv capacitor` commands.
 
@@ -528,14 +528,14 @@ Manages the complete mobile development lifecycle using Capacitor within a unifi
 Manages native desktop applications with Free Pascal and WebUI, and synchronizes Lazarus IDE project integration:
 - **`bv lazarus init`**: Scaffolds and synchronizes the root Lazarus project (`<project_name>.lpi` and `<project_name>.lpr`) for opening the reactive project directly inside Lazarus IDE with full component indexing and F9 live dev server execution.
 - **`bv lazarus sync`**: Re-indexes all `.bv` components and Pascal units in the project tree inside `<project_name>.lpi`.
-- **`bv desktop init [name]`**: Scaffolds the Lazarus project structure (`.lpi`, `.lpr`, `webui.pas`, `uDesktopBridge.pas`, `assets/`, `bin/`, `units/`, `README.md`) inside `desktop/`, and automatically ensures root Lazarus project files exist if missing.
+- **`bv desktop init [name]`**: Scaffolds the Lazarus project structure (`.lpi`, `.lpr`, `webui.pas`, `uDesktopBridge.pas`, `assets/`, `bin/`, `units/`, `README.md`) inside `desktop/`, and automatically ensures root Lazarus project files exist if missing. `[name]` is **optional** (defaults to the project folder name). Required before `bv desktop build` on clean projects (`--demo` projects already include `desktop/`).
 - **`bv desktop sync`**: Synchronizes the production web build (`dist/`) into desktop application assets (`desktop/assets/`).
 - **`bv desktop remove [-y]`**: Safely removes the `desktop/` directory and desktop binaries.
-- **`bv desktop build [target] [--release]`**: Compiles native binaries for a specific platform (`windows`, `linux`, `macos`, or `all`). Defaults to the host OS if not specified.
+- **`bv desktop build [target] [--release]`**: Compiles native binaries for a specific platform (`windows`, `linux`, `macos`, or `all`). Defaults to the host OS if not specified (requires `desktop/` via `bv desktop init` or `--demo`).
   - E.g.: `bv desktop build windows` (Debug mode on Windows with active logging console)
   - E.g.: `bv desktop build linux --release` (Release mode for Linux in `desktop/bin/linux/`)
   - E.g.: `bv desktop build all --release` (Cross-compiles for all platforms in Release mode)
-- **`bv desktop run [target] [--release]`**: Synchronizes assets, compiles, and launches the native desktop application.
+- **`bv desktop run [target] [--release]`**: Synchronizes assets, compiles, and launches the native desktop application. If no `.lpr` exists in `desktop/` yet, `bv desktop run` **automatically initializes `desktop/`** for you using the project folder name.
   - E.g.: `bv desktop run windows` (Launches on Windows with console window for live diagnostics)
   - E.g.: `bv desktop run windows --release` (Launches in pure GUI mode without console window for end users)
 

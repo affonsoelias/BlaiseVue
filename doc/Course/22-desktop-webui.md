@@ -39,30 +39,33 @@ flowchart TD
 
 ## ⚡ 2. The Desktop CLI Workflow (`bv desktop`)
 
-BlaiseVue manages the desktop development lifecycle through dedicated CLI commands:
+Clean projects (`bv create my-app`) start **without a `desktop/` folder** (`--demo` projects include it out of the box). You can initialize desktop support explicitly or let `bv desktop run` initialize it automatically:
 
 ### 1. Initialize Desktop Support in Your Project
 ```bash
+# [AppName] is optional — defaults automatically to your project folder name:
 bv desktop init
 ```
-This scaffolds:
-- `desktop/`: Native Pascal host launcher (`DesktopApp.pas`).
-- `desktop/config.json`: Window dimensions, title, icon, and system tray options.
+This scaffolds inside `desktop/`:
+- `<AppName>.lpi` and `<AppName>.lpr`: Native Lazarus / Free Pascal WebUI host entry point.
+- `webui.pas` & `uDesktopBridge.pas`: Lightweight WebUI loader and native `$desktop` bridge.
+- `assets/`, `bin/<platform>/`, and `units/<platform>/`: Synced web bundle and OS-isolated build outputs.
 
-### 2. Launch Live Desktop Development Mode
+### 2. Build & Launch in Debug Mode (`bv desktop run`)
 ```bash
-bv desktop dev
+bv desktop run
 ```
-Launches a native OS window with Hot Module Replacement (HMR) active. When you edit `.bv` files, changes reflect instantly in your native desktop window without restarting the process!
+Synchronizes `dist/` into `desktop/assets/`, compiles the native Pascal binary, and launches your OS window (and if `desktop/` does not exist yet in a clean project, **`bv desktop run` automatically runs `bv desktop init` first!**).
 
-### 3. Build Production Executable
+### 3. Build Production Executable (`bv desktop build --release`)
 ```bash
 bv desktop build --release
 ```
-Produces a single, self-contained native executable in `dist/desktop/`:
-- **Windows**: `dist/desktop/MyApp.exe`
-- **Linux**: `dist/desktop/MyApp` (ELF executable)
-- **macOS**: `dist/desktop/MyApp.app` (App bundle)
+*(Requires `desktop/` to exist via `bv desktop init` or an earlier `bv desktop run`.)*  
+Produces a standalone native GUI executable (without a console window) in `desktop/bin/<platform>/`:
+- **Windows**: `desktop/bin/windows/<AppName>.exe`
+- **Linux**: `desktop/bin/linux/<AppName>` (ELF executable)
+- **macOS**: `desktop/bin/macos/<AppName>` (Executable)
 
 ---
 

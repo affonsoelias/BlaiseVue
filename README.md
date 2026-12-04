@@ -219,20 +219,17 @@ bv doctor
 ### 2. Create the Showcase Demo OR a Clean Project
 
 #### Option A — Scaffold the Showcase Demo (`--demo`)
-Explore all BlaiseVue capabilities (reactive views, BlaiseUI, Chart.js, Reports, Offline DataSet, i18n, and mORMot 2 full-stack). On binary installs, `demo-app` is automatically downloaded on demand from GitHub and cached:
+Explore all BlaiseVue capabilities (reactive views, BlaiseUI, Chart.js, Reports, Offline DataSet, i18n, mORMot 2, Mobile `mobile/`, and Desktop `desktop/` pre-configured). On binary installs, `demo-app` is automatically downloaded on demand from GitHub and cached:
 ```bash
 bv create my-demo --demo
 cd my-demo
 bv doctor          # Inspect environment & project alignment
 bv dev             # Frontend SPA + HMR at http://localhost:8080
 ```
-*(Optional)* Start the native mORMot 2 backend (`http://localhost:8090`, auto-downloads mORMot 2 on demand if missing):
-```bash
-bv mormot run
-```
+*(In `--demo` projects, `server/`, `mobile/`, and `desktop/` are already present, so `bv mormot run`, `bv capacitor run android --emulator`, and `bv desktop run` work right away.)*
 
 #### Option B — Create & Run a Clean Project from Scratch
-Scaffold a clean application in any workspace:
+Scaffold a lean frontend SPA in any workspace (without `server/`, `mobile/`, or `desktop/` folders until you add them):
 ```bash
 bv create my-app
 # Optional variants:
@@ -266,20 +263,27 @@ bv rollback                     # Restore previous CLI & runtime directories
 ```
 
 ### 4. Explore Full-Stack, Mobile & Desktop
-Your project is multi-platform by design:
+Your project is modular by design — **`--demo` projects include `server/`, `mobile/`, and `desktop/` out of the box**, whereas **clean `bv create my-app` projects** add each platform only when you run its `init` command:
+
 ```bash
 # Native mORMot 2 backend server (Port 8090):
-bv mormot init
+bv mormot init                       # Skip if created with --demo or --backend=mormot
 bv mormot run
 
 # Native Zephyr (DelSafe) backend server (Port 8091, experimental):
-bv zephyr init
+bv zephyr init                       # (Optional: `bv zephyr run` also auto-initializes if missing)
 bv zephyr run
 
 # Native Mobile on Android Emulator (Capacitor):
+bv capacitor init                    # Required once in clean projects (does NOT auto-create on `run`)
+                                     # Defaults to package.json `name` + `com.blaisevue.<name>`;
+                                     # custom `[name] [id]` arguments are optional!
 bv capacitor run android --emulator  # or: bv mobile run android --emulator
 
 # Native Desktop Application (WebUI):
+bv desktop init                      # Optional `[name]` (defaults to project folder name);
+                                     # required before `bv desktop build` (whereas `bv desktop run`
+                                     # automatically initializes `desktop/` if missing)
 bv desktop run
 ```
 

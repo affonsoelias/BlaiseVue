@@ -36,9 +36,15 @@ This architecture enables the exact same Object Pascal business logic and Single
 
 ---
 
-## 📦 Directory Structure (`mobile/`)
+## 📦 Directory Structure (`mobile/`) & Clean vs `--demo` Projects
 
-When running `bv capacitor init [AppName] [com.company.app]` (or `bv mobile init`), the following segregated multiplatform structure is generated in `mobile/`:
+> [!NOTE]
+> **Clean Projects vs `--demo` & Automatic Naming:**
+> - **`bv create my-demo --demo`** already includes `mobile/` (and `desktop/` / `server/`) out of the box.
+> - **Clean projects (`bv create my-app`)** do **not** create `mobile/` until you run `bv capacitor init`. Running `bv capacitor run android --emulator` or `bv capacitor build android` without `mobile/` will **stop with an error** asking you to run `bv capacitor init` first (it does not auto-create `mobile/`).
+> - **Zero arguments needed for `init`:** `[AppName]` and `[com.company.app]` are **optional**. Running plain **`bv capacitor init`** automatically uses `name` from `package.json` (or the current folder name) and sets `appId` to `com.blaisevue.<cleanname>`. Pass custom arguments only when you want a custom store display name or package ID.
+
+When running `bv capacitor init` (or `bv capacitor init MyApp com.mycompany.myapp`), the following segregated multiplatform structure is generated in `mobile/`:
 
 ```text
 my-project/
@@ -50,7 +56,6 @@ my-project/
 │   │   ├── android/            # MyApp-debug.apk and MyApp-release.apk
 │   │   └── ios/                # MyApp.ipa
 │   └── README.md               # Mobile development instructions and commands
-├── desktop/                    # Lazarus / WebUI desktop project
 ├── src/                        # Shared .bv components and Object Pascal code
 └── dist/                       # Compiled production web bundle
 ```
@@ -85,7 +90,8 @@ To develop and build mobile applications in BlaiseVue, the developer only needs 
 The `bv.exe` CLI provides native, granular support for the entire mobile lifecycle (all commands accept `bv capacitor` or `bv mobile` interchangeably):
 
 ```bash
-# 1. Initialize mobile project with Capacitor and mobile/ directory structure:
+# 1. Initialize mobile project (optional [AppName] [com.yourcompany.app]; defaults to package.json name & com.blaisevue.<name>):
+bv capacitor init
 bv capacitor init [AppName] [com.yourcompany.app] [--version=<ver>]
 
 # 2. Upgrade Capacitor dependencies and run native migration:
