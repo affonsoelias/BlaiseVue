@@ -1596,6 +1596,8 @@ Procedure CmdMF(Const SubCmd: String);
 forward;
 Function ExecCmdCapture(Const CmdLine: String; out OutText: String): Boolean;
 forward;
+Function ResolveExecutableInPath(Const BaseName: String): string;
+forward;
 Function FindFPCExecutable(out FpcExe, FpcVer, SourceDesc: String): Boolean;
 forward;
 { Probes for FPC wasm32-wasi cross-compiler (ppcrosswasm32). }
@@ -20507,7 +20509,7 @@ Var
   CurA, OptFlag, ConfigPath, DeployCmd, TargetLabel, OutText: String;
   IsRelease, StrictWasm, ForceNative, DryRun, ForceYes, HasCross: Boolean;
   i, RC, SizeBytes: Integer;
-  EdgeRuntimeSrc, EdgeServerSrc, JsonOut: String;
+  EdgeRuntimeSrc, EdgeServerSrc, JsonOut, NodeExe: String;
 Begin
   EdgeDir := GetCurrentDir + DirectorySeparator + 'server-edge';
   EdgeDistDir := GetCurrentDir + DirectorySeparator + 'dist' + DirectorySeparator + 'edge';
@@ -21045,13 +21047,14 @@ Begin
           If Pos('--port=', CurA) = 1 Then PortStr := Copy(ParamStr(i), 8, MaxInt)
           Else If ((CurA = '--port') Or (CurA = '-p')) And (i + 1 <= ParamCount) Then PortStr := ParamStr(i + 1);
         End;
-      If Not HasCommand('node') Then
+      NodeExe := ResolveExecutableInPath('node');
+      If NodeExe = '' Then
         Begin
           PrintNodeRequiredError('run the BlaiseEdge local gateway');
           Exit;
         End;
       WriteLn('Launching BlaiseEdge Gateway on http://localhost:' + PortStr + ' ...');
-      RC := ExecuteProcess('node', [GetSDKPath + 'bin' + DirectorySeparator + 'edge-server.js',
+      RC := ExecuteProcess(NodeExe, [GetSDKPath + 'bin' + DirectorySeparator + 'edge-server.js',
               '--port', PortStr, '--dir', GetCurrentDir]);
       If RC <> 0 Then Halt(RC);
       Exit;
@@ -21327,6 +21330,27 @@ Begin
   OutText := Trim(OutStr);
 End;
 
+{ Resolves an executable full path via PATH (or standard POSIX directories) so ExecuteProcess succeeds across OSes. }
+Function ResolveExecutableInPath(Const BaseName: String): string;
+
+Var
+  ExeName, PathEnv: string;
+Begin
+  {$IFDEF WINDOWS}
+  ExeName := BaseName + '.exe';
+  {$ELSE}
+  ExeName := BaseName;
+  {$ENDIF}
+  PathEnv := GetEnvironmentVariable('PATH');
+  Result := ExeSearch(ExeName, PathEnv);
+  If Result <> '' Then Exit;
+  {$IFNDEF WINDOWS}
+  If FileExists('/usr/bin/' + ExeName) Then Exit('/usr/bin/' + ExeName);
+  If FileExists('/usr/local/bin/' + ExeName) Then Exit('/usr/local/bin/' + ExeName);
+  If FileExists('/opt/homebrew/bin/' + ExeName) Then Exit('/opt/homebrew/bin/' + ExeName);
+  {$ENDIF}
+End;
+
 Function FindFPCWasm32Cross(out CrossExe, SourceDesc: String): Boolean;
 Var
   FpcExe, FpcVer, FpcSrc, BaseBin, Cand, OutStr: String;
@@ -21335,11 +21359,12 @@ Begin
   SourceDesc := '';
   Result := False;
 
-  If ExecCmdCapture('ppcrosswasm32 -iV', OutStr) And (Trim(OutStr) <> '') And
-     (Pos('Error', OutStr) = 0) And (Pos('not found', OutStr) = 0) And
-     (Pos('reconhecido', OutStr) = 0) Then
+  Cand := ResolveExecutableInPath('ppcrosswasm32');
+  If (Cand <> '') And ExecCmdCapture('"' + Cand + '" -iV', OutStr) And
+     (Trim(OutStr) <> '') And (Pos('Error', OutStr) = 0) And
+     (Pos('not found', OutStr) = 0) And (Pos('reconhecido', OutStr) = 0) Then
     Begin
-      CrossExe := 'ppcrosswasm32';
+      CrossExe := Cand;
       SourceDesc := 'system PATH';
       Exit(True);
     End;
@@ -21373,6 +21398,8 @@ Begin
   If FileExists(Cand) Then Begin CrossExe := Cand; SourceDesc := '/usr/local/bin'; Exit(True); End;
   Cand := '/usr/bin/ppcrosswasm32';
   If FileExists(Cand) Then Begin CrossExe := Cand; SourceDesc := '/usr/bin'; Exit(True); End;
+  Cand := '/opt/homebrew/bin/ppcrosswasm32';
+  If FileExists(Cand) Then Begin CrossExe := Cand; SourceDesc := 'Homebrew'; Exit(True); End;
   {$ENDIF}
 End;
 
@@ -21386,12 +21413,13 @@ Begin
   SourceDesc := '';
   Result := False;
 
-  // 1. Try system PATH
-  If ExecCmdCapture('fpc -iV', OutStr) And (OutStr <> '') And (Pos('Error',
-     OutStr) = 0) And (Pos('not found', OutStr) = 0) And (Pos('reconhecido',
-     OutStr) = 0) Then
+  // 1. Try system PATH with full resolved binary path
+  Cand := ResolveExecutableInPath('fpc');
+  If (Cand <> '') And ExecCmdCapture('"' + Cand + '" -iV', OutStr) And
+     (OutStr <> '') And (Pos('Error', OutStr) = 0) And
+     (Pos('not found', OutStr) = 0) And (Pos('reconhecido', OutStr) = 0) Then
     Begin
-      FpcExe := 'fpc';
+      FpcExe := Cand;
       FpcVer := Trim(OutStr);
       SourceDesc := 'system PATH';
       Result := True;

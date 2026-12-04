@@ -1024,11 +1024,15 @@ function cmdBuildNpm(projectDir, flags) {
   if (fs.existsSync(rawJsOut)) fs.unlinkSync(rawJsOut);
   if (fs.existsSync(rawJsOut + '.map')) fs.unlinkSync(rawJsOut + '.map');
 
+  const distRoot = path.parse(path.resolve(distDir)).root.toLowerCase();
+  const canEmitSourceMap = [npmEntryPath, ...extraFuDirs].every(
+    (p) => path.parse(path.resolve(p)).root.toLowerCase() === distRoot
+  );
   const pasArgs = [
     '-MObjFPC',
     '-Sc',
     '-Jc',
-    '-Jm',
+    ...(canEmitSourceMap ? ['-Jm'] : []),
     '-Tbrowser',
     '-OoRemoveNotUsedDeclarations-',
     ...extraFuDirs.map((d) => `-Fu${d}`),
