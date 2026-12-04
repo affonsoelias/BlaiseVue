@@ -11,7 +11,7 @@ if not defined BV_BUILD_VERSION (
     for /f "usebackq delims=" %%v in (`powershell -NoProfile -Command "$p='%ROOT_DIR%package.json'; if (Test-Path $p) { (Get-Content $p -Raw | ConvertFrom-Json).version }" 2^>nul`) do (
         if not defined BV_BUILD_VERSION set "BV_BUILD_VERSION=%%v"
     )
-    if not defined BV_BUILD_VERSION set "BV_BUILD_VERSION=0.1.1"
+    if not defined BV_BUILD_VERSION set "BV_BUILD_VERSION=0.2.0"
 )
 
 echo ================================================================

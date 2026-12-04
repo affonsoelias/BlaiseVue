@@ -14787,7 +14787,7 @@ Begin
         Try
           If GetJsonString(PObj, 'name', '') = 'blaisevue' Then
             Begin
-              Result := GetJsonString(PObj, 'version', IfThen(BuiltVer <> '', BuiltVer, '0.1.1'));
+              Result := GetJsonString(PObj, 'version', IfThen(BuiltVer <> '', BuiltVer, '0.2.0'));
               CachedCliVersion := Result;
               Exit;
             End;
@@ -14805,7 +14805,7 @@ Begin
       Exit;
     End;
 
-  Result := '0.1.1';
+  Result := '0.2.0';
   PkgPath := GetSDKPath + 'package.json';
 If Not FileExists(PkgPath) Then
   Begin

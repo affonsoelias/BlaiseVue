@@ -9,11 +9,11 @@
 Build modern Web (SPA/SSG), Native Mobile (Android/iOS), Ultra-light Desktop, and High-Throughput Full-Stack microservices from a single Pascal codebase.
 
 > [!NOTE]
-> ### 🚀 Project Status: Public Pre-Release (`v0.1.x`)
+> ### 🚀 Project Status: Public Pre-Release (`v0.2.x`)
 >
-> BlaiseVue is currently in active public pre-release (**`v0.1.0`** / **`v0.1.x`** series). The platform is **fully functional, battle-tested, and ready for developers to clone, compile locally (`build.ps1` / `build.bat` / `build.sh`), run `demo-app`, test, build prototypes, and evaluate full-stack architectures**.
+> BlaiseVue is currently in active public pre-release (**`v0.2.0`** / **`v0.2.x`** series). The platform is **fully functional, battle-tested, and ready for developers to clone, compile locally (`build.ps1` / `build.bat` / `build.sh`), run `demo-app`, test, build prototypes, and evaluate full-stack architectures**.
 >
-> BlaiseVue will continue evolving within **`v0.1.x`** across upcoming architectural milestones (including Serverless Edge / BlaiseEdge), with **no scheduled release date yet for `v1.0.0`**.
+> BlaiseVue continues evolving within **`v0.2.x`** with **no scheduled release date yet for `v1.0.0`**.
 >
 > We warmly invite developers and the Pascal community to clone the repository, build applications, share feedback, and join us in shaping the future of Object Pascal on the modern Web!
 
@@ -135,7 +135,7 @@ BlaiseVue delivers full-stack mORMot 2 and DelSafe/Zephyr integration, native mo
 
 ### 📖 8. Technical References, Changelogs & Roadmaps
 - [API Technical Reference](api-reference.md) — Complete technical specification of global helpers, classes, and directives.
-- [Technical Roadmap](99-roadmap.md) — Detailed milestone history and ongoing `v0.1.x` pre-release roadmap.
+- [Technical Roadmap](99-roadmap.md) — Detailed milestone history and ongoing `v0.2.x` pre-release roadmap.
 - [Framework Changelog](../../CHANGELOG.md) — Root release history (`packages/core/*` and `packages/tools/*` also carry per-package `CHANGELOG.md` files).
 - [Versioning Policy](../../VERSIONING.md) — SemVer 2.0.0 rules and `stable`/`nightly` CLI release channels.
 
@@ -146,7 +146,7 @@ BlaiseVue delivers full-stack mORMot 2 and DelSafe/Zephyr integration, native mo
 The BlaiseVue CLI is a single, zero-dependency native executable compiled locally with Free Pascal (`build.ps1` / `build.bat` / `build.sh`).
 
 ```bash
-  BlaiseVue CLI v0.1.x (Universal Pascal Full-Stack Platform)
+  BlaiseVue CLI v0.2.x (Universal Pascal Full-Stack Platform)
   ============================================================
   Usage: bv <command> [options]
 

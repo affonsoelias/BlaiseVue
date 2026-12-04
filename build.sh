@@ -12,7 +12,7 @@ if [ -z "${BV_BUILD_VERSION:-}" ]; then
     if [ -f "$ROOT_DIR/package.json" ]; then
         BV_BUILD_VERSION="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$ROOT_DIR/package.json" | head -n 1 || true)"
     fi
-    BV_BUILD_VERSION="${BV_BUILD_VERSION:-0.1.1}"
+    BV_BUILD_VERSION="${BV_BUILD_VERSION:-0.2.0}"
     BV_BUILD_VERSION="${BV_BUILD_VERSION#v}"
     BV_BUILD_VERSION="${BV_BUILD_VERSION#V}"
 fi

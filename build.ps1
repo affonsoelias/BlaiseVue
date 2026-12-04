@@ -22,7 +22,7 @@ if (-not [string]::IsNullOrWhiteSpace($Version)) {
         } catch {}
     }
     if ([string]::IsNullOrWhiteSpace($env:BV_BUILD_VERSION)) {
-        $env:BV_BUILD_VERSION = '0.1.1'
+        $env:BV_BUILD_VERSION = '0.2.0'
     }
 }
 

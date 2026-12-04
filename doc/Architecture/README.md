@@ -1,5 +1,5 @@
 # 🏛️ BlaiseVue Core Architecture & Internals
-**Enterprise Universal Architecture Specification (`v0.1.x` Pre-Release Series)**
+**Enterprise Universal Architecture Specification (`v0.2.x` Pre-Release Series)**
 
 Welcome to the internal engineering and architectural specifications of the **BlaiseVue Framework**.
 
@@ -80,4 +80,4 @@ flowchart TD
 For end-user development guides, practical tutorials, and API manuals:
 - 📖 [**Technical Documentation (64 Manuals)**](../Documentation/README.md) – Complete reference for all directives, components, PWA, Module Federation, BlaiseEdge, npm integration, and tools.
 - 🎓 [**Practical Course (29 Modules)**](../Course/README.md) – Step-by-step masterclass covering Web, Mobile, Desktop, and mORMot 2.
-- 🗺️ [**Technical Roadmap (`v0.1.x`)**](../Documentation/99-roadmap.md) – Framework evolution, enterprise milestones, and delivered Phases A–C.
+- 🗺️ [**Technical Roadmap (`v0.2.x`)**](../Documentation/99-roadmap.md) – Framework evolution, enterprise milestones, and delivered Phases A–C.

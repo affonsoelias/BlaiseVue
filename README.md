@@ -18,11 +18,11 @@
 **BlaiseVue** is a high-performance, enterprise-grade universal reactive framework for **Object Pascal**. It combines the type safety, architectural robustness, and raw compilation speed of Pascal with the elegance, ergonomics, and reactivity of **Vue.js**, enabling seamless multiplatform deployment across Web, Mobile, and Desktop from a single codebase.
 
 > [!NOTE]
-> ### 🚀 Project Status: Public Pre-Release (`v0.1.x`)
+> ### 🚀 Project Status: Public Pre-Release (`v0.2.x`)
 >
-> BlaiseVue is currently in active public pre-release (**`v0.1.1`** / **`v0.1.x`** series). The platform is **fully functional, battle-tested, and ready to install in one command via prebuilt binaries (`install.ps1` / `install.sh` — no Git or Free Pascal compiler required to build SPAs)**, create instant projects with zero `npm install`, run the on-demand `demo-app`, test, and evaluate full-stack architectures.
+> BlaiseVue is currently in active public pre-release (**`v0.2.0`** / **`v0.2.x`** series). The platform is **fully functional, battle-tested, and ready to install in one command via prebuilt binaries (`install.ps1` / `install.sh` — no Git or Free Pascal compiler required to build SPAs)**, create instant projects with zero `npm install`, run the on-demand `demo-app`, test, and evaluate full-stack architectures.
 >
-> BlaiseVue will continue evolving within the **`v0.1.x`** series across upcoming architectural milestones (including Serverless Edge / BlaiseEdge), with **no scheduled release date yet for `v1.0.0`**. See [CHANGELOG.md](CHANGELOG.md) for detailed release notes across versions.
+> BlaiseVue continues evolving within the **`v0.2.x`** series with **no scheduled release date yet for `v1.0.0`**. See [CHANGELOG.md](CHANGELOG.md) for detailed release notes across versions.
 >
 > We warmly invite developers and the Pascal community to install or clone BlaiseVue, build applications, share feedback, and join us in shaping the future of Object Pascal on the modern Web!
 
@@ -254,7 +254,7 @@ bv enter
 
 # Manage multiple BlaiseVue versions per project (.blaisevue-version):
 bv framework upgrade            # Downloads prebuilt GitHub release (--from-source optional)
-bv framework use 0.1.1          # Pin current project to v0.1.1
+bv framework use 0.2.0          # Pin current project to v0.2.0
 bv framework use channel        # Follow your global channel again
 
 # Update safely with SHA-256 verification & atomic .bak backup (revert anytime with bv rollback):

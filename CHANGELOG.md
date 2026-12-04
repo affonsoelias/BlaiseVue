@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-04
+
 ### Added
 - True SFC `<style scoped>` CSS isolation in `bin/bv.pas` (`ParseBVFile`, `ScopeHtmlTemplate`, `ScopeCssSelectors`, `GenerateStyleInjection`): separates global `<style>` and `<style scoped>` blocks, injects deterministic `data-v-<hash>` scope attributes on component template elements across `GenerateComponentUnit`, `GenerateAppUnit`, and `GenerateComponentJS` (`compile-sfc`), rewrites CSS selectors with support for pseudo-classes/elements, `@media`, `@keyframes` preservation, and `:deep(...)` / `::v-deep(...)`, deduplicates `<style data-bv-scope="...">` tags in `<head>`, and adds `tests/sfc_compiler/scoped_css.test.pas`.
 - Bidirectional npm Integration (`bv npm`, `bv install`, and `--lib --npm`): `bin/uBVNpm.pas` + `bin/bv-npm.js` enabling JS/TS npm consumption (`node_modules/` -> `<script type="importmap">`, CJS-to-ESM browser shims, auto-generated `.d.ts` -> `generated/npm/uNpm_<Pkg>.pas` bindings, and hybrid `"blaisevue"` package auto-discovery) plus publishing Pascal/DelSafe `--lib [--delsafe] --npm` libraries as RTL-isolated ESM (`dist/index.mjs`), CommonJS (`dist/index.cjs`), and TypeScript (`dist/index.d.ts`) packages.
@@ -28,7 +30,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Separated framework version (`window.__BV_FRAMEWORK_VERSION__`) from application version (`window.__BV_APP_VERSION__`), adding an `App Version` row to the floating `BVDevTools` overlay and defaulting newly created projects to `0.1.0`.
 - Standardized CLI Capacitor recommendations to `bv capacitor` while retaining `bv mobile` as an alias.
 
+- Restructured beginner-friendly documentation in `doc/` (`doc/README.md` landing hub, goal-based quick paths, full `.bv` `<style scoped>` & `props:`/`computed:` reference, and `30-second` npm integration cheat-sheet).
+
 ### Fixed
+- Fixed `bv create --lib` component templates (`<script uses="<PascalName>">`, matching kebab-case tag names, `Register_u<PascalName>` in generated tests, and shared `EnsureVitestHarness` setup).
+- Resolved `fpc`, `ppcrosswasm32`, and `node` full executable paths via `ExeSearch` (`ResolveExecutableInPath`) so `bv edge` runs reliably under POSIX `ExecuteProcess` on Linux and macOS.
+- Only passed `-Jm` (source maps) in `bv npm build` when all `-Fu` unit paths share the same drive root as `dist/`, fixing cross-drive Windows compilation errors.
 - Skipped optional DelSafe test fixtures in `bv test --sdk` when `delsafec` is not installed so pure-Pascal SDK suites pass in clean CI environments.
 - Used `textContent` in the `BVDevTools` event timeline logger for consistent browser and `jsdom` compatibility.
 - Fixed horizontal clipping on `BVDataGrid` (`Data` page) and CRUD tables in mobile and Capacitor viewports.
@@ -54,6 +61,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - On-demand downloads for `demo-app` (`bv create --demo`) and Synopse mORMot 2 integration.
 - Greek (`el`) i18n locale showcase and Zero-ASM demo view refinements.
 
-[Unreleased]: https://github.com/affonsoelias/BlaiseVue/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/affonsoelias/BlaiseVue/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/affonsoelias/BlaiseVue/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/affonsoelias/BlaiseVue/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/affonsoelias/BlaiseVue/releases/tag/v0.1.0
