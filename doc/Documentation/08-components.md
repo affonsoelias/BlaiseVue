@@ -163,3 +163,26 @@ When a parent passes HTML attributes (`class`, `style`, `id`, `data-*`, `aria-*`
    </template>
    ```
    When `b-bind="$attrs"` is present in the template, BlaiseVue disables automatic fallthrough on the first root element and applies `$attrs` exclusively to the marked element(s).
+
+---
+
+## Isolating Component CSS (`<style scoped>` vs `<style>`)
+
+If two components both style `.btn` using plain `<style>`, the second component overwrites the first globally:
+
+- **`<style>`**: Injects CSS **globally** across the entire document.
+- **`<style scoped>`**: Automatically attaches a unique scope attribute (`data-v-<hash>`) to the component's HTML elements and CSS selectors (`.btn[data-v-...]`), ensuring `.btn` in `BlueButton.bv` and `.btn` in `GreenButton.bv` **never interfere with each other**.
+
+```html
+<!-- BlueButton.bv -->
+<template>
+  <button class="btn">Blue</button>
+</template>
+<style scoped>
+  .btn { background: #2563eb; color: #ffffff; }
+  .btn:hover { background: #1d4ed8; }
+</style>
+```
+
+> [!TIP]
+> **Child Roots & `:deep(...)`:** Because `data-v-*` falls through automatically onto a child component's root element, parent scoped CSS can style a child's root wrapper directly. To target elements *inside* a child component from a parent's `<style scoped>`, wrap the child selector in `:deep(.inner-class)`. See [04. `.bv` Format](04-bv-format.md#css-styling-global-vs-scoped-styles) for full details.

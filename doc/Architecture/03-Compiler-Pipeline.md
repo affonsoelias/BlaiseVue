@@ -55,9 +55,9 @@ flowchart TD
 The compiler reads the `.bv` source file and extracts three isolated content blocks:
 1. **`<template>`**: HTML structure enhanced with BlaiseVue directives (`b-if`, `b-for`, `b-model`, `b-bind`, `@click`).
 2. **`<script>`**: Pure Object Pascal unit content declaring the component's state, methods, computed properties, and lifecycle hooks.
-3. **`<style>`**: Standard or scoped CSS definitions for component styling.
+3. **`<style>` / `<style scoped>`**: Global CSS (`<style>`) or component-isolated CSS (`<style scoped>`), or both blocks in the same `.bv` file.
 
-The parser handles nested tags, multi-line string escaping, and scoped attribute injection (e.g., `data-bv-v123abc`).
+When `<style scoped>` is present, `ParseBVFile` computes a deterministic per-file attribute (`data-v-<hash>`), `ScopeHtmlTemplate` injects it on opening HTML/component elements (skipping comments and virtual wrappers like `<template>` and `<slot>`), `ScopeCssSelectors` rewrites selectors (including `@media`, pseudo-classes/elements, and `:deep(...)` / `::v-deep(...)` while keeping `@keyframes` and `@font-face` untouched), and `GenerateStyleInjection` deduplicates `<style data-bv-scope="...">` elements in `<head>`.
 
 ---
 

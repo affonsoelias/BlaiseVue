@@ -60,6 +60,9 @@ A `.bv` file is divided into three intuitive sections:
 > [!NOTE]
 > Notice the double curly braces: `{{ title }}`. This is called **Interpolation**. It tells the browser: *"Look at the `<script>` block in Pascal, retrieve the value of the `title` variable, and render it right here on the screen!"*.
 
+> [!TIP]
+> **Global `<style>` vs Isolated `<style scoped>`:** Use `<style>` for rules shared across the whole app, and `<style scoped>` when you want styles to apply **only inside that `.bv` component** so class names like `.btn` never conflict with other components.
+
 ---
 
 ## 🚀 3. Step-by-Step: Creating & Running Your First Application

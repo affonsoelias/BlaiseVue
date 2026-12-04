@@ -46,7 +46,7 @@ bv create my-full-pkg --lib --delsafe --npm --license mit
 - In CI pipelines, specify `--license <type>` non-interactively (e.g. `bv create my-ui-kit --lib --license mit`).
 - **`--delsafe`**: Adds a companion `.dels` domain module (`src/<name>_core.dels`), DelSafe unit test (`tests/<name>.test.dels`), and `<script lang="delsafe">` component wiring alongside `src/<Name>.pas`.
 - **`--npm`**: Configures `package.json` exports (`main`, `module`, `types`, `exports`) for dual JS/TS npm + BlaiseVue distribution via `bv npm build` and `bv npm pack`.
-- Scaffolds `src/`, `styles/`, `demo/`, `tests/`, `package.json`, `LICENSE`, `CHANGELOG.md`, and `README.md`.
+- Scaffolds `src/`, `styles/`, `demo/`, `tests/`, `vitest.config.js`, `tests/setup.js`, `rtl.js`, `package.json`, `LICENSE`, `CHANGELOG.md`, and `README.md`.
 
 ### 1c. Bidirectional npm Integration & Project Bootstrap (`bv npm`, `bv install`)
 ```bash
@@ -556,13 +556,13 @@ See detailed documentation in **[36. Multiplatform Desktop & Lazarus IDE](36-des
 ### 1. Unit & Integration Tests (`bv test`)
 The `bv test` command compiles and executes both Object Pascal tests (`*.test.pas` via Pas2JS + Vitest) and native DelSafe tests (`*.test.dels` via `delsafec`):
 ```bash
-bv test [filter] [--no-cache|--fresh]
-bv test --sdk [suite|filter]    # Runs SDK-level suites at the BlaiseVue repo root
+bv test [filter] [--file <name>] [--no-cache|--fresh]
+bv test --sdk [suite] [--file <name>] [--no-cache]    # Runs SDK-level suites at the BlaiseVue repo root
 ```
-1. **Pre-flight Cleaning:** Cleans stale artifacts in `generated/tests/` while preserving incremental hash caches.
+1. **Pre-flight Cleaning & Test Harness:** Cleans stale artifacts in `generated/tests/` while preserving incremental hash caches, and ensures `vitest.config.js`, `tests/setup.js`, and `rtl.js` exist in app or `--lib` workspaces.
 2. **Recursive Discovery:** Finds `*.test.pas` and `*.test.dels` across `tests/components/`, `tests/views/`, and `tests/services/` (or SDK `tests/` when running `--sdk`).
-3. **Component Transpilation:** Transpiles all `.bv` Single File Components (including `<script lang="delsafe">` and `.dels` services) into `generated/`.
-4. **Dual Test Execution:** Compiles `.test.pas` files to `generated/tests/*.test.js` for **Vitest** / JSDOM, and compiles `.test.dels` files via `delsafec --target=c` into `generated/tests/.cache/` for native execution.
+3. **Component Transpilation:** Transpiles all `.bv` Single File Components (including `<style scoped>` selector isolation, `<script lang="delsafe">`, and `.dels` services) into `generated/`.
+4. **Dual Test Execution:** Compiles `.test.pas` files to `generated/tests/*.test.js` for **Vitest** / JSDOM, and compiles `.test.dels` files via `delsafec --target=c` into `generated/tests/.cache/` for native execution (use `--file <name>` to run a single test file or `--no-cache` to bypass incremental caches).
 
 For continuous test-driven development:
 ```bash

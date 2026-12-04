@@ -253,11 +253,11 @@ Tested on a standard client browser (Chromium V8 Engine, 50,000 complex table re
 
 ## 🧪 Automated Testing
 
-BlaiseVue includes automated test coverage for virtual scrolling in `demo-app/tests/framework/virtual_scroll.test.pas`:
+BlaiseVue includes automated test coverage for virtual scrolling in `tests/routing_i18n/virtual_scroll.test.pas`:
 
 ```bash
 # Run virtual scrolling test suite
-bv test
+bv test --sdk routing_i18n
 ```
 
 The test suite validates:

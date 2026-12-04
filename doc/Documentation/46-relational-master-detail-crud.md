@@ -253,7 +253,7 @@ The generated `.bv` component delivers an interactive dual-view experience:
 
 ## 🧪 5. Automated Verification
 
-The relational engine and database configurations are validated by the test suite in `demo-app/tests/framework/mormot_relational.test.pas`:
+The relational engine and database configurations are validated by the test suite in `tests/fullstack/mormot_relational.test.pas`:
 - Multi-database engine and port mapping resolution.
 - Relational foreign key and detail constraints.
 - Master-detail child serialization and parsing.
@@ -262,5 +262,5 @@ The relational engine and database configurations are validated by the test suit
 
 Run the test suite with:
 ```bash
-bv test
+bv test --sdk fullstack
 ```

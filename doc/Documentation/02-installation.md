@@ -136,15 +136,15 @@ bv dev
 ```bash
 bv create my-app
 cd my-app
-npm install
+bv dev
 ```
 
-`bv create` sets up a production-ready project workspace:
-* Reactive frontend SPA in `src/` with views, components, and formatters.
-* High-throughput native mORMot 2 backend server in `server/`.
-* Mobile Capacitor runtime in `mobile/` configured for Android and iOS.
-* Native desktop app support with Lazarus IDE project files (`.lpi`/`.lpr`).
-* 4-tier Vitest automated testing suite in `tests/`.
+Clean applications start **immediately with zero `npm install` needed** (`bv dev` and `bv build` use the bundled `bv` + `pas2js` toolchain and Node.js built-in HTTP/WebSocket servers). `npm` is only used automatically on demand when you run `bv test`, or explicitly when you add third-party packages via `bv npm install <pkg>` / `bv capacitor init`.
+
+`bv create my-app` sets up a lean, production-ready workspace:
+* Reactive frontend SPA in `src/` (`app.bv`, `views/`, `components/`, `services/uFormatters.pas`).
+* 3-tier Vitest testing hierarchy in `tests/` (`components/`, `views/`, `services/`, `setup.js`, `vitest.config.js`).
+* Optional modular add-ons whenever you need them: `--demo` (full showcase), `--delsafe` (DelSafe `.dels` + Pascal interop), `--backend=mormot|zephyr` (API backend), `--lib [--npm]` (reusable library package), or `bv capacitor init` / `bv desktop init` (mobile & desktop).
 
 ---
 

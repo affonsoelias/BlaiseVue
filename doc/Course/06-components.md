@@ -201,6 +201,31 @@ Now open `src/views/Home.bv` and consume your `<product-card>`:
 
 ---
 
+## 🎨 4b. Keeping Component CSS Safe with `<style scoped>`
+
+Imagine two different components both use the same simple class name `.btn`:
+- `BlueButton.bv` wants `.btn` to be **blue**.
+- `GreenButton.bv` wants `.btn` to be **green**.
+
+If both components use a regular `<style>` block, the CSS rules are global, so the second one **overwrites** the first and both buttons turn green!
+
+To prevent this automatically, simply write **`<style scoped>`**:
+
+```html
+<!-- GreenButton.bv -->
+<template>
+  <button class="btn">Save</button>
+</template>
+
+<style scoped>
+  .btn { background: #16a34a; color: #ffffff; }
+</style>
+```
+
+When compiled, BlaiseVue gives each component a hidden unique tag attribute (like `data-v-a1b2c3d4`) and rewrites `.btn` to `.btn[data-v-a1b2c3d4]`. That way, `.btn` in `GreenButton.bv` **never affects** `.btn` in `BlueButton.bv`! *(If a parent with `<style scoped>` really needs to style an inner element of a child component, use `:deep(.child-class)`).*
+
+---
+
 ## 🎯 5. Practical Exercise: Module 06
 
 1. Add a fourth product card to the showcase (e.g. `"Database Systems with Pascal"`, price `79.00`, icon `💾`).

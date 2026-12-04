@@ -55,20 +55,29 @@ When scaffolded, the library features an isolated, modular architecture:
 ```text
 my-ui-kit/
 ├── demo/                   # Interactive component playground
-│   ├── app.bv             # Playground root component
+│   ├── app.bv             # Playground root component (renders <my-ui-kit>)
 │   └── index.html         # Local development preview
-├── dist/                  # Packaged distribution bundles (.zip)
+├── dist/                  # Packaged distribution bundles (.zip or npm ESM/CJS/.d.ts)
 ├── src/                   # Reusable library source code
-│   ├── MyUiKit.bv         # Single File Component (<template>, <script>, <style>)
+│   ├── MyUiKit.bv         # Single File Component (<script uses="MyUiKit"> + <style scoped>)
 │   └── MyUiKit.pas        # Companion Object Pascal unit & configuration
-├── styles/                # Standalone CSS stylesheets
-│   └── my-ui-kit.css      # Component style definitions
+├── styles/                # Optional global CSS / npm stylesheet export
+│   └── my-ui-kit.css      # Shared tokens, resets, or external npm CSS entry
 ├── tests/                 # Autonomous unit & component test suite
-│   └── my-ui-kit.test.pas # Vitest-compatible automated tests
+│   ├── my-ui-kit.test.pas # Vitest-compatible automated tests (Register_uMyUiKit)
+│   └── setup.js           # Pre-configured JSDOM / Vitest environment setup
+├── CHANGELOG.md           # SemVer changelog scaffold
 ├── LICENSE                # Complete license text based on chosen license
 ├── package.json           # Machine-readable package metadata
-└── README.md              # Documentation with installation & API guides
+├── README.md              # Documentation with installation, <my-ui-kit> usage & API guides
+├── rtl.js                 # Pre-copied Pas2JS runtime for Vitest
+└── vitest.config.js       # Ready-to-run Vitest configuration
 ```
+
+> [!TIP]
+> **Component Tag & Two Places for CSS (`<style scoped>` vs `styles/`):**
+> - The transpiler registers `src/MyUiKit.bv` automatically as **`<my-ui-kit>`** (matching its filename via PascalCase → kebab-case).
+> - **Component CSS** belongs in **`<style scoped>` inside `src/MyUiKit.bv`** (isolated automatically to that component). **`styles/<name>.css`** is for optional global styles/themes and ensures external non-BlaiseVue consumers on npm can import CSS via `"style"` in `package.json`.
 
 ### `package.json` Specification
 
@@ -189,10 +198,10 @@ The CLI automatically unpacks the library into the consumer project's `/lib/my-u
 
 ## 🧪 Automated Packager Test Coverage
 
-Automated tests validating library scaffolding, metadata integrity, file filtering, and checksum formatting are located in `demo-app/tests/framework/lib_packager.test.pas`:
+Automated tests validating library scaffolding, metadata integrity, file filtering, and checksum formatting are located in `tests/fullstack/lib_packager.test.pas`:
 
 ```bash
-bv test
+bv test --sdk fullstack
 ```
 
 ---

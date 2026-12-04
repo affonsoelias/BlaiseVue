@@ -48,6 +48,13 @@ BlaiseVue delivers full-stack mORMot 2 and DelSafe/Zephyr integration, native mo
 
 > 💡 **New to Pascal or Web Development?** Check out our practical step-by-step **[Complete Course: From Zero to Ninja](../Course/README.md)** (29 beginner-friendly modules with runnable code, analogies, and exercises).
 
+> 🧭 **Quick Path by Goal (Where Should I Start?)**
+> - **First BlaiseVue app:** [02. Installation](02-installation.md) → [04. `.bv` Format](04-bv-format.md) → [08. Components](08-components.md)
+> - **Styling without CSS conflicts (`<style scoped>` vs `<style>`):** [04. `.bv` Format](04-bv-format.md#css-styling-global-vs-scoped-styles) & [08. Components](08-components.md)
+> - **Reusable library / publishing to npm:** [48. Library Packager](48-library-distribution-packager.md) → [63. Bidirectional npm Integration](63-npm-integration.md)
+> - **Using DelSafe (`.dels`) + Pascal together:** [59. DelSafe Integration & Zephyr](59-delsafe-integration-and-zephyr-backend.md)
+> - **Running automated tests (`bv test`):** [19. Automated Unit & Integration Testing](19-unit-testing.md)
+
 
 ### 🏁 1. Getting Started & Core Fundamentals
 1. [01. Architecture and Mission](01-introduction.md) — The philosophy and vision behind BlaiseVue.
@@ -145,10 +152,11 @@ The BlaiseVue CLI is a single, zero-dependency native executable compiled locall
 
   # === Scaffolding & Generators ===
   bv create <name> [--demo] [--delsafe] [--mf-host|--mf-remote] [--backend=<mormot|zephyr|<tool>>] Scaffolds clean project (+ MF / backends)
-  bv g c <Name>              Scaffolds a component (.bv) & test in tests/components/ (alias: bv new c)
-  bv g v <Name>              Scaffolds a route view (.bv) & test in tests/views/ (alias: bv new v)
-  bv g s <Name>              Scaffolds a pure Pascal domain service in src/services/ (alias: bv new s)
-  bv g t <Name>              Scaffolds a Pascal test file (.test.pas) (alias: bv new t)
+  bv create <name> --lib [--delsafe] [--npm] [--license <type>] Scaffolds standalone component/npm library
+  bv g c <Name> [--delsafe] [--no-test] Scaffolds component (.bv) & test in tests/components/ (alias: bv new c)
+  bv g v <Name> [--delsafe] [--no-test] Scaffolds route view (.bv) & test in tests/views/ (alias: bv new v)
+  bv g s <Name> [--delsafe] [--no-test] Scaffolds Pascal (.pas) or DelSafe (.dels) service in src/services/
+  bv g t <Name> [--delsafe]             Scaffolds unit test (.test.pas or .test.dels) (alias: bv new t)
   bv remove <c|v|s|t> <Name> Safely deletes a component, view, service, or test
   bv list <c|v|s|t|lib>      Lists project components, views, services, tests, or installed libs
   bv rename <c|v|s|p>        Smart rename for services, components, views, or project name
@@ -233,7 +241,8 @@ The BlaiseVue CLI is a single, zero-dependency native executable compiled locall
   bv desktop run [target] --release Launches desktop app in Release mode (clean GUI)
 
   # === Testing & Docs ===
-  bv test                    Compiles and runs all unit tests (.test.pas) with Vitest
+  bv test [filter] [--no-cache] [--file <name>] Compiles and runs unit tests (.test.pas via Vitest + .test.dels)
+  bv test --sdk [suite] [--file <name>] [--no-cache] Runs SDK framework regression suites at repo root
   bv test e2e                Runs headless browser End-to-End integration test suite
   bv doc [--serve]           Generates interactive component documentation & playground
   bv studio                  Launches BlaiseVue Studio developer dashboard (port 9000)

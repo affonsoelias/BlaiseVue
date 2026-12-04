@@ -5,6 +5,12 @@ BlaiseVue bridges Object Pascal / DelSafe applications and the global JavaScript
 1. **Consume npm packages in BlaiseVue (`npm -> Pascal / DelSafe`)**: Install JS/TS libraries via `bv npm install <pkg>` (or restore everything via `bv install`), automatically forward browser-ready JS/CSS assets + `<script type="importmap">`, generate typed `generated/npm/uNpm_<Pkg>.pas` wrappers from `.d.ts`, and auto-discover hybrid BlaiseVue libraries installed inside `node_modules/`.
 2. **Author & publish Pascal / DelSafe libraries to npm (`Pascal / DelSafe -> npm`)**: Scaffold dual-ecosystem libraries with `bv create <name> --lib [--delsafe] --npm` and compile `.pas` + `.dels` modules via `bv npm build` into **RTL-isolated** `dist/index.mjs` (ESM), `dist/index.cjs` (CommonJS), and auto-generated `dist/index.d.ts` TypeScript declarations alongside the raw Pascal/DelSafe sources.
 
+> 💡 **30-Second Quick Summary (For Beginners)**
+> - **Where do downloaded npm packages go?** Standard `node_modules/` inside your project (while native BlaiseVue zip/registry libraries live in `lib/`).
+> - **Where are dependencies saved?** Everything lives in `package.json`: npm libraries go in `"dependencies"`, and BlaiseVue ecosystem libraries go in `"blaisevue.libraries"`.
+> - **How do I restore all dependencies after cloning a project?** Run **`bv install`** once — it installs both `node_modules/` and `lib/`, and regenerates Pascal bindings automatically.
+> - **Do Pascal, DelSafe, and JavaScript npm libraries work together?** Yes! `bv npm build` isolates `pas` and `rtl` per library for Node.js/TS consumers, while inside a BlaiseVue app all `node_modules/` components share the host app's single `rtl.js` with zero collisions.
+
 ---
 
 ## 1. Consuming npm Packages in BlaiseVue (`npm -> Pascal / DelSafe`)

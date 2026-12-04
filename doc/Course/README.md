@@ -73,7 +73,17 @@ The curriculum is organized into 6 progressive learning tracks that take you ste
 | :--- | :--- | :--- |
 | **27** | [Unit & E2E Testing Automation](27-testing.md) | Pure Pascal unit tests (`Describe`, `It`, `Expect`, `Mount`) with `bv test` and headless browser tests with `bv test e2e`. |
 | **28** | [Micro-Containers, CI/CD & Deployment](28-deployment.md) | Ultra-lean sub-20MB Alpine micro-containers (`bv mormot docker`), multi-stage Dockerfiles, and GitHub Actions. |
-| **29** | [The Capstone Enterprise Challenge](29-capstone.md) | Build, test, and deploy a complete Universal Logistics ERP Hub connecting all 29 modules, bridging to the 55 Technical Manuals. |
+| **29** | [The Capstone Enterprise Challenge](29-capstone.md) | Build, test, and deploy a complete Universal Logistics ERP Hub connecting all 29 modules, bridging to the 64 Technical Manuals. |
+
+---
+
+## 🌐 Companion Specialized Guides (Beyond the 29 Modules)
+
+Once you finish the course (or whenever your project needs these capabilities), check out these beginner-friendly technical guides:
+- **Building & Publishing Reusable Libraries:** [48. Library Scaffolding & Packager](../Documentation/48-library-distribution-packager.md)
+- **Using & Publishing npm Packages (JS/TS, Pascal & DelSafe):** [63. Bidirectional npm Integration](../Documentation/63-npm-integration.md)
+- **DelSafe Safe-Pascal Components & Zephyr Backend:** [59. DelSafe Integration & Zephyr](../Documentation/59-delsafe-integration-and-zephyr-backend.md)
+- **PWA, Micro-Frontends & Edge Computing:** [60. PWA](../Documentation/60-pwa-and-offline-sync.md) · [61. Module Federation](../Documentation/61-micro-frontends-module-federation.md) · [62. BlaiseEdge](../Documentation/62-serverless-edge-blaiseedge.md)
 
 ---
 
