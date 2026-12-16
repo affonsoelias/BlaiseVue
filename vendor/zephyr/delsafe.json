@@ -1,6 +1,6 @@
 {
   "name": "zephyr",
-  "version": "0.1.0",
+  "version": "0.4.0",
   "description": "Native HTTP/1.1 Keep-Alive & RFC 6455 WebSocket backend engine for BlaiseVue (written in DelSafe)",
   "license": "MIT",
   "backend": "c",

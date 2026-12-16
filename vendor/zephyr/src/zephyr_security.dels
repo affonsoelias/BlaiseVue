@@ -19,6 +19,7 @@ function NewRateLimiter(max_req: Int32; window_ms: Int32) return RateLimiter;
 function CheckRateLimit(mut borrow rl: RateLimiter; borrow client_key: String) return Bool;
 function CheckRateLimitAt(mut borrow rl: RateLimiter; borrow client_key: String; now_ms: UInt64) return Bool;
 function IsSafePath(borrow path: String) return Bool;
+function IsSafeFilePath(borrow path: String) return Bool;
 function SanitizeHeaderValue(borrow val: String) return String;
 function BuildSecurityAndCorsHeaders(
     borrow cors_origin: String;
@@ -26,6 +27,11 @@ function BuildSecurityAndCorsHeaders(
     borrow cors_headers: String;
     enable_sec_headers: Bool
 ) return String;
+function ParseIpv4UInt32(borrow ip: String) return Option<UInt32>;
+function IsIpMatchOrCidr(borrow ip, rule: String) return Bool;
+function IsTrustedProxyIp(borrow peer_ip, trusted_list: String) return Bool;
+function ExtractForwardedClientIp(borrow peer_ip, x_forwarded_for, x_real_ip, trusted_list: String) return String;
+function ValidateJsonNestingDepth(borrow raw_json: String; max_depth: Int32) return Bool;
 
 implementation
 
@@ -128,6 +134,26 @@ begin
     return true;
 end IsSafePath;
 
+function IsSafeFilePath(borrow path: String) return Bool is
+var
+    low: String;
+begin
+    if Length(borrow path) = 0 then
+        return false;
+    end if;
+    if Contains(path, "..") then
+        return false;
+    end if;
+    low := LowerCase(path);
+    if Contains(low, "%2e%2e") or Contains(low, "%2e.") or Contains(low, ".%2e") then
+        return false;
+    end if;
+    if Contains(low, "\r") or Contains(low, "\n") then
+        return false;
+    end if;
+    return true;
+end IsSafeFilePath;
+
 function SanitizeHeaderValue(borrow val: String) return String is
 var
     s: String;
@@ -163,5 +189,199 @@ begin
     end if;
     return h;
 end BuildSecurityAndCorsHeaders;
+
+function ParseOctet(borrow s: String) return Int32 is
+var
+    opt: Option<Int32>;
+    i, n: Int32;
+    ch: String;
+begin
+    n := Int32(Length(borrow s));
+    if (n = 0) or (n > 3) then
+        return -1;
+    end if;
+    i := 0;
+    while i < n do
+        ch := Substring(borrow s, UInt32(i), 1);
+        if (ch < "0") or (ch > "9") then
+            return -1;
+        end if;
+        i := i + 1;
+    end while;
+    opt := TryStrToInt(s);
+    if opt.is_none or (opt.value < 0) or (opt.value > 255) then
+        return -1;
+    end if;
+    return opt.value;
+end ParseOctet;
+
+function ParseIpv4UInt32(borrow ip: String) return Option<UInt32> is
+var
+    clean: String;
+    parts: array of String;
+    a, b, c, d: Int32;
+    packed_ip: UInt32;
+begin
+    clean := Trim(ip);
+    parts := Split(clean, ".");
+    if Int32(Length(parts)) <> 4 then
+        return None;
+    end if;
+    a := ParseOctet(borrow parts[0]);
+    b := ParseOctet(borrow parts[1]);
+    c := ParseOctet(borrow parts[2]);
+    d := ParseOctet(borrow parts[3]);
+    if (a < 0) or (b < 0) or (c < 0) or (d < 0) then
+        return None;
+    end if;
+    packed_ip := (UInt32(a) shl 24) or (UInt32(b) shl 16) or (UInt32(c) shl 8) or UInt32(d);
+    return Some(packed_ip);
+end ParseIpv4UInt32;
+
+function IsIpMatchOrCidr(borrow ip, rule: String) return Bool is
+var
+    clean_ip, clean_rule, net_str, prefix_str: String;
+    slash_idx, prefix_len: Int32;
+    opt_ip, opt_net: Option<UInt32>;
+    opt_pre: Option<Int32>;
+    mask: UInt32;
+begin
+    clean_ip := Trim(ip);
+    clean_rule := Trim(rule);
+    if (Length(borrow clean_ip) = 0) or (Length(borrow clean_rule) = 0) then
+        return false;
+    end if;
+    if clean_rule = "*" then
+        return true;
+    end if;
+    if clean_ip = clean_rule then
+        return true;
+    end if;
+
+    slash_idx := IndexOf(clean_rule, "/");
+    if slash_idx <= 0 then
+        return false;
+    end if;
+    net_str := Trim(Substring(borrow clean_rule, 0, UInt32(slash_idx)));
+    prefix_str := Trim(Substring(borrow clean_rule, UInt32(slash_idx + 1), UInt32(Int32(Length(borrow clean_rule)) - slash_idx - 1)));
+    opt_pre := TryStrToInt(prefix_str);
+    if opt_pre.is_none or (opt_pre.value < 0) or (opt_pre.value > 32) then
+        return false;
+    end if;
+    prefix_len := opt_pre.value;
+
+    opt_ip := ParseIpv4UInt32(borrow clean_ip);
+    opt_net := ParseIpv4UInt32(borrow net_str);
+    if opt_ip.is_none or opt_net.is_none then
+        return false;
+    end if;
+    if prefix_len = 0 then
+        return true;
+    end if;
+    if prefix_len = 32 then
+        return opt_ip.value = opt_net.value;
+    end if;
+    mask := $FFFFFFFF shl (32 - prefix_len);
+    return (opt_ip.value and mask) = (opt_net.value and mask);
+end IsIpMatchOrCidr;
+
+function IsTrustedProxyIp(borrow peer_ip, trusted_list: String) return Bool is
+var
+    rules: array of String;
+    i, n: Int32;
+begin
+    if Length(borrow Trim(trusted_list)) = 0 then
+        return false;
+    end if;
+    rules := Split(trusted_list, ",");
+    n := Int32(Length(rules));
+    i := 0;
+    while i < n do
+        if IsIpMatchOrCidr(borrow peer_ip, borrow rules[i]) then
+            return true;
+        end if;
+        i := i + 1;
+    end while;
+    return false;
+end IsTrustedProxyIp;
+
+function ExtractForwardedClientIp(borrow peer_ip, x_forwarded_for, x_real_ip, trusted_list: String) return String is
+var
+    clean_peer, xff, real_ip, hop: String;
+    hops: array of String;
+    i: Int32;
+begin
+    clean_peer := SanitizeHeaderValue(borrow peer_ip);
+    if not IsTrustedProxyIp(borrow clean_peer, borrow trusted_list) then
+        return clean_peer;
+    end if;
+
+    xff := SanitizeHeaderValue(borrow x_forwarded_for);
+    if Length(borrow xff) > 0 then
+        hops := Split(xff, ",");
+        i := Int32(Length(hops)) - 1;
+        while i >= 0 do
+            hop := SanitizeHeaderValue(borrow hops[i]);
+            if (Length(borrow hop) > 0) and (not IsTrustedProxyIp(borrow hop, borrow trusted_list)) then
+                return hop;
+            end if;
+            i := i - 1;
+        end while;
+        if Int32(Length(hops)) > 0 then
+            hop := SanitizeHeaderValue(borrow hops[0]);
+            if Length(borrow hop) > 0 then
+                return hop;
+            end if;
+        end if;
+    end if;
+
+    real_ip := SanitizeHeaderValue(borrow x_real_ip);
+    if Length(borrow real_ip) > 0 then
+        return real_ip;
+    end if;
+    return clean_peer;
+end ExtractForwardedClientIp;
+
+function ValidateJsonNestingDepth(borrow raw_json: String; max_depth: Int32) return Bool is
+var
+    i, n, depth, b: Int32;
+    in_str, escaped: Bool;
+begin
+    if max_depth <= 0 then
+        return true;
+    end if;
+    n := Int32(Length(borrow raw_json));
+    depth := 0;
+    in_str := false;
+    escaped := false;
+    i := 0;
+    while i < n do
+        b := ByteAt(raw_json, i);
+        if in_str then
+            if escaped then
+                escaped := false;
+            else if b = 92 then
+                escaped := true;
+            else if b = 34 then
+                in_str := false;
+            end if;
+        else
+            if b = 34 then
+                in_str := true;
+            else if (b = 123) or (b = 91) then
+                depth := depth + 1;
+                if depth > max_depth then
+                    return false;
+                end if;
+            else if (b = 125) or (b = 93) then
+                if depth > 0 then
+                    depth := depth - 1;
+                end if;
+            end if;
+        end if;
+        i := i + 1;
+    end while;
+    return true;
+end ValidateJsonNestingDepth;
 
 end ZephyrSecurity.

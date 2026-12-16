@@ -1,17 +1,66 @@
 module ZephyrWs;
 
+import Sync;
+import Bytes;
+
 interface
+
+type
+    WsFragmentState = record
+        in_fragment: Bool;
+        initial_opcode: Int32;
+        buffer: array of UInt8;
+    end record;
+
+    WsMessageResult = record
+        ready: Bool;
+        has_error: Bool;
+        opcode: Int32;
+        payload_bytes: array of UInt8;
+        payload_text: String;
+        error_msg: String;
+    end record;
+
+    WsRoomEntry = record
+        room: String;
+        fds: array of Int32;
+    end record;
+
+    WsHub = record
+        lock: Sync.Mutex;
+        rooms: array of WsRoomEntry;
+        total_broadcasts: Int64;
+    end record;
 
 function ComputeAcceptKey(borrow client_key: String) return String;
 function BuildUpgradeResponse(borrow client_key: String) return String;
 function HexFromBytes(borrow bytes: array of Int32) return String;
 function HexToBytes(borrow hex_str: String) return array of Int32;
 function EncodeTextFrameHex(borrow text: String) return String;
+function EncodeBinaryFrameHex(borrow payload: array of UInt8) return String;
+function EncodePingFrameHex(borrow payload: String) return String;
 function EncodePongFrameHex(borrow payload: String) return String;
 function EncodeCloseFrameHex(code: Int32) return String;
+function EncodeCustomFrameHex(fin: Bool; opcode: Int32; borrow payload: array of UInt8; masked: Bool) return String;
+function DecodeClientFrameFin(borrow hex_data: String) return Bool;
 function DecodeClientFrameOpcode(borrow hex_data: String) return Int32;
 function DecodeClientFramePayload(borrow hex_data: String) return String;
+function DecodeClientFrameRawBytes(borrow hex_data: String) return array of UInt8;
 function DecodeClientFrameConsumedBytes(borrow hex_data: String) return Int32;
+
+function NewWsFragmentState() return WsFragmentState;
+function FeedWsFrame(mut borrow st: WsFragmentState; opcode: Int32; fin: Bool; borrow frame_payload: array of UInt8) return WsMessageResult;
+
+function NewWsHub() return WsHub;
+procedure WsDestroyHub(mut borrow hub: WsHub);
+procedure WsJoinRoom(mut borrow hub: WsHub; client_fd: Int32; borrow room: String);
+procedure WsLeaveRoom(mut borrow hub: WsHub; client_fd: Int32; borrow room: String);
+procedure WsLeaveAllRooms(mut borrow hub: WsHub; client_fd: Int32);
+function WsRoomCount(mut borrow hub: WsHub; borrow room: String) return Int32;
+function WsRoomMembers(mut borrow hub: WsHub; borrow room: String) return array of Int32;
+function WsBroadcastText(mut borrow hub: WsHub; borrow room, text: String) return Int32;
+function WsBroadcastBinary(mut borrow hub: WsHub; borrow room: String; borrow payload: array of UInt8) return Int32;
+function WsHeartbeatPingAll(mut borrow hub: WsHub; borrow payload: String) return Int32;
 
 implementation
 
@@ -24,6 +73,11 @@ function Rol32(val: UInt32; bits: Int32) return UInt32 is
 begin
     return (val shl bits) or (val shr (32 - bits));
 end Rol32;
+
+function WsAdd32(x, y: UInt32) return UInt32 is
+begin
+    return WrappingAdd(x, y);
+end WsAdd32;
 
 function Sha1DigestBytes(borrow input: String) return array of Int32 is
 var
@@ -68,6 +122,7 @@ begin
     h4 := $C3D2E1F0;
 
     chunk_off := 0;
+    w := Default(array[80] of UInt32);
     while chunk_off < Int32(Length(bytes)) do
         i := 0;
         while i < 16 do
@@ -106,7 +161,7 @@ begin
                 k := $CA62C1D6;
             end if;
 
-            temp := Rol32(a, 5) + f + e + k + w[j];
+            temp := WsAdd32(WsAdd32(WsAdd32(Rol32(a, 5), f), WsAdd32(e, k)), w[j]);
             e := d;
             d := c;
             c := Rol32(b, 30);
@@ -115,11 +170,11 @@ begin
             j := j + 1;
         end while;
 
-        h0 := h0 + a;
-        h1 := h1 + b;
-        h2 := h2 + c;
-        h3 := h3 + d;
-        h4 := h4 + e;
+        h0 := WsAdd32(h0, a);
+        h1 := WsAdd32(h1, b);
+        h2 := WsAdd32(h2, c);
+        h3 := WsAdd32(h3, d);
+        h4 := WsAdd32(h4, e);
 
         chunk_off := chunk_off + 64;
     end while;
@@ -149,13 +204,13 @@ begin
     return digest;
 end Sha1DigestBytes;
 
-function Base64Char(idx: Int32) return String is
+function WsBase64Char(idx: Int32) return String is
 begin
     if (idx >= 0) and (idx < 64) then
         return CharAt(borrow B64_ALPHA, UInt32(idx));
     end if;
     return "=";
-end Base64Char;
+end WsBase64Char;
 
 function Base64EncodeBytes(borrow data: array of Int32) return String is
 var
@@ -181,15 +236,15 @@ begin
         end if;
 
         triple := (b0 shl 16) or (b1 shl 8) or b2;
-        out_str := out_str + Base64Char((triple shr 18) and $3F);
-        out_str := out_str + Base64Char((triple shr 12) and $3F);
+        out_str := out_str + WsBase64Char((triple shr 18) and $3F);
+        out_str := out_str + WsBase64Char((triple shr 12) and $3F);
         if (i + 1) < n then
-            out_str := out_str + Base64Char((triple shr 6) and $3F);
+            out_str := out_str + WsBase64Char((triple shr 6) and $3F);
         else
             out_str := out_str + "=";
         end if;
         if (i + 2) < n then
-            out_str := out_str + Base64Char(triple and $3F);
+            out_str := out_str + WsBase64Char(triple and $3F);
         else
             out_str := out_str + "=";
         end if;
@@ -307,10 +362,84 @@ begin
     return EncodeFrameHex(1, borrow text);
 end EncodeTextFrameHex;
 
+function EncodeBinaryFrameHex(borrow payload: array of UInt8) return String is
+begin
+    return EncodeCustomFrameHex(true, 2, borrow payload, false);
+end EncodeBinaryFrameHex;
+
+function EncodePingFrameHex(borrow payload: String) return String is
+begin
+    return EncodeFrameHex(9, borrow payload);
+end EncodePingFrameHex;
+
 function EncodePongFrameHex(borrow payload: String) return String is
 begin
     return EncodeFrameHex(10, borrow payload);
 end EncodePongFrameHex;
+
+function EncodeCustomFrameHex(fin: Bool; opcode: Int32; borrow payload: array of UInt8; masked: Bool) return String is
+var
+    plen, b0, b1, i: Int32;
+    out_hex: String;
+    m0, m1, m2, m3, mbyte: Int32;
+begin
+    plen := Int32(Length(borrow payload));
+    if fin then
+        b0 := $80 or (opcode and $0F);
+    else
+        b0 := opcode and $0F;
+    end if;
+    out_hex := HexByte(b0);
+
+    if masked then
+        b1 := $80;
+    else
+        b1 := 0;
+    end if;
+
+    if plen <= 125 then
+        out_hex := out_hex + HexByte(b1 or plen);
+    else if plen <= 65535 then
+        out_hex := out_hex + HexByte(b1 or 126);
+        out_hex := out_hex + HexByte((plen shr 8) and $FF);
+        out_hex := out_hex + HexByte(plen and $FF);
+    else
+        out_hex := out_hex + HexByte(b1 or 127);
+        out_hex := out_hex + "00000000";
+        out_hex := out_hex + HexByte((plen shr 24) and $FF);
+        out_hex := out_hex + HexByte((plen shr 16) and $FF);
+        out_hex := out_hex + HexByte((plen shr 8) and $FF);
+        out_hex := out_hex + HexByte(plen and $FF);
+    end if;
+
+    m0 := $37;
+    m1 := $FA;
+    m2 := $21;
+    m3 := $3D;
+    if masked then
+        out_hex := out_hex + HexByte(m0) + HexByte(m1) + HexByte(m2) + HexByte(m3);
+    end if;
+
+    i := 0;
+    while i < plen do
+        if masked then
+            if (i mod 4) = 0 then
+                mbyte := m0;
+            else if (i mod 4) = 1 then
+                mbyte := m1;
+            else if (i mod 4) = 2 then
+                mbyte := m2;
+            else
+                mbyte := m3;
+            end if;
+            out_hex := out_hex + HexByte(Int32(payload[i]) xor mbyte);
+        else
+            out_hex := out_hex + HexByte(Int32(payload[i]));
+        end if;
+        i := i + 1;
+    end while;
+    return out_hex;
+end EncodeCustomFrameHex;
 
 function EncodeCloseFrameHex(code: Int32) return String is
 var
@@ -343,7 +472,14 @@ begin
         plen := (bytes[2] shl 8) or bytes[3];
         header_len := 4;
     else if plen = 127 then
-        return 0;
+        if blen < 10 then
+            return 0;
+        end if;
+        if (bytes[2] <> 0) or (bytes[3] <> 0) or (bytes[4] <> 0) or (bytes[5] <> 0) or (bytes[6] >= $80) then
+            return 0;
+        end if;
+        plen := (bytes[6] shl 24) or (bytes[7] shl 16) or (bytes[8] shl 8) or bytes[9];
+        header_len := 10;
     end if;
     if masked then
         header_len := header_len + 4;
@@ -353,6 +489,17 @@ begin
     end if;
     return header_len + plen;
 end DecodeClientFrameConsumedBytes;
+
+function DecodeClientFrameFin(borrow hex_data: String) return Bool is
+var
+    bytes: array of Int32;
+begin
+    bytes := HexToBytes(borrow hex_data);
+    if Int32(Length(bytes)) < 2 then
+        return false;
+    end if;
+    return (bytes[0] and $80) <> 0;
+end DecodeClientFrameFin;
 
 function DecodeClientFrameOpcode(borrow hex_data: String) return Int32 is
 var
@@ -365,17 +512,18 @@ begin
     return bytes[0] and $0F;
 end DecodeClientFrameOpcode;
 
-function DecodeClientFramePayload(borrow hex_data: String) return String is
+function DecodeClientFrameRawBytes(borrow hex_data: String) return array of UInt8 is
 var
     bytes: array of Int32;
+    out_bytes: array of UInt8;
     blen, b1, plen, off, mask_off, i, b: Int32;
     masked: Bool;
-    res: String;
 begin
+    SetLength(out_bytes, 0);
     bytes := HexToBytes(borrow hex_data);
     blen := Int32(Length(bytes));
     if blen < 2 then
-        return "";
+        return out_bytes;
     end if;
     b1 := bytes[1];
     masked := (b1 and $80) <> 0;
@@ -383,12 +531,19 @@ begin
     off := 2;
     if plen = 126 then
         if blen < 4 then
-            return "";
+            return out_bytes;
         end if;
         plen := (bytes[2] shl 8) or bytes[3];
         off := 4;
     else if plen = 127 then
-        return "";
+        if blen < 10 then
+            return out_bytes;
+        end if;
+        if (bytes[2] <> 0) or (bytes[3] <> 0) or (bytes[4] <> 0) or (bytes[5] <> 0) or (bytes[6] >= $80) then
+            return out_bytes;
+        end if;
+        plen := (bytes[6] shl 24) or (bytes[7] shl 16) or (bytes[8] shl 8) or bytes[9];
+        off := 10;
     end if;
 
     mask_off := off;
@@ -396,10 +551,10 @@ begin
         off := off + 4;
     end if;
     if blen < (off + plen) then
-        return "";
+        return out_bytes;
     end if;
 
-    res := "";
+    SetLength(out_bytes, plen);
     i := 0;
     while i < plen do
         if masked then
@@ -407,12 +562,389 @@ begin
         else
             b := bytes[off + i];
         end if;
-        if b > 0 then
-            res := res + CharFromByte(b);
+        out_bytes[i] := UInt8(b and $FF);
+        i := i + 1;
+    end while;
+    return out_bytes;
+end DecodeClientFrameRawBytes;
+
+function DecodeClientFramePayload(borrow hex_data: String) return String is
+var
+    raw_b: array of UInt8;
+    i, n: Int32;
+    res: String;
+begin
+    raw_b := DecodeClientFrameRawBytes(borrow hex_data);
+    n := Int32(Length(borrow raw_b));
+    res := "";
+    i := 0;
+    while i < n do
+        if raw_b[i] > 0 then
+            res := res + CharFromByte(Int32(raw_b[i]));
         end if;
         i := i + 1;
     end while;
     return res;
 end DecodeClientFramePayload;
+
+function EmptyU8Slice() return array of UInt8 is
+var
+    b: array of UInt8;
+begin
+    SetLength(b, 0);
+    return b;
+end EmptyU8Slice;
+
+function NewWsFragmentState() return WsFragmentState is
+begin
+    return WsFragmentState(
+        in_fragment: false,
+        initial_opcode: 0,
+        buffer: EmptyU8Slice()
+    );
+end NewWsFragmentState;
+
+function FeedWsFrame(mut borrow st: WsFragmentState; opcode: Int32; fin: Bool; borrow frame_payload: array of UInt8) return WsMessageResult is
+var
+    i, n: Int32;
+    completed_bytes: array of UInt8;
+    completed_op: Int32;
+    text_out: String;
+begin
+    n := Int32(Length(borrow frame_payload));
+
+    if opcode = 0 then
+        if not st.in_fragment then
+            return WsMessageResult(
+                ready: false,
+                has_error: true,
+                opcode: 0,
+                payload_bytes: EmptyU8Slice(),
+                payload_text: "",
+                error_msg: "Unexpected continuation frame"
+            );
+        end if;
+        i := 0;
+        while i < n do
+            st.buffer.Push(frame_payload[i]);
+            i := i + 1;
+        end while;
+    else if (opcode = 1) or (opcode = 2) then
+        if st.in_fragment then
+            return WsMessageResult(
+                ready: false,
+                has_error: true,
+                opcode: opcode,
+                payload_bytes: EmptyU8Slice(),
+                payload_text: "",
+                error_msg: "New data frame received before previous fragmented message finished"
+            );
+        end if;
+        if not fin then
+            st.in_fragment := true;
+            st.initial_opcode := opcode;
+            st.buffer := EmptyU8Slice();
+            i := 0;
+            while i < n do
+                st.buffer.Push(frame_payload[i]);
+                i := i + 1;
+            end while;
+            return WsMessageResult(
+                ready: false,
+                has_error: false,
+                opcode: opcode,
+                payload_bytes: EmptyU8Slice(),
+                payload_text: "",
+                error_msg: ""
+            );
+        end if;
+        completed_op := opcode;
+        if opcode = 1 then
+            text_out := Bytes.ToStr(borrow frame_payload);
+        else
+            text_out := "";
+        end if;
+        return WsMessageResult(
+            ready: true,
+            has_error: false,
+            opcode: completed_op,
+            payload_bytes: frame_payload,
+            payload_text: text_out,
+            error_msg: ""
+        );
+    else
+        return WsMessageResult(
+            ready: false,
+            has_error: false,
+            opcode: opcode,
+            payload_bytes: frame_payload,
+            payload_text: "",
+            error_msg: ""
+        );
+    end if;
+
+    if not fin then
+        return WsMessageResult(
+            ready: false,
+            has_error: false,
+            opcode: st.initial_opcode,
+            payload_bytes: EmptyU8Slice(),
+            payload_text: "",
+            error_msg: ""
+        );
+    end if;
+
+    completed_op := st.initial_opcode;
+    completed_bytes := st.buffer;
+    st.in_fragment := false;
+    st.initial_opcode := 0;
+    st.buffer := EmptyU8Slice();
+    if completed_op = 1 then
+        text_out := Bytes.ToStr(borrow completed_bytes);
+    else
+        text_out := "";
+    end if;
+    return WsMessageResult(
+        ready: true,
+        has_error: false,
+        opcode: completed_op,
+        payload_bytes: completed_bytes,
+        payload_text: text_out,
+        error_msg: ""
+    );
+end FeedWsFrame;
+
+function NewWsHub() return WsHub is
+var
+    empty_rooms: array of WsRoomEntry;
+begin
+    SetLength(empty_rooms, 0);
+    return WsHub(
+        lock: Sync.NewMutex(),
+        rooms: empty_rooms,
+        total_broadcasts: 0
+    );
+end NewWsHub;
+
+procedure WsDestroyHub(mut borrow hub: WsHub) is
+begin
+    Sync.MutexDestroy(mut borrow hub.lock);
+end WsDestroyHub;
+
+procedure WsJoinRoom(mut borrow hub: WsHub; client_fd: Int32; borrow room: String) is
+var
+    i, j, n, m: Int32;
+    found_room, found_fd: Bool;
+    new_fds: array of Int32;
+begin
+    if Length(borrow room) = 0 then
+        return;
+    end if;
+    Sync.MutexLock(mut borrow hub.lock);
+    found_room := false;
+    n := Int32(Length(hub.rooms));
+    i := 0;
+    while i < n do
+        if hub.rooms[i].room = room then
+            found_room := true;
+            found_fd := false;
+            m := Int32(Length(hub.rooms[i].fds));
+            j := 0;
+            while j < m do
+                if hub.rooms[i].fds[j] = client_fd then
+                    found_fd := true;
+                    break;
+                end if;
+                j := j + 1;
+            end while;
+            if not found_fd then
+                hub.rooms[i].fds.Push(client_fd);
+            end if;
+            break;
+        end if;
+        i := i + 1;
+    end while;
+    if not found_room then
+        SetLength(new_fds, 1);
+        new_fds[0] := client_fd;
+        hub.rooms.Push(WsRoomEntry(room: room, fds: new_fds));
+    end if;
+    Sync.MutexUnlock(mut borrow hub.lock);
+end WsJoinRoom;
+
+procedure WsLeaveRoom(mut borrow hub: WsHub; client_fd: Int32; borrow room: String) is
+var
+    i, j, n, m: Int32;
+    kept: array of Int32;
+begin
+    Sync.MutexLock(mut borrow hub.lock);
+    n := Int32(Length(hub.rooms));
+    i := 0;
+    while i < n do
+        if hub.rooms[i].room = room then
+            SetLength(kept, 0);
+            m := Int32(Length(hub.rooms[i].fds));
+            j := 0;
+            while j < m do
+                if hub.rooms[i].fds[j] <> client_fd then
+                    kept.Push(hub.rooms[i].fds[j]);
+                end if;
+                j := j + 1;
+            end while;
+            hub.rooms[i].fds := kept;
+            break;
+        end if;
+        i := i + 1;
+    end while;
+    Sync.MutexUnlock(mut borrow hub.lock);
+end WsLeaveRoom;
+
+procedure WsLeaveAllRooms(mut borrow hub: WsHub; client_fd: Int32) is
+var
+    i, j, n, m: Int32;
+    kept: array of Int32;
+begin
+    Sync.MutexLock(mut borrow hub.lock);
+    n := Int32(Length(hub.rooms));
+    i := 0;
+    while i < n do
+        SetLength(kept, 0);
+        m := Int32(Length(hub.rooms[i].fds));
+        j := 0;
+        while j < m do
+            if hub.rooms[i].fds[j] <> client_fd then
+                kept.Push(hub.rooms[i].fds[j]);
+            end if;
+            j := j + 1;
+        end while;
+        hub.rooms[i].fds := kept;
+        i := i + 1;
+    end while;
+    Sync.MutexUnlock(mut borrow hub.lock);
+end WsLeaveAllRooms;
+
+function WsRoomCount(mut borrow hub: WsHub; borrow room: String) return Int32 is
+var
+    i, n, cnt: Int32;
+begin
+    cnt := 0;
+    Sync.MutexLock(mut borrow hub.lock);
+    n := Int32(Length(hub.rooms));
+    i := 0;
+    while i < n do
+        if hub.rooms[i].room = room then
+            cnt := Int32(Length(hub.rooms[i].fds));
+            break;
+        end if;
+        i := i + 1;
+    end while;
+    Sync.MutexUnlock(mut borrow hub.lock);
+    return cnt;
+end WsRoomCount;
+
+function WsRoomMembers(mut borrow hub: WsHub; borrow room: String) return array of Int32 is
+var
+    i, j, n, m: Int32;
+    out_fds: array of Int32;
+begin
+    SetLength(out_fds, 0);
+    Sync.MutexLock(mut borrow hub.lock);
+    n := Int32(Length(hub.rooms));
+    i := 0;
+    while i < n do
+        if hub.rooms[i].room = room then
+            m := Int32(Length(hub.rooms[i].fds));
+            j := 0;
+            while j < m do
+                out_fds.Push(hub.rooms[i].fds[j]);
+                j := j + 1;
+            end while;
+            break;
+        end if;
+        i := i + 1;
+    end while;
+    Sync.MutexUnlock(mut borrow hub.lock);
+    return out_fds;
+end WsRoomMembers;
+
+function WsSendFrameToRoom(mut borrow hub: WsHub; borrow room, frame_hex: String) return Int32 is
+var
+    targets, alive_fds: array of Int32;
+    i, n, delivered, sent, fd: Int32;
+begin
+    targets := WsRoomMembers(mut borrow hub, borrow room);
+    n := Int32(Length(targets));
+    delivered := 0;
+    SetLength(alive_fds, 0);
+    i := 0;
+    while i < n do
+        fd := targets[i];
+        if fd >= 0 then
+            sent := SocketSendHex(fd, frame_hex);
+            if sent > 0 then
+                delivered := delivered + 1;
+                alive_fds.Push(fd);
+            end if;
+        end if;
+        i := i + 1;
+    end while;
+
+    Sync.MutexLock(mut borrow hub.lock);
+    n := Int32(Length(hub.rooms));
+    i := 0;
+    while i < n do
+        if hub.rooms[i].room = room then
+            hub.rooms[i].fds := alive_fds;
+            hub.total_broadcasts := hub.total_broadcasts + 1;
+            break;
+        end if;
+        i := i + 1;
+    end while;
+    Sync.MutexUnlock(mut borrow hub.lock);
+    return delivered;
+end WsSendFrameToRoom;
+
+function WsBroadcastText(mut borrow hub: WsHub; borrow room, text: String) return Int32 is
+var
+    frame_hex: String;
+begin
+    frame_hex := EncodeTextFrameHex(borrow text);
+    return WsSendFrameToRoom(mut borrow hub, borrow room, borrow frame_hex);
+end WsBroadcastText;
+
+function WsBroadcastBinary(mut borrow hub: WsHub; borrow room: String; borrow payload: array of UInt8) return Int32 is
+var
+    frame_hex: String;
+begin
+    frame_hex := EncodeBinaryFrameHex(borrow payload);
+    return WsSendFrameToRoom(mut borrow hub, borrow room, borrow frame_hex);
+end WsBroadcastBinary;
+
+function WsHeartbeatPingAll(mut borrow hub: WsHub; borrow payload: String) return Int32 is
+var
+    room_names: array of String;
+    frame_hex: String;
+    i, n, total_pinged: Int32;
+begin
+    SetLength(room_names, 0);
+    Sync.MutexLock(mut borrow hub.lock);
+    n := Int32(Length(hub.rooms));
+    i := 0;
+    while i < n do
+        room_names.Push(hub.rooms[i].room);
+        i := i + 1;
+    end while;
+    Sync.MutexUnlock(mut borrow hub.lock);
+
+    frame_hex := EncodePingFrameHex(borrow payload);
+    total_pinged := 0;
+    n := Int32(Length(room_names));
+    i := 0;
+    while i < n do
+        total_pinged := total_pinged + WsSendFrameToRoom(mut borrow hub, borrow room_names[i], borrow frame_hex);
+        i := i + 1;
+    end while;
+    return total_pinged;
+end WsHeartbeatPingAll;
 
 end ZephyrWs.

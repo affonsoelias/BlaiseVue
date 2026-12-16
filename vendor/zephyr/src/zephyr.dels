@@ -3,6 +3,13 @@ module Zephyr;
 import ZephyrSecurity;
 import ZephyrWs;
 import ZephyrHttp;
+import ZephyrRouter;
+import ZephyrCompress;
+import Url;
+import Crypto;
+import Bytes;
+import Sync;
+import Signal;
 
 interface
 
@@ -22,6 +29,11 @@ type
         enable_security_headers: Bool;
         rate_limit_max: Int32;
         rate_limit_window_ms: Int32;
+        worker_threads: Int32;
+        shutdown_grace_ms: Int32;
+        max_json_depth: Int32;
+        trust_proxy: Bool;
+        trusted_proxies: String;
     end record;
 
     Request = record
@@ -49,12 +61,31 @@ type
     end record;
 
     RouteHandler = function(Request) return Response;
+    NextFn = function(Request) return Response;
+    MiddlewareFunc = function(Request, NextFn) return Response;
     WsHandler = function(String) return String;
+    WsBinaryHandler = function(array of UInt8) return array of UInt8;
+
+    ShutdownController = record
+        flag: Sync.AtomicInt32;
+        active_conns: Sync.AtomicInt32;
+        accepted_total: Sync.AtomicInt32;
+        served_total: Sync.AtomicInt32;
+        listen_fd: Sync.AtomicInt32;
+    end record;
+
+    DispatchJob = record
+        kind: Int32;
+        req: Request;
+        ws_bytes: array of UInt8;
+        reply_ch: Channel<Response>;
+    end record;
 
     Route = record
         method: String;
         path: String;
         handler: RouteHandler;
+        middlewares: array of MiddlewareFunc;
     end record;
 
     WsRoute = record
@@ -62,20 +93,57 @@ type
         handler: WsHandler;
     end record;
 
+    WsBinaryRoute = record
+        path: String;
+        handler: WsBinaryHandler;
+    end record;
+
+    RouteGroup = record
+        prefix: String;
+        middlewares: array of MiddlewareFunc;
+        routes: array of Route;
+    end record;
+
+    ResponseBuilder = record
+        status_code: Int32;
+        extra_headers: String;
+        close_conn: Bool;
+    end record;
+
     ZephyrServer = record
         config: ZephyrConfig;
         routes: array of Route;
         ws_routes: array of WsRoute;
+        ws_binary_routes: array of WsBinaryRoute;
         rate_limiter: RateLimiter;
         listen_fd: Int32;
         is_running: Bool;
         requests_served: Int64;
         static_dir: String;
+        middlewares: array of MiddlewareFunc;
+    end record;
+
+    ZephyrTestClient = record
+        server: ZephyrServer;
+        default_headers: String;
+        default_ip: String;
+        default_auth: String;
     end record;
 
 function DefaultConfig(port: UInt32) return ZephyrConfig;
 function NewServer(port: UInt32) return ZephyrServer;
 function NewServerWithConfig(cfg: ZephyrConfig) return ZephyrServer;
+function NewGroup(borrow prefix: String) return RouteGroup;
+function NewTestClient(borrow srv: ZephyrServer) return ZephyrTestClient;
+function NewShutdownController() return ShutdownController;
+procedure DestroyShutdownController(mut borrow ctrl: ShutdownController);
+procedure RequestShutdown(borrow ctrl: ShutdownController);
+function IsShuttingDown(borrow ctrl: ShutdownController) return Bool;
+function ActiveConnections(borrow ctrl: ShutdownController) return Int32;
+function TotalServedConcurrent(borrow ctrl: ShutdownController) return Int32;
+function WaitForGracefulDrain(borrow ctrl: ShutdownController; timeout_ms: Int32) return Bool;
+function WaitSocketReadable(fd, timeout_ms: Int32) return Bool;
+function PollSocketsRead(borrow fds: array of Int32; timeout_ms: Int32) return array of Int32;
 
 procedure AddGet(mut borrow srv: ZephyrServer; borrow path: String; handler: RouteHandler);
 procedure AddPost(mut borrow srv: ZephyrServer; borrow path: String; handler: RouteHandler);
@@ -83,27 +151,70 @@ procedure AddPut(mut borrow srv: ZephyrServer; borrow path: String; handler: Rou
 procedure AddDelete(mut borrow srv: ZephyrServer; borrow path: String; handler: RouteHandler);
 procedure AddPatch(mut borrow srv: ZephyrServer; borrow path: String; handler: RouteHandler);
 procedure AddWs(mut borrow srv: ZephyrServer; borrow path: String; handler: WsHandler);
+procedure AddWsBinary(mut borrow srv: ZephyrServer; borrow path: String; handler: WsBinaryHandler);
+procedure AddMiddleware(mut borrow srv: ZephyrServer; mw: MiddlewareFunc);
+procedure MountRouteGroup(mut borrow srv: ZephyrServer; borrow grp: RouteGroup);
 procedure SetStaticDir(mut borrow srv: ZephyrServer; borrow dir: String);
+procedure StopServer(mut borrow srv: ZephyrServer);
 function DetectMimeType(borrow path: String) return String;
 
 function OkJson(borrow json_body: String) return Response;
 function OkText(borrow text_body: String) return Response;
+function OkHtml(borrow html_body: String) return Response;
 function CreatedJson(borrow json_body: String) return Response;
 function NoContent() return Response;
+function Redirect(borrow location: String; status_code: Int32) return Response;
+function SseEventMsg(borrow event_name, data, id: String) return SseEvent;
+function Sse(borrow events_body: String) return Response;
+function SseEvents(borrow events: array of SseEvent) return Response;
+function SseBeginStream(client_fd: Int32; borrow extra_headers, sec_cors: String) return Bool;
+function SseSendEvent(client_fd: Int32; borrow ev: SseEvent) return Bool;
+function Status(status_code: Int32) return ResponseBuilder;
 function ErrorJson(status_code: Int32; borrow msg: String) return Response;
 function BadRequest(borrow msg: String) return Response;
 function Unauthorized(borrow msg: String) return Response;
+function Forbidden(borrow msg: String) return Response;
 function NotFound(borrow msg: String) return Response;
+function MethodNotAllowed(borrow msg: String) return Response;
+function Conflict(borrow msg: String) return Response;
 function PayloadTooLarge(borrow msg: String) return Response;
+function RangeNotSatisfiable(total_len: Int64) return Response;
+function UnprocessableEntity(borrow msg: String) return Response;
 function HeaderTooLarge(borrow msg: String) return Response;
 function TooManyRequests(borrow msg: String) return Response;
+function InternalError(borrow msg: String) return Response;
+function Download(borrow file_path, download_name: String) return Response;
+function StreamFile(borrow file_path: String) return Response;
+function ServeFileWithRange(borrow req: Request; borrow file_path: String) return Response;
 
 function GetHeader(borrow req: Request; borrow name: String) return String;
+function GetParam(borrow req: Request; borrow key: String) return String;
+function GetQuery(borrow req: Request; borrow key: String) return String;
+function GetQueryAll(borrow req: Request; borrow key: String) return array of String;
+function GetCookie(borrow req: Request; borrow name: String) return String;
+
+function MiddlewareRequestId(req: Request; next: NextFn) return Response;
+function MiddlewareLogger(req: Request; next: NextFn) return Response;
+function MiddlewareRecovery(req: Request; next: NextFn) return Response;
+function MiddlewareETag(req: Request; next: NextFn) return Response;
+function MiddlewareCompression(req: Request; next: NextFn) return Response;
+function MiddlewareBodyLimit(max_bytes: Int32) return MiddlewareFunc;
+function MiddlewareJsonDepthLimit(max_depth: Int32) return MiddlewareFunc;
+function MiddlewareTrustedProxy(borrow trusted_proxies: String) return MiddlewareFunc;
+function MiddlewareCors(allow_origin, allow_methods, allow_headers: String) return MiddlewareFunc;
+
 function DispatchRequest(mut borrow srv: ZephyrServer; borrow req: Request) return Response;
 function ServeN(mut borrow srv: ZephyrServer; max_conns: Int32) return Bool;
+function ServeConcurrentN(mut borrow srv: ZephyrServer; max_conns: Int32; borrow ctrl: ShutdownController) return Bool;
+function ServePool(mut borrow srv: ZephyrServer; borrow ctrl: ShutdownController) return Bool;
 procedure ListenAndServe(mut borrow srv: ZephyrServer);
+procedure ListenAndServeConcurrent(mut borrow srv: ZephyrServer; borrow ctrl: ShutdownController);
 
 implementation
+
+const
+    HEADER_ROUTE_PARAMS = "X-Zephyr-Route-Params";
+    BINARY_HEX_PREFIX = "zephyr-hex:";
 
 function DefaultConfig(port: UInt32) return ZephyrConfig is
 begin
@@ -121,7 +232,12 @@ begin
         cors_headers: "Content-Type, Authorization, X-Requested-With",
         enable_security_headers: true,
         rate_limit_max: 1000,
-        rate_limit_window_ms: 60000
+        rate_limit_window_ms: 60000,
+        worker_threads: 4,
+        shutdown_grace_ms: 3000,
+        max_json_depth: 32,
+        trust_proxy: false,
+        trusted_proxies: "127.0.0.1,::1"
     );
 end DefaultConfig;
 
@@ -129,34 +245,169 @@ function NewServerWithConfig(cfg: ZephyrConfig) return ZephyrServer is
 var
     empty_routes: array of Route;
     empty_ws: array of WsRoute;
+    empty_ws_bin: array of WsBinaryRoute;
+    empty_mws: array of MiddlewareFunc;
     rl: RateLimiter;
 begin
     SetLength(empty_routes, 0);
     SetLength(empty_ws, 0);
+    SetLength(empty_ws_bin, 0);
+    SetLength(empty_mws, 0);
     rl := NewRateLimiter(cfg.rate_limit_max, cfg.rate_limit_window_ms);
     return ZephyrServer(
         config: cfg,
         routes: empty_routes,
         ws_routes: empty_ws,
+        ws_binary_routes: empty_ws_bin,
         rate_limiter: rl,
         listen_fd: -1,
         is_running: false,
         requests_served: 0,
-        static_dir: ""
+        static_dir: "",
+        middlewares: empty_mws
     );
 end NewServerWithConfig;
 
 function NewServer(port: UInt32) return ZephyrServer is
-var
-    cfg: ZephyrConfig;
 begin
-    cfg := DefaultConfig(port);
-    return NewServerWithConfig(cfg);
+    return NewServerWithConfig(DefaultConfig(port));
 end NewServer;
+
+function NewShutdownController() return ShutdownController is
+begin
+    Signal.ResetShutdownFlag();
+    return ShutdownController(
+        flag: Sync.NewAtomic(0),
+        active_conns: Sync.NewAtomic(0),
+        accepted_total: Sync.NewAtomic(0),
+        served_total: Sync.NewAtomic(0),
+        listen_fd: Sync.NewAtomic(-1)
+    );
+end NewShutdownController;
+
+procedure DestroyShutdownController(mut borrow ctrl: ShutdownController) is
+var
+    lfd: Int32;
+begin
+    lfd := Sync.AtomicLoad(borrow ctrl.listen_fd);
+    if (lfd >= 0) and Sync.AtomicCompareExchange(borrow ctrl.listen_fd, lfd, -1) then
+        SocketClose(lfd);
+    end if;
+    Sync.AtomicDestroy(mut borrow ctrl.flag);
+    Sync.AtomicDestroy(mut borrow ctrl.active_conns);
+    Sync.AtomicDestroy(mut borrow ctrl.accepted_total);
+    Sync.AtomicDestroy(mut borrow ctrl.served_total);
+    Sync.AtomicDestroy(mut borrow ctrl.listen_fd);
+end DestroyShutdownController;
+
+procedure RequestShutdown(borrow ctrl: ShutdownController) is
+var
+    lfd: Int32;
+begin
+    Sync.AtomicStore(borrow ctrl.flag, 1);
+    lfd := Sync.AtomicLoad(borrow ctrl.listen_fd);
+    if (lfd >= 0) and Sync.AtomicCompareExchange(borrow ctrl.listen_fd, lfd, -1) then
+        SocketClose(lfd);
+    end if;
+end RequestShutdown;
+
+function IsShuttingDown(borrow ctrl: ShutdownController) return Bool is
+begin
+    return Sync.AtomicLoad(borrow ctrl.flag) <> 0;
+end IsShuttingDown;
+
+function ActiveConnections(borrow ctrl: ShutdownController) return Int32 is
+begin
+    return Sync.AtomicLoad(borrow ctrl.active_conns);
+end ActiveConnections;
+
+function TotalServedConcurrent(borrow ctrl: ShutdownController) return Int32 is
+begin
+    return Sync.AtomicLoad(borrow ctrl.served_total);
+end TotalServedConcurrent;
+
+function WaitForGracefulDrain(borrow ctrl: ShutdownController; timeout_ms: Int32) return Bool is
+var
+    start_ns, limit_ns, elapsed_ns: UInt64;
+begin
+    start_ns := GetNanoseconds();
+    if timeout_ms <= 0 then
+        return Sync.AtomicLoad(borrow ctrl.active_conns) = 0;
+    end if;
+    limit_ns := UInt64(timeout_ms) * 1000000;
+    while Sync.AtomicLoad(borrow ctrl.active_conns) > 0 do
+        elapsed_ns := GetNanoseconds() - start_ns;
+        if elapsed_ns >= limit_ns then
+            return false;
+        end if;
+        yield;
+    end while;
+    return true;
+end WaitForGracefulDrain;
+
+function WaitSocketReadable(fd, timeout_ms: Int32) return Bool is
+begin
+    if fd < 0 then
+        return false;
+    end if;
+    return (SocketPoll(fd, 1, timeout_ms) and 1) <> 0;
+end WaitSocketReadable;
+
+function PollSocketsRead(borrow fds: array of Int32; timeout_ms: Int32) return array of Int32 is
+var
+    ev_mask: array of Int32;
+    i, n: Int32;
+begin
+    n := Int32(Length(borrow fds));
+    SetLength(ev_mask, n);
+    i := 0;
+    while i < n do
+        ev_mask[i] := 1;
+        i := i + 1;
+    end while;
+    return SocketPollMany(fds, ev_mask, timeout_ms);
+end PollSocketsRead;
+
+function NewGroup(borrow prefix: String) return RouteGroup is
+var
+    empty_mws: array of MiddlewareFunc;
+    empty_routes: array of Route;
+begin
+    SetLength(empty_mws, 0);
+    SetLength(empty_routes, 0);
+    return RouteGroup(
+        prefix: NormalizeRoutePath(borrow prefix),
+        middlewares: empty_mws,
+        routes: empty_routes
+    );
+end NewGroup;
+
+function NewTestClient(borrow srv: ZephyrServer) return ZephyrTestClient is
+begin
+    return ZephyrTestClient(
+        server: srv,
+        default_headers: "",
+        default_ip: "127.0.0.1",
+        default_auth: ""
+    );
+end NewTestClient;
+
+function EmptyMws() return array of MiddlewareFunc is
+var
+    arr: array of MiddlewareFunc;
+begin
+    SetLength(arr, 0);
+    return arr;
+end EmptyMws;
 
 procedure AddRouteInternal(mut borrow srv: ZephyrServer; borrow method, path: String; handler: RouteHandler) is
 begin
-    srv.routes.Push(Route(method: UpperCase(Trim(method)), path: Trim(path), handler: handler));
+    srv.routes.Push(Route(
+        method: UpperCase(Trim(method)),
+        path: NormalizeRoutePath(borrow path),
+        handler: handler,
+        middlewares: EmptyMws()
+    ));
 end AddRouteInternal;
 
 procedure AddGet(mut borrow srv: ZephyrServer; borrow path: String; handler: RouteHandler) is
@@ -186,8 +437,67 @@ end AddPatch;
 
 procedure AddWs(mut borrow srv: ZephyrServer; borrow path: String; handler: WsHandler) is
 begin
-    srv.ws_routes.Push(WsRoute(path: Trim(path), handler: handler));
+    srv.ws_routes.Push(WsRoute(path: NormalizeRoutePath(borrow path), handler: handler));
 end AddWs;
+
+procedure AddWsBinary(mut borrow srv: ZephyrServer; borrow path: String; handler: WsBinaryHandler) is
+begin
+    srv.ws_binary_routes.Push(WsBinaryRoute(path: NormalizeRoutePath(borrow path), handler: handler));
+end AddWsBinary;
+
+procedure StopServer(mut borrow srv: ZephyrServer) is
+begin
+    srv.is_running := false;
+    if srv.listen_fd >= 0 then
+        SocketClose(srv.listen_fd);
+        srv.listen_fd := -1;
+    end if;
+end StopServer;
+
+procedure AddMiddleware(mut borrow srv: ZephyrServer; mw: MiddlewareFunc) is
+begin
+    srv.middlewares.Push(mw);
+end AddMiddleware;
+
+function MergeMiddlewareLists(borrow first, second: array of MiddlewareFunc) return array of MiddlewareFunc is
+var
+    out_mws: array of MiddlewareFunc;
+    j, n1, n2: Int32;
+begin
+    SetLength(out_mws, 0);
+    n1 := Int32(Length(borrow first));
+    j := 0;
+    while j < n1 do
+        out_mws.Push(first[j]);
+        j := j + 1;
+    end while;
+    n2 := Int32(Length(borrow second));
+    j := 0;
+    while j < n2 do
+        out_mws.Push(second[j]);
+        j := j + 1;
+    end while;
+    return out_mws;
+end MergeMiddlewareLists;
+
+procedure MountRouteGroup(mut borrow srv: ZephyrServer; borrow grp: RouteGroup) is
+var
+    i, n_routes: Int32;
+    full_path: String;
+begin
+    n_routes := Int32(Length(borrow grp.routes));
+    i := 0;
+    while i < n_routes do
+        full_path := JoinRoutePath(borrow grp.prefix, borrow grp.routes[i].path);
+        srv.routes.Push(Route(
+            method: grp.routes[i].method,
+            path: full_path,
+            handler: grp.routes[i].handler,
+            middlewares: MergeMiddlewareLists(borrow grp.middlewares, borrow grp.routes[i].middlewares)
+        ));
+        i := i + 1;
+    end while;
+end MountRouteGroup;
 
 procedure SetStaticDir(mut borrow srv: ZephyrServer; borrow dir: String) is
 var
@@ -272,10 +582,91 @@ impl ZephyrServer
         AddWs(mut borrow self, borrow path, handler);
     end Ws;
 
+    procedure WsBinary(mut borrow self; borrow path: String; handler: WsBinaryHandler) is
+    begin
+        AddWsBinary(mut borrow self, borrow path, handler);
+    end WsBinary;
+
+    procedure Stop(mut borrow self) is
+    begin
+        StopServer(mut borrow self);
+    end Stop;
+
+    procedure Use(mut borrow self; mw: MiddlewareFunc) is
+    begin
+        AddMiddleware(mut borrow self, mw);
+    end Use;
+
+    function Group(borrow self; borrow prefix: String) return RouteGroup is
+    begin
+        return NewGroup(borrow prefix);
+    end Group;
+
+    procedure Mount(mut borrow self; borrow grp: RouteGroup) is
+    begin
+        MountRouteGroup(mut borrow self, borrow grp);
+    end Mount;
+
     procedure ServeStatic(mut borrow self; borrow dir: String) is
     begin
         SetStaticDir(mut borrow self, borrow dir);
     end ServeStatic;
+end impl;
+
+impl RouteGroup
+    procedure Use(mut borrow self; mw: MiddlewareFunc) is
+    begin
+        self.middlewares.Push(mw);
+    end Use;
+
+    procedure Get(mut borrow self; borrow path: String; handler: RouteHandler) is
+    begin
+        self.routes.Push(Route(method: "GET", path: path, handler: handler, middlewares: EmptyMws()));
+    end Get;
+
+    procedure Post(mut borrow self; borrow path: String; handler: RouteHandler) is
+    begin
+        self.routes.Push(Route(method: "POST", path: path, handler: handler, middlewares: EmptyMws()));
+    end Post;
+
+    procedure Put(mut borrow self; borrow path: String; handler: RouteHandler) is
+    begin
+        self.routes.Push(Route(method: "PUT", path: path, handler: handler, middlewares: EmptyMws()));
+    end Put;
+
+    procedure Delete(mut borrow self; borrow path: String; handler: RouteHandler) is
+    begin
+        self.routes.Push(Route(method: "DELETE", path: path, handler: handler, middlewares: EmptyMws()));
+    end Delete;
+
+    procedure Patch(mut borrow self; borrow path: String; handler: RouteHandler) is
+    begin
+        self.routes.Push(Route(method: "PATCH", path: path, handler: handler, middlewares: EmptyMws()));
+    end Patch;
+
+    function Group(borrow self; borrow sub_prefix: String) return RouteGroup is
+    begin
+        return NewGroup(borrow sub_prefix);
+    end Group;
+
+    procedure Mount(mut borrow self; borrow child: RouteGroup) is
+    var
+        i, n_routes: Int32;
+        rel_path: String;
+    begin
+        n_routes := Int32(Length(borrow child.routes));
+        i := 0;
+        while i < n_routes do
+            rel_path := JoinRoutePath(borrow child.prefix, borrow child.routes[i].path);
+            self.routes.Push(Route(
+                method: child.routes[i].method,
+                path: rel_path,
+                handler: child.routes[i].handler,
+                middlewares: MergeMiddlewareLists(borrow child.middlewares, borrow child.routes[i].middlewares)
+            ));
+            i := i + 1;
+        end while;
+    end Mount;
 end impl;
 
 function OkJson(borrow json_body: String) return Response is
@@ -288,6 +679,11 @@ begin
     return Response(status: 200, content_type: "text/plain; charset=utf-8", body: text_body, extra_headers: "", close_connection: false, file_path: "");
 end OkText;
 
+function OkHtml(borrow html_body: String) return Response is
+begin
+    return Response(status: 200, content_type: "text/html; charset=utf-8", body: html_body, extra_headers: "", close_connection: false, file_path: "");
+end OkHtml;
+
 function CreatedJson(borrow json_body: String) return Response is
 begin
     return Response(status: 201, content_type: "application/json; charset=utf-8", body: json_body, extra_headers: "", close_connection: false, file_path: "");
@@ -297,6 +693,235 @@ function NoContent() return Response is
 begin
     return Response(status: 204, content_type: "text/plain", body: "", extra_headers: "", close_connection: false, file_path: "");
 end NoContent;
+
+function Redirect(borrow location: String; status_code: Int32) return Response is
+var
+    code: Int32;
+    loc_hdr: String;
+begin
+    code := status_code;
+    if (code <> 301) and (code <> 302) and (code <> 307) and (code <> 308) then
+        code := 302;
+    end if;
+    loc_hdr := "Location: " + SanitizeHeaderValue(borrow location) + "\r\n";
+    return Response(status: code, content_type: "text/plain; charset=utf-8", body: "", extra_headers: loc_hdr, close_connection: false, file_path: "");
+end Redirect;
+
+function SseEventMsg(borrow event_name, data, id: String) return SseEvent is
+begin
+    return SseEvent(event_name: event_name, data: data, id: id, retry_ms: 0);
+end SseEventMsg;
+
+function Sse(borrow events_body: String) return Response is
+begin
+    return Response(
+        status: 200,
+        content_type: "text/event-stream; charset=utf-8",
+        body: events_body,
+        extra_headers: "Cache-Control: no-cache\r\nX-Accel-Buffering: no\r\n",
+        close_connection: false,
+        file_path: ""
+    );
+end Sse;
+
+function SseEvents(borrow events: array of SseEvent) return Response is
+begin
+    return Sse(borrow FormatSseBatch(borrow events));
+end SseEvents;
+
+function SseBeginStream(client_fd: Int32; borrow extra_headers, sec_cors: String) return Bool is
+var
+    hdrs: String;
+begin
+    if client_fd < 0 then
+        return false;
+    end if;
+    hdrs := "HTTP/1.1 200 OK\r\n" +
+            "Server: Zephyr-DelSafe/0.3\r\n" +
+            "Content-Type: text/event-stream; charset=utf-8\r\n" +
+            "Cache-Control: no-cache\r\n" +
+            "X-Accel-Buffering: no\r\n" +
+            "Connection: close\r\n";
+    if Length(borrow sec_cors) > 0 then
+        hdrs := hdrs + sec_cors;
+    end if;
+    if Length(borrow extra_headers) > 0 then
+        hdrs := hdrs + extra_headers;
+    end if;
+    hdrs := hdrs + "\r\n";
+    return SocketSend(client_fd, hdrs) > 0;
+end SseBeginStream;
+
+function SseSendEvent(client_fd: Int32; borrow ev: SseEvent) return Bool is
+var
+    formatted: String;
+begin
+    if client_fd < 0 then
+        return false;
+    end if;
+    formatted := FormatSseEvent(borrow ev);
+    return SocketSend(client_fd, formatted) > 0;
+end SseSendEvent;
+
+function Status(status_code: Int32) return ResponseBuilder is
+begin
+    return ResponseBuilder(
+        status_code: status_code,
+        extra_headers: "",
+        close_conn: status_code >= 413
+    );
+end Status;
+
+impl ResponseBuilder
+    function Header(borrow self; borrow name, val: String) return ResponseBuilder is
+    var
+        line: String;
+    begin
+        line := SanitizeHeaderValue(borrow name) + ": " + SanitizeHeaderValue(borrow val) + "\r\n";
+        return self with (extra_headers: self.extra_headers + line);
+    end Header;
+
+    function Cookie(borrow self; borrow name, val: String) return ResponseBuilder is
+    var
+        line: String;
+    begin
+        line := BuildSetCookieHeader(borrow name, borrow val, "/", -1, true, false, "Lax");
+        return self with (extra_headers: self.extra_headers + line);
+    end Cookie;
+
+    function Json(borrow self; borrow json_body: String) return Response is
+    begin
+        return Response(
+            status: self.status_code,
+            content_type: "application/json; charset=utf-8",
+            body: json_body,
+            extra_headers: self.extra_headers,
+            close_connection: self.close_conn,
+            file_path: ""
+        );
+    end Json;
+
+    function Text(borrow self; borrow text_body: String) return Response is
+    begin
+        return Response(
+            status: self.status_code,
+            content_type: "text/plain; charset=utf-8",
+            body: text_body,
+            extra_headers: self.extra_headers,
+            close_connection: self.close_conn,
+            file_path: ""
+        );
+    end Text;
+
+    function Html(borrow self; borrow html_body: String) return Response is
+    begin
+        return Response(
+            status: self.status_code,
+            content_type: "text/html; charset=utf-8",
+            body: html_body,
+            extra_headers: self.extra_headers,
+            close_connection: self.close_conn,
+            file_path: ""
+        );
+    end Html;
+
+    function Send(borrow self; borrow content_type, body: String) return Response is
+    begin
+        return Response(
+            status: self.status_code,
+            content_type: content_type,
+            body: body,
+            extra_headers: self.extra_headers,
+            close_connection: self.close_conn,
+            file_path: ""
+        );
+    end Send;
+
+    function Sse(borrow self; borrow events: array of SseEvent) return Response is
+    begin
+        return Response(
+            status: self.status_code,
+            content_type: "text/event-stream; charset=utf-8",
+            body: FormatSseBatch(borrow events),
+            extra_headers: "Cache-Control: no-cache\r\nX-Accel-Buffering: no\r\n" + self.extra_headers,
+            close_connection: self.close_conn,
+            file_path: ""
+        );
+    end Sse;
+
+    function EventStream(borrow self; borrow events: array of SseEvent) return Response is
+    begin
+        return self.Sse(borrow events);
+    end EventStream;
+end impl;
+
+impl Response
+    function WithHeader(borrow self; borrow name, val: String) return Response is
+    var
+        line: String;
+    begin
+        line := SanitizeHeaderValue(borrow name) + ": " + SanitizeHeaderValue(borrow val) + "\r\n";
+        return self with (extra_headers: self.extra_headers + line);
+    end WithHeader;
+
+    function SetCookie(borrow self; borrow name, val, path: String; max_age_sec: Int32; http_only, secure: Bool; borrow same_site: String) return Response is
+    var
+        line: String;
+    begin
+        line := BuildSetCookieHeader(borrow name, borrow val, borrow path, max_age_sec, http_only, secure, borrow same_site);
+        return self with (extra_headers: self.extra_headers + line);
+    end SetCookie;
+
+    function SetCookieSimple(borrow self; borrow name, val: String) return Response is
+    var
+        line: String;
+    begin
+        line := BuildSetCookieHeader(borrow name, borrow val, "/", -1, true, false, "Lax");
+        return self with (extra_headers: self.extra_headers + line);
+    end SetCookieSimple;
+
+    function WithStatus(borrow self; code: Int32) return Response is
+    begin
+        return self with (status: code);
+    end WithStatus;
+
+    function WithETag(borrow self; borrow tag: String) return Response is
+    var
+        line: String;
+    begin
+        line := "ETag: " + SanitizeHeaderValue(borrow tag) + "\r\n";
+        return self with (extra_headers: self.extra_headers + line);
+    end WithETag;
+
+    function WithClose(borrow self; close_conn: Bool) return Response is
+    begin
+        return self with (close_connection: close_conn);
+    end WithClose;
+
+    function Header(borrow self; borrow name: String) return String is
+    begin
+        return GetHeaderRaw(borrow self.extra_headers, borrow name);
+    end Header;
+
+    function IsCompressed(borrow self) return Bool is
+    var
+        ce: String;
+    begin
+        ce := LowerCase(GetHeaderRaw(borrow self.extra_headers, "Content-Encoding"));
+        return StartsWith(self.file_path, BINARY_HEX_PREFIX) and ((ce = "gzip") or (ce = "deflate"));
+    end IsCompressed;
+
+    function CompressedHex(borrow self) return String is
+    var
+        plen: Int32;
+    begin
+        if not StartsWith(self.file_path, BINARY_HEX_PREFIX) then
+            return "";
+        end if;
+        plen := Int32(Length(BINARY_HEX_PREFIX));
+        return Substring(borrow self.file_path, UInt32(plen), UInt32(Int32(Length(borrow self.file_path)) - plen));
+    end CompressedHex;
+end impl;
 
 function ErrorJson(status_code: Int32; borrow msg: String) return Response is
 var
@@ -323,15 +948,46 @@ begin
     return ErrorJson(401, borrow msg);
 end Unauthorized;
 
+function Forbidden(borrow msg: String) return Response is
+begin
+    return ErrorJson(403, borrow msg);
+end Forbidden;
+
 function NotFound(borrow msg: String) return Response is
 begin
     return ErrorJson(404, borrow msg);
 end NotFound;
 
+function MethodNotAllowed(borrow msg: String) return Response is
+begin
+    return ErrorJson(405, borrow msg);
+end MethodNotAllowed;
+
+function Conflict(borrow msg: String) return Response is
+begin
+    return ErrorJson(409, borrow msg);
+end Conflict;
+
 function PayloadTooLarge(borrow msg: String) return Response is
 begin
     return ErrorJson(413, borrow msg);
 end PayloadTooLarge;
+
+function RangeNotSatisfiable(total_len: Int64) return Response is
+var
+    resp: Response;
+begin
+    resp := ErrorJson(416, "Requested range not satisfiable");
+    return resp with (
+        extra_headers: "Content-Range: bytes */" + IntToStr(total_len) + "\r\n",
+        close_connection: false
+    );
+end RangeNotSatisfiable;
+
+function UnprocessableEntity(borrow msg: String) return Response is
+begin
+    return ErrorJson(422, borrow msg);
+end UnprocessableEntity;
 
 function HeaderTooLarge(borrow msg: String) return Response is
 begin
@@ -343,26 +999,517 @@ begin
     return ErrorJson(429, borrow msg);
 end TooManyRequests;
 
+function InternalError(borrow msg: String) return Response is
+begin
+    return ErrorJson(500, borrow msg);
+end InternalError;
+
+function Download(borrow file_path, download_name: String) return Response is
+var
+    clean_name: String;
+begin
+    if (not IsSafeFilePath(borrow file_path)) or (not FileExists(file_path)) or DirExists(file_path) then
+        return NotFound("File not found");
+    end if;
+    clean_name := Replace(SanitizeHeaderValue(borrow download_name), "\"", "");
+    if Length(borrow clean_name) = 0 then
+        clean_name := "download.bin";
+    end if;
+    return Response(
+        status: 200,
+        content_type: DetectMimeType(borrow file_path),
+        body: "",
+        extra_headers: "Content-Disposition: attachment; filename=\"" + clean_name + "\"\r\nAccept-Ranges: bytes\r\n",
+        close_connection: false,
+        file_path: file_path
+    );
+end Download;
+
+function StreamFile(borrow file_path: String) return Response is
+begin
+    if (not IsSafeFilePath(borrow file_path)) or (not FileExists(file_path)) or DirExists(file_path) then
+        return NotFound("File not found");
+    end if;
+    return Response(
+        status: 200,
+        content_type: DetectMimeType(borrow file_path),
+        body: "",
+        extra_headers: "Accept-Ranges: bytes\r\n",
+        close_connection: false,
+        file_path: file_path
+    );
+end StreamFile;
+
+function ServeFileWithRange(borrow req: Request; borrow file_path: String) return Response is
+var
+    range_hdr, hdrs, hex_slice: String;
+    raw_bytes, sliced: array of UInt8;
+    total_len: Int64;
+    range_res: Result<ByteRange, String>;
+    br: ByteRange;
+    count: Int32;
+begin
+    if (not IsSafeFilePath(borrow file_path)) or (not FileExists(file_path)) or DirExists(file_path) then
+        return NotFound("File not found");
+    end if;
+    range_hdr := GetHeader(borrow req, "Range");
+    if Length(borrow range_hdr) = 0 then
+        return StreamFile(borrow file_path);
+    end if;
+
+    raw_bytes := ReadFileBytes(borrow file_path);
+    total_len := Int64(Length(borrow raw_bytes));
+    range_res := ParseByteRangeHeader(borrow range_hdr, total_len);
+    if range_res.is_err then
+        return RangeNotSatisfiable(total_len);
+    end if;
+
+    br := range_res.value;
+    count := Int32((br.end_pos - br.start_pos) + 1);
+    sliced := Bytes.SliceBytes(borrow raw_bytes, Int32(br.start_pos), count);
+    hex_slice := Bytes.HexEncode(borrow sliced);
+    hdrs := "Accept-Ranges: bytes\r\nContent-Range: bytes " + IntToStr(br.start_pos) + "-" + IntToStr(br.end_pos) + "/" + IntToStr(total_len) + "\r\n";
+    return Response(
+        status: 206,
+        content_type: DetectMimeType(borrow file_path),
+        body: "",
+        extra_headers: hdrs,
+        close_connection: false,
+        file_path: BINARY_HEX_PREFIX + hex_slice
+    );
+end ServeFileWithRange;
+
 function GetHeader(borrow req: Request; borrow name: String) return String is
 begin
     return GetHeaderRaw(borrow req.headers_raw, borrow name);
 end GetHeader;
 
+function GetParam(borrow req: Request; borrow key: String) return String is
+var
+    encoded: String;
+begin
+    encoded := GetHeaderRaw(borrow req.headers_raw, HEADER_ROUTE_PARAMS);
+    return LookupRouteParam(borrow encoded, borrow key);
+end GetParam;
+
+function GetQuery(borrow req: Request; borrow key: String) return String is
+var
+    parsed: Result<array of Url.QueryParam, Url.UrlError>;
+    opt: Option<String>;
+begin
+    if (Length(borrow req.query) = 0) or (Length(borrow key) = 0) then
+        return "";
+    end if;
+    parsed := Url.ParseQuery(borrow req.query);
+    if parsed.is_err then
+        return "";
+    end if;
+    opt := Url.QueryGet(borrow parsed.value, borrow key);
+    if opt.is_some then
+        return opt.value;
+    end if;
+    return "";
+end GetQuery;
+
+function GetQueryAll(borrow req: Request; borrow key: String) return array of String is
+var
+    parsed: Result<array of Url.QueryParam, Url.UrlError>;
+    empty_res: array of String;
+begin
+    SetLength(empty_res, 0);
+    if (Length(borrow req.query) = 0) or (Length(borrow key) = 0) then
+        return empty_res;
+    end if;
+    parsed := Url.ParseQuery(borrow req.query);
+    if parsed.is_err then
+        return empty_res;
+    end if;
+    return Url.QueryGetAll(borrow parsed.value, borrow key);
+end GetQueryAll;
+
+function GetCookie(borrow req: Request; borrow name: String) return String is
+var
+    cookie_hdr: String;
+begin
+    cookie_hdr := GetHeader(borrow req, "Cookie");
+    return ParseCookieValue(borrow cookie_hdr, borrow name);
+end GetCookie;
+
+impl Request
+    function Header(borrow self; borrow name: String) return String is
+    begin
+        return GetHeader(borrow self, borrow name);
+    end Header;
+
+    function Param(borrow self; borrow key: String) return String is
+    begin
+        return GetParam(borrow self, borrow key);
+    end Param;
+
+    function Query(borrow self; borrow key: String) return String is
+    begin
+        return GetQuery(borrow self, borrow key);
+    end Query;
+
+    function QueryAll(borrow self; borrow key: String) return array of String is
+    begin
+        return GetQueryAll(borrow self, borrow key);
+    end QueryAll;
+
+    function Cookie(borrow self; borrow name: String) return String is
+    begin
+        return GetCookie(borrow self, borrow name);
+    end Cookie;
+
+    function ContentType(borrow self) return String is
+    begin
+        return GetHeader(borrow self, "Content-Type");
+    end ContentType;
+
+    function IsJson(borrow self) return Bool is
+    begin
+        return Contains(LowerCase(GetHeader(borrow self, "Content-Type")), "application/json");
+    end IsJson;
+
+    function BearerToken(borrow self) return String is
+    var
+        raw: String;
+    begin
+        raw := Trim(self.auth_token);
+        if Length(borrow raw) = 0 then
+            raw := Trim(GetHeader(borrow self, "Authorization"));
+        end if;
+        if StartsWith(LowerCase(raw), "bearer ") then
+            return Trim(Substring(borrow raw, 7, UInt32(Int32(Length(borrow raw)) - 7)));
+        end if;
+        return "";
+    end BearerToken;
+
+    function Negotiate(borrow self; borrow supported: array of String) return String is
+    begin
+        return NegotiateAccept(borrow GetHeader(borrow self, "Accept"), borrow supported);
+    end Negotiate;
+
+    function Multipart(borrow self) return Result<array of MultipartPart, String> is
+    begin
+        return ParseMultipartForm(borrow GetHeader(borrow self, "Content-Type"), borrow self.body);
+    end Multipart;
+
+    function ClientIP(borrow self) return String is
+    begin
+        return self.client_ip;
+    end ClientIP;
+
+    function Scheme(borrow self) return String is
+    var
+        proto: String;
+    begin
+        proto := LowerCase(Trim(GetHeader(borrow self, "X-Zephyr-Scheme")));
+        if Length(borrow proto) > 0 then
+            return proto;
+        end if;
+        proto := LowerCase(Trim(GetHeader(borrow self, "X-Forwarded-Proto")));
+        if (proto = "https") or (proto = "http") then
+            return proto;
+        end if;
+        return "http";
+    end Scheme;
+
+    function IsHttps(borrow self) return Bool is
+    begin
+        return self.Scheme() = "https";
+    end IsHttps;
+
+    function Host(borrow self) return String is
+    var
+        xfh: String;
+    begin
+        xfh := Trim(GetHeader(borrow self, "X-Forwarded-Host"));
+        if Length(borrow xfh) > 0 then
+            return xfh;
+        end if;
+        return Trim(GetHeader(borrow self, "Host"));
+    end Host;
+end impl;
+
+function MiddlewareRequestId(req: Request; next: NextFn) return Response is
+var
+    rid: String;
+    fwd_req: Request;
+    res: Response;
+begin
+    rid := SanitizeHeaderValue(borrow GetHeader(borrow req, "X-Request-Id"));
+    if Length(borrow rid) = 0 then
+        rid := "req-" + Crypto.RandomHex(8);
+        fwd_req := req with (headers_raw: req.headers_raw + "X-Request-Id: " + rid + "\r\n");
+    else
+        fwd_req := req;
+    end if;
+    res := next(fwd_req);
+    if Length(borrow GetHeaderRaw(borrow res.extra_headers, "X-Request-Id")) = 0 then
+        return res with (extra_headers: res.extra_headers + "X-Request-Id: " + rid + "\r\n");
+    end if;
+    return res;
+end MiddlewareRequestId;
+
+function MiddlewareLogger(req: Request; next: NextFn) return Response is
+var
+    res: Response;
+    rid: String;
+begin
+    res := next(req);
+    rid := GetHeaderRaw(borrow res.extra_headers, "X-Request-Id");
+    if Length(borrow rid) > 0 then
+        PrintLn("[ZEPHYR] " + req.method + " " + req.path + " -> " + IntToStr(res.status) + " (" + rid + ")");
+    else
+        PrintLn("[ZEPHYR] " + req.method + " " + req.path + " -> " + IntToStr(res.status));
+    end if;
+    return res;
+end MiddlewareLogger;
+
+function MiddlewareRecovery(req: Request; next: NextFn) return Response is
+var
+    res: Response;
+begin
+    res := InternalError("Internal server error");
+    try
+        res := next(req);
+    except
+        res := InternalError("Internal server error");
+    end try;
+    return res;
+end MiddlewareRecovery;
+
+function MiddlewareETag(req: Request; next: NextFn) return Response is
+var
+    res: Response;
+    existing_etag, digest, tag, inm, clean_inm: String;
+begin
+    res := next(req);
+    if ((req.method <> "GET") and (req.method <> "HEAD")) or (res.status <> 200) or (Length(borrow res.file_path) > 0) then
+        return res;
+    end if;
+
+    existing_etag := GetHeaderRaw(borrow res.extra_headers, "ETag");
+    if Length(borrow existing_etag) > 0 then
+        tag := existing_etag;
+    else
+        digest := Crypto.Sha256Str(borrow res.body);
+        tag := "\"" + Substring(borrow digest, 0, 16) + "\"";
+        res := res with (extra_headers: res.extra_headers + "ETag: " + tag + "\r\n");
+    end if;
+
+    inm := Trim(GetHeader(borrow req, "If-None-Match"));
+    if Length(borrow inm) > 0 then
+        clean_inm := inm;
+        if StartsWith(clean_inm, "W/") then
+            clean_inm := Trim(Substring(borrow clean_inm, 2, UInt32(Int32(Length(borrow clean_inm)) - 2)));
+        end if;
+        if (clean_inm = tag) or (inm = "*") then
+            return Response(
+                status: 304,
+                content_type: res.content_type,
+                body: "",
+                extra_headers: res.extra_headers,
+                close_connection: res.close_connection,
+                file_path: ""
+            );
+        end if;
+    end if;
+    return res;
+end MiddlewareETag;
+
+function MiddlewareCompression(req: Request; next: NextFn) return Response is
+var
+    res: Response;
+    ae, comp_hex, enc_hdr: String;
+begin
+    res := next(req);
+    if (res.status = 204) or (res.status = 304) or (Length(borrow res.file_path) > 0) then
+        return res;
+    end if;
+    if Length(borrow GetHeaderRaw(borrow res.extra_headers, "Content-Encoding")) > 0 then
+        return res;
+    end if;
+    if Int32(Length(borrow res.body)) < 32 then
+        return res;
+    end if;
+
+    ae := LowerCase(GetHeader(borrow req, "Accept-Encoding"));
+    if Contains(ae, "gzip") then
+        comp_hex := GzipCompressHex(borrow res.body);
+        enc_hdr := "Content-Encoding: gzip\r\nVary: Accept-Encoding\r\n";
+        return res with (
+            body: "",
+            extra_headers: res.extra_headers + enc_hdr,
+            file_path: BINARY_HEX_PREFIX + comp_hex
+        );
+    else if Contains(ae, "deflate") then
+        comp_hex := DeflateCompressHex(borrow res.body);
+        enc_hdr := "Content-Encoding: deflate\r\nVary: Accept-Encoding\r\n";
+        return res with (
+            body: "",
+            extra_headers: res.extra_headers + enc_hdr,
+            file_path: BINARY_HEX_PREFIX + comp_hex
+        );
+    end if;
+    return res;
+end MiddlewareCompression;
+
+function MiddlewareBodyLimit(max_bytes: Int32) return MiddlewareFunc is
+begin
+    return fn(req: Request; next: NextFn) return Response
+    begin
+        if (Int32(Length(borrow req.body)) > max_bytes) or (req.content_length > max_bytes) then
+            return PayloadTooLarge("Request body exceeds configured limit");
+        end if;
+        return next(req);
+    end fn;
+end MiddlewareBodyLimit;
+
+function ApplyJsonDepthLimitMiddleware(max_depth: Int32; borrow req: Request; next: NextFn) return Response is
+begin
+    if req.IsJson() and (Length(borrow req.body) > 0) then
+        if not ValidateJsonNestingDepth(borrow req.body, max_depth) then
+            return BadRequest("JSON nesting depth exceeds maximum limit");
+        end if;
+    end if;
+    return next(req);
+end ApplyJsonDepthLimitMiddleware;
+
+function MiddlewareJsonDepthLimit(max_depth: Int32) return MiddlewareFunc is
+begin
+    return fn(req: Request; next: NextFn) return Response => ApplyJsonDepthLimitMiddleware(max_depth, borrow req, next);
+end MiddlewareJsonDepthLimit;
+
+function ApplyTrustedProxyMiddleware(borrow trusted_proxies: String; borrow req: Request; next: NextFn) return Response is
+var
+    real_ip, xff, xri, xfp, next_hdrs: String;
+    fwd_req: Request;
+begin
+    if not IsTrustedProxyIp(borrow req.client_ip, borrow trusted_proxies) then
+        return next(req);
+    end if;
+    xff := GetHeader(borrow req, "X-Forwarded-For");
+    xri := GetHeader(borrow req, "X-Real-IP");
+    real_ip := ExtractForwardedClientIp(borrow req.client_ip, borrow xff, borrow xri, borrow trusted_proxies);
+    xfp := LowerCase(SanitizeHeaderValue(borrow GetHeader(borrow req, "X-Forwarded-Proto")));
+    next_hdrs := req.headers_raw;
+    if ((xfp = "https") or (xfp = "http")) and (Length(borrow GetHeaderRaw(borrow next_hdrs, "X-Zephyr-Scheme")) = 0) then
+        next_hdrs := next_hdrs + "X-Zephyr-Scheme: " + xfp + "\r\n";
+    end if;
+    fwd_req := req with (
+        client_ip: real_ip,
+        headers_raw: next_hdrs
+    );
+    return next(fwd_req);
+end ApplyTrustedProxyMiddleware;
+
+function MiddlewareTrustedProxy(borrow trusted_proxies: String) return MiddlewareFunc is
+begin
+    return fn(req: Request; next: NextFn) return Response => ApplyTrustedProxyMiddleware(borrow trusted_proxies, borrow req, next);
+end MiddlewareTrustedProxy;
+
+function ApplyCorsMiddleware(
+    borrow allow_origin, allow_methods, allow_headers: String;
+    borrow req: Request;
+    next: NextFn
+) return Response is
+var
+    cors_hdrs: String;
+    res: Response;
+begin
+    cors_hdrs := "Access-Control-Allow-Origin: " + SanitizeHeaderValue(borrow allow_origin) + "\r\n";
+    if Length(borrow allow_methods) > 0 then
+        cors_hdrs := cors_hdrs + "Access-Control-Allow-Methods: " + SanitizeHeaderValue(borrow allow_methods) + "\r\n";
+    end if;
+    if Length(borrow allow_headers) > 0 then
+        cors_hdrs := cors_hdrs + "Access-Control-Allow-Headers: " + SanitizeHeaderValue(borrow allow_headers) + "\r\n";
+    end if;
+    if req.method = "OPTIONS" then
+        res := NoContent();
+        return res with (extra_headers: res.extra_headers + cors_hdrs);
+    end if;
+    res := next(req);
+    return res with (extra_headers: res.extra_headers + cors_hdrs);
+end ApplyCorsMiddleware;
+
+function MiddlewareCors(allow_origin, allow_methods, allow_headers: String) return MiddlewareFunc is
+begin
+    return fn(req: Request; next: NextFn) return Response => ApplyCorsMiddleware(borrow allow_origin, borrow allow_methods, borrow allow_headers, borrow req, next);
+end MiddlewareCors;
+
+function BuildMiddlewareStep(mw: MiddlewareFunc; next_step: NextFn) return NextFn is
+begin
+    return fn(r: Request) return Response => mw(r, next_step);
+end BuildMiddlewareStep;
+
+function ExecutePipeline(
+    borrow req: Request;
+    borrow global_mws: array of MiddlewareFunc;
+    borrow route_mws: array of MiddlewareFunc;
+    target_handler: RouteHandler
+) return Response is
+var
+    chain: NextFn;
+    i: Int32;
+begin
+    chain := fn(r: Request) return Response => target_handler(r);
+
+    i := Int32(Length(borrow route_mws)) - 1;
+    while i >= 0 do
+        chain := BuildMiddlewareStep(route_mws[i], chain);
+        i := i - 1;
+    end while;
+
+    i := Int32(Length(borrow global_mws)) - 1;
+    while i >= 0 do
+        chain := BuildMiddlewareStep(global_mws[i], chain);
+        i := i - 1;
+    end while;
+
+    return chain(req);
+end ExecutePipeline;
+
 function DispatchRequest(mut borrow srv: ZephyrServer; borrow req: Request) return Response is
 var
-    rate_key, cand_path, index_path: String;
-    i, n: Int32;
+    rate_key, effective_ip, cand_path, index_path, clean_headers, next_headers, norm_path, xff, xri, xfp: String;
+    i, n, best_idx, best_score: Int32;
     method_matched: Bool;
-    h: RouteHandler;
+    m_res: RouteMatchResult;
+    best_match: RouteMatchResult;
+    dispatched_req: Request;
 begin
     if not IsSafePath(borrow req.path) then
         return BadRequest("Invalid or unsafe request path");
     end if;
 
+    effective_ip := req.client_ip;
+    clean_headers := StripInternalRouteParamsHeader(borrow req.headers_raw);
+    if srv.config.trust_proxy and IsTrustedProxyIp(borrow req.client_ip, borrow srv.config.trusted_proxies) then
+        xff := GetHeaderRaw(borrow clean_headers, "X-Forwarded-For");
+        xri := GetHeaderRaw(borrow clean_headers, "X-Real-IP");
+        effective_ip := ExtractForwardedClientIp(borrow req.client_ip, borrow xff, borrow xri, borrow srv.config.trusted_proxies);
+        xfp := LowerCase(SanitizeHeaderValue(borrow GetHeaderRaw(borrow clean_headers, "X-Forwarded-Proto")));
+        if ((xfp = "https") or (xfp = "http")) and (Length(borrow GetHeaderRaw(borrow clean_headers, "X-Zephyr-Scheme")) = 0) then
+            if (Length(borrow clean_headers) > 0) and (not EndsWith(clean_headers, "\n")) then
+                clean_headers := clean_headers + "\r\nX-Zephyr-Scheme: " + xfp + "\r\n";
+            else
+                clean_headers := clean_headers + "X-Zephyr-Scheme: " + xfp + "\r\n";
+            end if;
+        end if;
+    end if;
+
+    if (srv.config.max_json_depth > 0) and req.IsJson() and (Length(borrow req.body) > 0) then
+        if not ValidateJsonNestingDepth(borrow req.body, srv.config.max_json_depth) then
+            return BadRequest("JSON nesting depth exceeds maximum limit");
+        end if;
+    end if;
+
     if Length(borrow req.auth_token) > 0 then
         rate_key := "tok:" + req.auth_token;
     else
-        rate_key := "ip:" + req.client_ip;
+        rate_key := "ip:" + effective_ip;
     end if;
 
     if not CheckRateLimit(mut borrow srv.rate_limiter, borrow rate_key) then
@@ -373,31 +1520,63 @@ begin
         return NoContent();
     end if;
 
+    norm_path := NormalizeRoutePath(borrow req.path);
+    best_idx := -1;
+    best_score := -1;
+    best_match := Default(RouteMatchResult);
     method_matched := false;
+
     n := Int32(Length(srv.routes));
     i := 0;
     while i < n do
-        if srv.routes[i].path = req.path then
+        m_res := MatchRoutePattern(borrow srv.routes[i].path, borrow norm_path);
+        if m_res.matched then
             method_matched := true;
             if srv.routes[i].method = req.method then
-                srv.requests_served := srv.requests_served + 1;
-                h := srv.routes[i].handler;
-                return h(req);
+                if m_res.score > best_score then
+                    best_score := m_res.score;
+                    best_idx := i;
+                    best_match := m_res;
+                end if;
             end if;
         end if;
         i := i + 1;
     end while;
 
-    if method_matched then
-        return ErrorJson(405, "Method not allowed");
+    if best_idx >= 0 then
+        srv.requests_served := srv.requests_served + 1;
+        if Length(borrow best_match.params_encoded) > 0 then
+            if (Length(borrow clean_headers) > 0) and (not EndsWith(clean_headers, "\n")) then
+                next_headers := clean_headers + "\r\n" + HEADER_ROUTE_PARAMS + ": " + best_match.params_encoded + "\r\n";
+            else
+                next_headers := clean_headers + HEADER_ROUTE_PARAMS + ": " + best_match.params_encoded + "\r\n";
+            end if;
+        else
+            next_headers := clean_headers;
+        end if;
+        dispatched_req := req with (
+            path: norm_path,
+            client_ip: effective_ip,
+            headers_raw: next_headers
+        );
+        return ExecutePipeline(
+            borrow dispatched_req,
+            borrow srv.middlewares,
+            borrow srv.routes[best_idx].middlewares,
+            srv.routes[best_idx].handler
+        );
     end if;
 
-    if (req.method = "GET") and (Length(borrow srv.static_dir) > 0) and (not StartsWith(req.path, "/api/")) and (req.path <> "/api") then
+    if method_matched then
+        return MethodNotAllowed("Method not allowed");
+    end if;
+
+    if (req.method = "GET") and (Length(borrow srv.static_dir) > 0) and (not StartsWith(norm_path, "/api/")) and (norm_path <> "/api") then
         index_path := srv.static_dir + "/index.html";
-        if req.path = "/" then
+        if norm_path = "/" then
             cand_path := index_path;
         else
-            cand_path := srv.static_dir + req.path;
+            cand_path := srv.static_dir + norm_path;
         end if;
 
         if FileExists(cand_path) and (not DirExists(cand_path)) then
@@ -412,7 +1591,7 @@ begin
             );
         end if;
 
-        if (IndexOf(req.path, ".") < 0) and FileExists(index_path) and (not DirExists(index_path)) then
+        if (IndexOf(norm_path, ".") < 0) and FileExists(index_path) and (not DirExists(index_path)) then
             srv.requests_served := srv.requests_served + 1;
             return Response(
                 status: 200,
@@ -425,23 +1604,151 @@ begin
         end if;
     end if;
 
-    return NotFound("Route not found: " + req.path);
+    return NotFound("Route not found: " + norm_path);
 end DispatchRequest;
+
+impl ZephyrTestClient
+    function WithHeader(borrow self; borrow name, val: String) return ZephyrTestClient is
+    var
+        line: String;
+    begin
+        line := SanitizeHeaderValue(borrow name) + ": " + SanitizeHeaderValue(borrow val) + "\r\n";
+        return self with (default_headers: self.default_headers + line);
+    end WithHeader;
+
+    function WithAuth(borrow self; borrow token: String) return ZephyrTestClient is
+    begin
+        return self with (default_auth: SanitizeHeaderValue(borrow token));
+    end WithAuth;
+
+    function WithBearer(borrow self; borrow jwt_or_token: String) return ZephyrTestClient is
+    begin
+        return self with (default_auth: "Bearer " + SanitizeHeaderValue(borrow jwt_or_token));
+    end WithBearer;
+
+    function WithIp(borrow self; borrow ip: String) return ZephyrTestClient is
+    begin
+        return self with (default_ip: ip);
+    end WithIp;
+
+    function RequestWithHeaders(mut borrow self; borrow method, target, body, extra_hdrs: String) return Response is
+    var
+        qidx: Int32;
+        path_only, query_only, combined_hdrs, effective_auth: String;
+        req: Zephyr.Request;
+    begin
+        qidx := IndexOf(target, "?");
+        if qidx >= 0 then
+            path_only := Substring(borrow target, 0, UInt32(qidx));
+            query_only := Substring(borrow target, UInt32(qidx + 1), UInt32(Int32(Length(borrow target)) - qidx - 1));
+        else
+            path_only := target;
+            query_only := "";
+        end if;
+
+        combined_hdrs := self.default_headers;
+        if Length(borrow extra_hdrs) > 0 then
+            combined_hdrs := combined_hdrs + extra_hdrs;
+        end if;
+
+        effective_auth := self.default_auth;
+        if (Length(borrow effective_auth) = 0) then
+            effective_auth := GetHeaderRaw(borrow combined_hdrs, "Authorization");
+        else if Length(borrow GetHeaderRaw(borrow combined_hdrs, "Authorization")) = 0 then
+            combined_hdrs := combined_hdrs + "Authorization: " + effective_auth + "\r\n";
+        end if;
+
+        req := Zephyr.Request(
+            method: UpperCase(Trim(method)),
+            path: path_only,
+            query: query_only,
+            http_version: "HTTP/1.1",
+            headers_raw: combined_hdrs,
+            body: body,
+            client_ip: self.default_ip,
+            auth_token: effective_auth,
+            keep_alive: false,
+            is_websocket: false,
+            ws_key: "",
+            content_length: Int32(Length(borrow body))
+        );
+        return DispatchRequest(mut borrow self.server, borrow req);
+    end RequestWithHeaders;
+
+    function Request(mut borrow self; borrow method, target, body: String) return Response is
+    begin
+        return self.RequestWithHeaders(borrow method, borrow target, borrow body, "");
+    end Request;
+
+    function Get(mut borrow self; borrow target: String) return Response is
+    begin
+        return self.RequestWithHeaders("GET", borrow target, "", "");
+    end Get;
+
+    function Post(mut borrow self; borrow target, body: String) return Response is
+    begin
+        return self.RequestWithHeaders("POST", borrow target, borrow body, "");
+    end Post;
+
+    function Put(mut borrow self; borrow target, body: String) return Response is
+    begin
+        return self.RequestWithHeaders("PUT", borrow target, borrow body, "");
+    end Put;
+
+    function Patch(mut borrow self; borrow target, body: String) return Response is
+    begin
+        return self.RequestWithHeaders("PATCH", borrow target, borrow body, "");
+    end Patch;
+
+    function Delete(mut borrow self; borrow target: String) return Response is
+    begin
+        return self.RequestWithHeaders("DELETE", borrow target, "", "");
+    end Delete;
+
+    function Del(mut borrow self; borrow target: String) return Response is
+    begin
+        return self.RequestWithHeaders("DELETE", borrow target, "", "");
+    end Del;
+
+    function Options(mut borrow self; borrow target: String) return Response is
+    begin
+        return self.RequestWithHeaders("OPTIONS", borrow target, "", "");
+    end Options;
+end impl;
 
 function FindWsHandlerIdx(borrow srv: ZephyrServer; borrow path: String) return Int32 is
 var
     i, n: Int32;
+    norm_p: String;
 begin
+    norm_p := NormalizeRoutePath(borrow path);
     n := Int32(Length(srv.ws_routes));
     i := 0;
     while i < n do
-        if srv.ws_routes[i].path = path then
+        if srv.ws_routes[i].path = norm_p then
             return i;
         end if;
         i := i + 1;
     end while;
     return -1;
 end FindWsHandlerIdx;
+
+function FindWsBinaryHandlerIdx(borrow srv: ZephyrServer; borrow path: String) return Int32 is
+var
+    i, n: Int32;
+    norm_p: String;
+begin
+    norm_p := NormalizeRoutePath(borrow path);
+    n := Int32(Length(srv.ws_binary_routes));
+    i := 0;
+    while i < n do
+        if srv.ws_binary_routes[i].path = norm_p then
+            return i;
+        end if;
+        i := i + 1;
+    end while;
+    return -1;
+end FindWsBinaryHandlerIdx;
 
 function ParseHeaderBlock(
     borrow hdr_text: String;
@@ -462,7 +1769,7 @@ begin
     end if;
 
     req_line := Trim(Substring(borrow hdr_text, 0, UInt32(first_crlf)));
-    headers_only := Substring(borrow hdr_text, UInt32(first_crlf + 2), UInt32(Int32(Length(borrow hdr_text)) - first_crlf - 2));
+    headers_only := StripInternalRouteParamsHeader(borrow Substring(borrow hdr_text, UInt32(first_crlf + 2), UInt32(Int32(Length(borrow hdr_text)) - first_crlf - 2)));
 
     sp1 := IndexOf(req_line, " ");
     if sp1 <= 0 then
@@ -509,18 +1816,159 @@ begin
     return true;
 end ParseHeaderBlock;
 
-procedure HandleWsSession(mut borrow srv: ZephyrServer; client_fd: Int32; ws_idx: Int32; borrow ws_key: String) is
+// Read one HTTP request from client_fd preserving Keep-Alive buffer.
+// Returns 1 when a complete request was parsed into out_req, 0 on clean EOF, -1 after sending an error response.
+function ReadOneHttpRequestFromFd(
+    client_fd: Int32;
+    borrow cfg: ZephyrConfig;
+    borrow sec_cors: String;
+    borrow peer_ip: String;
+    keep_count: Int32;
+    mut borrow buf: String;
+    mut borrow out_req: Request
+) return Int32 is
+var
+    chunk, hdr_text, rest_buf, body_part, raw_resp: String;
+    hdr_end, need_bytes, want_chunk: Int32;
+    resp: Response;
+begin
+    if keep_count > 0 then
+        SocketSetTimeout(client_fd, cfg.idle_timeout_ms, cfg.write_timeout_ms);
+    end if;
+
+    hdr_end := FindHeaderEnd(borrow buf);
+    while hdr_end < 0 do
+        if Int32(Length(borrow buf)) > cfg.max_header_bytes then
+            resp := HeaderTooLarge("HTTP headers exceed maximum allowed size");
+            raw_resp := FormatHttpResponse(resp.status, borrow resp.content_type, borrow resp.body, borrow resp.extra_headers, borrow sec_cors, false);
+            SocketSend(client_fd, raw_resp);
+            return -1;
+        end if;
+        chunk := SocketRecv(client_fd, 4096);
+        if Length(borrow chunk) = 0 then
+            return 0;
+        end if;
+        buf := buf + chunk;
+        hdr_end := FindHeaderEnd(borrow buf);
+    end while;
+
+    if hdr_end > cfg.max_header_bytes then
+        resp := HeaderTooLarge("HTTP headers exceed maximum allowed size");
+        raw_resp := FormatHttpResponse(resp.status, borrow resp.content_type, borrow resp.body, borrow resp.extra_headers, borrow sec_cors, false);
+        SocketSend(client_fd, raw_resp);
+        return -1;
+    end if;
+
+    hdr_text := Substring(borrow buf, 0, UInt32(hdr_end));
+    rest_buf := Substring(borrow buf, UInt32(hdr_end + 4), UInt32(Int32(Length(borrow buf)) - hdr_end - 4));
+
+    if not ParseHeaderBlock(borrow hdr_text, borrow rest_buf, borrow peer_ip, mut borrow out_req) then
+        resp := BadRequest("Malformed HTTP request line");
+        raw_resp := FormatHttpResponse(resp.status, borrow resp.content_type, borrow resp.body, borrow resp.extra_headers, borrow sec_cors, false);
+        SocketSend(client_fd, raw_resp);
+        return -1;
+    end if;
+
+    if out_req.content_length < 0 then
+        resp := BadRequest("Invalid Content-Length header");
+        raw_resp := FormatHttpResponse(resp.status, borrow resp.content_type, borrow resp.body, borrow resp.extra_headers, borrow sec_cors, false);
+        SocketSend(client_fd, raw_resp);
+        return -1;
+    end if;
+
+    if out_req.content_length > cfg.max_body_bytes then
+        resp := PayloadTooLarge("Request body exceeds max_body_bytes limit");
+        raw_resp := FormatHttpResponse(resp.status, borrow resp.content_type, borrow resp.body, borrow resp.extra_headers, borrow sec_cors, false);
+        SocketSend(client_fd, raw_resp);
+        return -1;
+    end if;
+
+    if out_req.content_length > 0 then
+        SocketSetTimeout(client_fd, cfg.read_timeout_ms, cfg.write_timeout_ms);
+        while Int32(Length(borrow rest_buf)) < out_req.content_length do
+            need_bytes := out_req.content_length - Int32(Length(borrow rest_buf));
+            want_chunk := need_bytes;
+            if want_chunk > 4096 then
+                want_chunk := 4096;
+            end if;
+            chunk := SocketRecv(client_fd, want_chunk);
+            if Length(borrow chunk) = 0 then
+                return 0;
+            end if;
+            rest_buf := rest_buf + chunk;
+        end while;
+        body_part := Substring(borrow rest_buf, 0, UInt32(out_req.content_length));
+        if Int32(Length(borrow rest_buf)) > out_req.content_length then
+            buf := Substring(borrow rest_buf, UInt32(out_req.content_length), UInt32(Int32(Length(borrow rest_buf)) - out_req.content_length));
+        else
+            buf := "";
+        end if;
+        out_req.body := body_part;
+    else
+        buf := rest_buf;
+        out_req.body := "";
+    end if;
+
+    return 1;
+end ReadOneHttpRequestFromFd;
+
+// Serializes and sends resp over client_fd; returns whether connection should remain keep-alive.
+function SendHttpResponseOverFd(
+    client_fd: Int32;
+    borrow cfg: ZephyrConfig;
+    borrow sec_cors: String;
+    borrow req: Request;
+    mut borrow resp: Response;
+    keep_count: Int32
+) return Bool is
+var
+    want_keep_alive: Bool;
+    plen: Int32;
+    hex_payload, raw_resp: String;
+    fsize, bin_len: Int64;
+begin
+    want_keep_alive := req.keep_alive and (not resp.close_connection) and ((keep_count + 1) < cfg.max_keepalive_requests);
+    if StartsWith(resp.file_path, BINARY_HEX_PREFIX) then
+        plen := Int32(Length(BINARY_HEX_PREFIX));
+        hex_payload := Substring(borrow resp.file_path, UInt32(plen), UInt32(Int32(Length(borrow resp.file_path)) - plen));
+        bin_len := Int64(Length(borrow hex_payload)) div 2;
+        raw_resp := FormatHttpHeaders(resp.status, borrow resp.content_type, bin_len, borrow resp.extra_headers, borrow sec_cors, want_keep_alive);
+        SocketSend(client_fd, raw_resp);
+        SocketSendHex(client_fd, hex_payload);
+    else if Length(borrow resp.file_path) > 0 then
+        fsize := FileSize(resp.file_path);
+        if fsize < 0 then
+            resp := NotFound("Static file not found");
+            raw_resp := FormatHttpResponse(resp.status, borrow resp.content_type, borrow resp.body, borrow resp.extra_headers, borrow sec_cors, want_keep_alive);
+            SocketSend(client_fd, raw_resp);
+        else
+            raw_resp := FormatHttpHeaders(resp.status, borrow resp.content_type, fsize, borrow resp.extra_headers, borrow sec_cors, want_keep_alive);
+            SocketSend(client_fd, raw_resp);
+            SocketSendFile(client_fd, resp.file_path);
+        end if;
+    else
+        raw_resp := FormatHttpResponse(resp.status, borrow resp.content_type, borrow resp.body, borrow resp.extra_headers, borrow sec_cors, want_keep_alive);
+        SocketSend(client_fd, raw_resp);
+    end if;
+    return want_keep_alive;
+end SendHttpResponseOverFd;
+
+procedure HandleWsSession(mut borrow srv: ZephyrServer; client_fd: Int32; ws_idx, ws_bin_idx: Int32; borrow ws_key: String) is
 var
     upgrade_raw, hex_buf, chunk_hex, reply_text, frame_hex: String;
     consumed, opcode, total_bytes: Int32;
-    handler: WsHandler;
-    active: Bool;
+    fin, active: Bool;
+    raw_bytes, reply_bytes: array of UInt8;
+    frag: WsFragmentState;
+    msg_res: WsMessageResult;
+    text_handler: WsHandler;
+    bin_handler: WsBinaryHandler;
 begin
     upgrade_raw := BuildUpgradeResponse(borrow ws_key);
     SocketSend(client_fd, upgrade_raw);
     SocketSetTimeout(client_fd, srv.config.idle_timeout_ms, srv.config.write_timeout_ms);
 
-    handler := srv.ws_routes[ws_idx].handler;
+    frag := NewWsFragmentState();
     hex_buf := "";
     active := true;
     while active do
@@ -536,20 +1984,49 @@ begin
                 break;
             end if;
             opcode := DecodeClientFrameOpcode(borrow hex_buf);
+            fin := DecodeClientFrameFin(borrow hex_buf);
+            raw_bytes := DecodeClientFrameRawBytes(borrow hex_buf);
+
             if opcode = 8 then
                 frame_hex := EncodeCloseFrameHex(1000);
                 SocketSendHex(client_fd, frame_hex);
                 active := false;
                 break;
             else if opcode = 9 then
-                reply_text := DecodeClientFramePayload(borrow hex_buf);
-                frame_hex := EncodePongFrameHex(borrow reply_text);
+                frame_hex := EncodeCustomFrameHex(true, 10, borrow raw_bytes, false);
                 SocketSendHex(client_fd, frame_hex);
-            else if (opcode = 1) or (opcode = 2) then
-                reply_text := handler(DecodeClientFramePayload(borrow hex_buf));
-                if Length(borrow reply_text) > 0 then
-                    frame_hex := EncodeTextFrameHex(borrow reply_text);
+            else if opcode = 10 then
+                // Heartbeat Pong acknowledged cleanly
+                opcode := 10;
+            else if (opcode = 0) or (opcode = 1) or (opcode = 2) then
+                msg_res := FeedWsFrame(mut borrow frag, opcode, fin, borrow raw_bytes);
+                if msg_res.has_error then
+                    frame_hex := EncodeCloseFrameHex(1002);
                     SocketSendHex(client_fd, frame_hex);
+                    active := false;
+                    break;
+                end if;
+                if msg_res.ready then
+                    if (msg_res.opcode = 2) and (ws_bin_idx >= 0) then
+                        bin_handler := srv.ws_binary_routes[ws_bin_idx].handler;
+                        reply_bytes := bin_handler(msg_res.payload_bytes);
+                        if Int32(Length(borrow reply_bytes)) > 0 then
+                            frame_hex := EncodeBinaryFrameHex(borrow reply_bytes);
+                            SocketSendHex(client_fd, frame_hex);
+                        end if;
+                    else if ws_idx >= 0 then
+                        text_handler := srv.ws_routes[ws_idx].handler;
+                        reply_text := text_handler(msg_res.payload_text);
+                        if Length(borrow reply_text) > 0 then
+                            if msg_res.opcode = 2 then
+                                reply_bytes := Bytes.FromStr(borrow reply_text);
+                                frame_hex := EncodeBinaryFrameHex(borrow reply_bytes);
+                            else
+                                frame_hex := EncodeTextFrameHex(borrow reply_text);
+                            end if;
+                            SocketSendHex(client_fd, frame_hex);
+                        end if;
+                    end if;
                 end if;
             end if;
 
@@ -565,11 +2042,10 @@ end HandleWsSession;
 
 procedure HandleClientConnection(mut borrow srv: ZephyrServer; client_fd: Int32) is
 var
-    peer_ip, sec_cors, buf, chunk, hdr_text, rest_buf, body_part, raw_resp: String;
+    peer_ip, sec_cors, buf, raw_resp: String;
     req: Request;
     resp: Response;
-    hdr_end, keep_count, need_bytes, want_chunk, ws_idx: Int32;
-    fsize: Int64;
+    keep_count, read_status, ws_idx, ws_bin_idx: Int32;
     keep_running, want_keep_alive: Bool;
 begin
     peer_ip := SocketPeerIP(client_fd);
@@ -586,125 +2062,27 @@ begin
     keep_running := true;
 
     while keep_running and (keep_count < srv.config.max_keepalive_requests) do
-        if keep_count > 0 then
-            SocketSetTimeout(client_fd, srv.config.idle_timeout_ms, srv.config.write_timeout_ms);
-        end if;
-
-        // Read until full HTTP header block or max_header_bytes limit
-        hdr_end := FindHeaderEnd(borrow buf);
-        while hdr_end < 0 do
-            if Int32(Length(borrow buf)) > srv.config.max_header_bytes then
-                resp := HeaderTooLarge("HTTP headers exceed maximum allowed size");
-                raw_resp := FormatHttpResponse(resp.status, borrow resp.content_type, borrow resp.body, borrow resp.extra_headers, borrow sec_cors, false);
-                SocketSend(client_fd, raw_resp);
-                keep_running := false;
-                break;
-            end if;
-            chunk := SocketRecv(client_fd, 4096);
-            if Length(borrow chunk) = 0 then
-                keep_running := false;
-                break;
-            end if;
-            buf := buf + chunk;
-            hdr_end := FindHeaderEnd(borrow buf);
-        end while;
-
-        if not keep_running then
+        req := Default(Request);
+        read_status := ReadOneHttpRequestFromFd(client_fd, borrow srv.config, borrow sec_cors, borrow peer_ip, keep_count, mut borrow buf, mut borrow req);
+        if read_status <= 0 then
             break;
-        end if;
-
-        if hdr_end > srv.config.max_header_bytes then
-            resp := HeaderTooLarge("HTTP headers exceed maximum allowed size");
-            raw_resp := FormatHttpResponse(resp.status, borrow resp.content_type, borrow resp.body, resp.extra_headers, borrow sec_cors, false);
-            SocketSend(client_fd, raw_resp);
-            break;
-        end if;
-
-        hdr_text := Substring(borrow buf, 0, UInt32(hdr_end));
-        rest_buf := Substring(borrow buf, UInt32(hdr_end + 4), UInt32(Int32(Length(borrow buf)) - hdr_end - 4));
-
-        if not ParseHeaderBlock(borrow hdr_text, borrow rest_buf, borrow peer_ip, mut borrow req) then
-            resp := BadRequest("Malformed HTTP request line");
-            raw_resp := FormatHttpResponse(resp.status, borrow resp.content_type, borrow resp.body, borrow resp.extra_headers, borrow sec_cors, false);
-            SocketSend(client_fd, raw_resp);
-            break;
-        end if;
-
-        if req.content_length < 0 then
-            resp := BadRequest("Invalid Content-Length header");
-            raw_resp := FormatHttpResponse(resp.status, borrow resp.content_type, borrow resp.body, borrow resp.extra_headers, borrow sec_cors, false);
-            SocketSend(client_fd, raw_resp);
-            break;
-        end if;
-
-        if req.content_length > srv.config.max_body_bytes then
-            resp := PayloadTooLarge("Request body exceeds max_body_bytes limit");
-            raw_resp := FormatHttpResponse(resp.status, borrow resp.content_type, borrow resp.body, borrow resp.extra_headers, borrow sec_cors, false);
-            SocketSend(client_fd, raw_resp);
-            break;
-        end if;
-
-        // Read remaining request body if needed (supporting Slowloris read timeout)
-        if req.content_length > 0 then
-            SocketSetTimeout(client_fd, srv.config.read_timeout_ms, srv.config.write_timeout_ms);
-            while Int32(Length(borrow rest_buf)) < req.content_length do
-                need_bytes := req.content_length - Int32(Length(borrow rest_buf));
-                want_chunk := need_bytes;
-                if want_chunk > 4096 then
-                    want_chunk := 4096;
-                end if;
-                chunk := SocketRecv(client_fd, want_chunk);
-                if Length(borrow chunk) = 0 then
-                    keep_running := false;
-                    break;
-                end if;
-                rest_buf := rest_buf + chunk;
-            end while;
-            if not keep_running then
-                break;
-            end if;
-            body_part := Substring(borrow rest_buf, 0, UInt32(req.content_length));
-            if Int32(Length(borrow rest_buf)) > req.content_length then
-                buf := Substring(borrow rest_buf, UInt32(req.content_length), UInt32(Int32(Length(borrow rest_buf)) - req.content_length));
-            else
-                buf := "";
-            end if;
-            req.body := body_part;
-        else
-            buf := rest_buf;
-            req.body := "";
         end if;
 
         if req.is_websocket then
             ws_idx := FindWsHandlerIdx(borrow srv, borrow req.path);
-            if ws_idx >= 0 then
-                HandleWsSession(mut borrow srv, client_fd, ws_idx, borrow req.ws_key);
+            ws_bin_idx := FindWsBinaryHandlerIdx(borrow srv, borrow req.path);
+            if (ws_idx >= 0) or (ws_bin_idx >= 0) then
+                HandleWsSession(mut borrow srv, client_fd, ws_idx, ws_bin_idx, borrow req.ws_key);
             else
                 resp := NotFound("WebSocket endpoint not found");
-                raw_resp := FormatHttpResponse(resp.status, borrow resp.content_type, borrow resp.body, resp.extra_headers, borrow sec_cors, false);
+                raw_resp := FormatHttpResponse(resp.status, borrow resp.content_type, borrow resp.body, borrow resp.extra_headers, borrow sec_cors, false);
                 SocketSend(client_fd, raw_resp);
             end if;
             break;
         end if;
 
         resp := DispatchRequest(mut borrow srv, borrow req);
-        want_keep_alive := req.keep_alive and (not resp.close_connection) and ((keep_count + 1) < srv.config.max_keepalive_requests);
-        if Length(borrow resp.file_path) > 0 then
-            fsize := FileSize(resp.file_path);
-            if fsize < 0 then
-                resp := NotFound("Static file not found");
-                raw_resp := FormatHttpResponse(resp.status, borrow resp.content_type, borrow resp.body, borrow resp.extra_headers, borrow sec_cors, want_keep_alive);
-                SocketSend(client_fd, raw_resp);
-            else
-                raw_resp := FormatHttpHeaders(resp.status, borrow resp.content_type, fsize, borrow resp.extra_headers, borrow sec_cors, want_keep_alive);
-                SocketSend(client_fd, raw_resp);
-                SocketSendFile(client_fd, resp.file_path);
-            end if;
-        else
-            raw_resp := FormatHttpResponse(resp.status, borrow resp.content_type, borrow resp.body, borrow resp.extra_headers, borrow sec_cors, want_keep_alive);
-            SocketSend(client_fd, raw_resp);
-        end if;
-
+        want_keep_alive := SendHttpResponseOverFd(client_fd, borrow srv.config, borrow sec_cors, borrow req, mut borrow resp, keep_count);
         keep_count := keep_count + 1;
         if not want_keep_alive then
             keep_running := false;
@@ -714,34 +2092,402 @@ end HandleClientConnection;
 
 function ServeN(mut borrow srv: ZephyrServer; max_conns: Int32) return Bool is
 var
-    listen_fd, client_fd, served: Int32;
+    listen_fd, client_fd, served, poll_ev: Int32;
 begin
     listen_fd := SocketListen(srv.config.port, srv.config.backlog);
     if listen_fd < 0 then
         return false;
     end if;
+    SocketSetNonBlocking(listen_fd, true);
     srv.listen_fd := listen_fd;
     srv.is_running := true;
     served := 0;
 
-    while srv.is_running and ((max_conns < 0) or (served < max_conns)) do
+    while srv.is_running and (not Signal.ShutdownRequested()) and ((max_conns < 0) or (served < max_conns)) do
+        poll_ev := SocketPoll(listen_fd, 1, 60);
+        if (poll_ev and 1) = 0 then
+            continue;
+        end if;
         client_fd := SocketAccept(listen_fd);
         if client_fd < 0 then
             continue;
         end if;
+        SocketSetNonBlocking(client_fd, false);
         HandleClientConnection(mut borrow srv, client_fd);
         SocketClose(client_fd);
         served := served + 1;
     end while;
 
-    SocketClose(listen_fd);
+    if srv.listen_fd >= 0 then
+        SocketClose(srv.listen_fd);
+        srv.listen_fd := -1;
+    end if;
     srv.is_running := false;
     return true;
 end ServeN;
+
+function AcceptConnectionsLoop(max_conns: Int32; fd_chan: Channel<Int32>; ctrl: ShutdownController) return Int32 is
+var
+    listen_fd, client_fd, accepted, poll_ev: Int32;
+begin
+    accepted := 0;
+    while (Sync.AtomicLoad(borrow ctrl.flag) = 0) and (not Signal.ShutdownRequested()) and ((max_conns < 0) or (accepted < max_conns)) do
+        listen_fd := Sync.AtomicLoad(borrow ctrl.listen_fd);
+        if listen_fd < 0 then
+            break;
+        end if;
+        poll_ev := SocketPoll(listen_fd, 1, 40);
+        if (Sync.AtomicLoad(borrow ctrl.flag) <> 0) or Signal.ShutdownRequested() then
+            if Signal.ShutdownRequested() then
+                Sync.AtomicStore(borrow ctrl.flag, 1);
+            end if;
+            break;
+        end if;
+        if (poll_ev and 1) = 0 then
+            yield;
+            continue;
+        end if;
+
+        // Drain all ready connections from the non-blocking accept queue
+        while (Sync.AtomicLoad(borrow ctrl.flag) = 0) and (not Signal.ShutdownRequested()) and ((max_conns < 0) or (accepted < max_conns)) do
+            client_fd := SocketAccept(listen_fd);
+            if client_fd < 0 then
+                break;
+            end if;
+            SocketSetNonBlocking(client_fd, false);
+            Send(fd_chan, client_fd);
+            Sync.AtomicAdd(borrow ctrl.accepted_total, 1);
+            accepted := accepted + 1;
+        end while;
+    end while;
+    if Signal.ShutdownRequested() then
+        Sync.AtomicStore(borrow ctrl.flag, 1);
+    end if;
+    CloseChannel(fd_chan);
+    return accepted;
+end AcceptConnectionsLoop;
+
+procedure HandleWsConcurrentOnFd(
+    client_fd: Int32;
+    borrow req: Request;
+    borrow cfg: ZephyrConfig;
+    ws_mode: Int32;
+    dispatch_chan: Channel<DispatchJob>
+) is
+var
+    upgrade_raw, hex_buf, chunk_hex, frame_hex: String;
+    consumed, opcode, total_bytes, plen: Int32;
+    fin, active: Bool;
+    raw_bytes, empty_b, out_b: array of UInt8;
+    frag: WsFragmentState;
+    msg_res: WsMessageResult;
+    reply_ch: Channel<Response>;
+    msg_req: Request;
+    opt_resp: Option<Response>;
+    resp: Response;
+begin
+    upgrade_raw := BuildUpgradeResponse(borrow req.ws_key);
+    SocketSend(client_fd, upgrade_raw);
+    SocketSetTimeout(client_fd, cfg.idle_timeout_ms, cfg.write_timeout_ms);
+
+    SetLength(empty_b, 0);
+    frag := NewWsFragmentState();
+    hex_buf := "";
+    active := true;
+    while active do
+        chunk_hex := SocketRecvHex(client_fd, 4096);
+        if Length(borrow chunk_hex) = 0 then
+            active := false;
+            break;
+        end if;
+        hex_buf := hex_buf + chunk_hex;
+        while active do
+            consumed := DecodeClientFrameConsumedBytes(borrow hex_buf);
+            if consumed <= 0 then
+                break;
+            end if;
+            opcode := DecodeClientFrameOpcode(borrow hex_buf);
+            fin := DecodeClientFrameFin(borrow hex_buf);
+            raw_bytes := DecodeClientFrameRawBytes(borrow hex_buf);
+
+            if opcode = 8 then
+                frame_hex := EncodeCloseFrameHex(1000);
+                SocketSendHex(client_fd, frame_hex);
+                active := false;
+                break;
+            else if opcode = 9 then
+                frame_hex := EncodeCustomFrameHex(true, 10, borrow raw_bytes, false);
+                SocketSendHex(client_fd, frame_hex);
+            else if opcode = 10 then
+                opcode := 10;
+            else if (opcode = 0) or (opcode = 1) or (opcode = 2) then
+                msg_res := FeedWsFrame(mut borrow frag, opcode, fin, borrow raw_bytes);
+                if msg_res.has_error then
+                    frame_hex := EncodeCloseFrameHex(1002);
+                    SocketSendHex(client_fd, frame_hex);
+                    active := false;
+                    break;
+                end if;
+                if msg_res.ready then
+                    reply_ch := NewChannel<Response>(1);
+                    if (msg_res.opcode = 2) and (ws_mode = 201) then
+                        msg_req := req with (body: "");
+                        Send(dispatch_chan, DispatchJob(kind: 2, req: msg_req, ws_bytes: msg_res.payload_bytes, reply_ch: reply_ch));
+                    else
+                        msg_req := req with (body: msg_res.payload_text);
+                        Send(dispatch_chan, DispatchJob(kind: 1, req: msg_req, ws_bytes: empty_b, reply_ch: reply_ch));
+                    end if;
+                    opt_resp := Recv(reply_ch);
+                    DestroyChannel(reply_ch);
+                    if opt_resp.is_some then
+                        resp := opt_resp.value;
+                        if StartsWith(resp.file_path, BINARY_HEX_PREFIX) then
+                            plen := Int32(Length(BINARY_HEX_PREFIX));
+                            frame_hex := Substring(borrow resp.file_path, UInt32(plen), UInt32(Int32(Length(borrow resp.file_path)) - plen));
+                            out_b := Bytes.FromStr(borrow "");
+                            if Length(borrow frame_hex) > 0 then
+                                SocketSendHex(client_fd, frame_hex);
+                            end if;
+                        else if Length(borrow resp.body) > 0 then
+                            if msg_res.opcode = 2 then
+                                out_b := Bytes.FromStr(borrow resp.body);
+                                frame_hex := EncodeBinaryFrameHex(borrow out_b);
+                            else
+                                frame_hex := EncodeTextFrameHex(borrow resp.body);
+                            end if;
+                            SocketSendHex(client_fd, frame_hex);
+                        end if;
+                    end if;
+                end if;
+            end if;
+
+            total_bytes := Int32(Length(borrow hex_buf)) div 2;
+            if consumed < total_bytes then
+                hex_buf := Substring(borrow hex_buf, UInt32(consumed * 2), UInt32((total_bytes - consumed) * 2));
+            else
+                hex_buf := "";
+            end if;
+        end while;
+    end while;
+end HandleWsConcurrentOnFd;
+
+function IoWorkerLoop(
+    cfg: ZephyrConfig;
+    sec_cors: String;
+    fd_chan: Channel<Int32>;
+    dispatch_chan: Channel<DispatchJob>;
+    done_workers: Sync.AtomicInt32;
+    ctrl: ShutdownController
+) return Int32 is
+var
+    opt_fd: Option<Int32>;
+    opt_resp: Option<Response>;
+    client_fd, handled_conns, keep_count, read_status: Int32;
+    peer_ip, buf, raw_resp: String;
+    req: Request;
+    resp: Response;
+    reply_ch: Channel<Response>;
+    empty_b: array of UInt8;
+    keep_running, want_keep_alive: Bool;
+begin
+    handled_conns := 0;
+    SetLength(empty_b, 0);
+    while true do
+        opt_fd := Recv(fd_chan);
+        if opt_fd.is_none then
+            break;
+        end if;
+        client_fd := opt_fd.value;
+        Sync.AtomicAdd(borrow ctrl.active_conns, 1);
+
+        peer_ip := SocketPeerIP(client_fd);
+        SocketSetTimeout(client_fd, cfg.read_timeout_ms, cfg.write_timeout_ms);
+        buf := "";
+        keep_count := 0;
+        keep_running := true;
+
+        while keep_running and (keep_count < cfg.max_keepalive_requests) do
+            req := Default(Request);
+            read_status := ReadOneHttpRequestFromFd(client_fd, borrow cfg, borrow sec_cors, borrow peer_ip, keep_count, mut borrow buf, mut borrow req);
+            if read_status <= 0 then
+                break;
+            end if;
+
+            if req.is_websocket then
+                reply_ch := NewChannel<Response>(1);
+                Send(dispatch_chan, DispatchJob(kind: 3, req: req, ws_bytes: empty_b, reply_ch: reply_ch));
+                opt_resp := Recv(reply_ch);
+                DestroyChannel(reply_ch);
+                if opt_resp.is_some and ((opt_resp.value.status = 200) or (opt_resp.value.status = 201)) then
+                    HandleWsConcurrentOnFd(client_fd, borrow req, borrow cfg, opt_resp.value.status, dispatch_chan);
+                else
+                    resp := NotFound("WebSocket endpoint not found");
+                    raw_resp := FormatHttpResponse(resp.status, borrow resp.content_type, borrow resp.body, borrow resp.extra_headers, borrow sec_cors, false);
+                    SocketSend(client_fd, raw_resp);
+                end if;
+                break;
+            end if;
+
+            reply_ch := NewChannel<Response>(1);
+            Send(dispatch_chan, DispatchJob(kind: 0, req: req, ws_bytes: empty_b, reply_ch: reply_ch));
+            opt_resp := Recv(reply_ch);
+            DestroyChannel(reply_ch);
+            if opt_resp.is_none then
+                break;
+            end if;
+            resp := opt_resp.value;
+
+            want_keep_alive := SendHttpResponseOverFd(client_fd, borrow cfg, borrow sec_cors, borrow req, mut borrow resp, keep_count);
+            Sync.AtomicAdd(borrow ctrl.served_total, 1);
+            keep_count := keep_count + 1;
+            if (not want_keep_alive) or (Sync.AtomicLoad(borrow ctrl.flag) <> 0) then
+                keep_running := false;
+            end if;
+        end while;
+
+        SocketClose(client_fd);
+        Sync.AtomicAdd(borrow ctrl.active_conns, -1);
+        handled_conns := handled_conns + 1;
+    end while;
+
+    Sync.AtomicAdd(borrow done_workers, 1);
+    return handled_conns;
+end IoWorkerLoop;
+
+function ServeConcurrentN(mut borrow srv: ZephyrServer; max_conns: Int32; borrow ctrl: ShutdownController) return Bool is
+var
+    listen_fd, pool_size, i, ws_idx, ws_bin_idx, ws_code: Int32;
+    sec_cors, reply_text, hex_frame: String;
+    fd_chan: Channel<Int32>;
+    dispatch_chan: Channel<DispatchJob>;
+    done_workers: Sync.AtomicInt32;
+    accept_task: Task<Int32>;
+    worker_tasks: array of Task<Int32>;
+    wt: Task<Int32>;
+    opt_job: Option<DispatchJob>;
+    job: DispatchJob;
+    resp: Response;
+    reply_bytes: array of UInt8;
+    ws_h: WsHandler;
+    ws_bin_h: WsBinaryHandler;
+    ignored: Int32;
+begin
+    Signal.InstallShutdownHook();
+    listen_fd := SocketListen(srv.config.port, srv.config.backlog);
+    if listen_fd < 0 then
+        return false;
+    end if;
+    SocketSetNonBlocking(listen_fd, true);
+
+    srv.listen_fd := listen_fd;
+    srv.is_running := true;
+    Sync.AtomicStore(borrow ctrl.listen_fd, listen_fd);
+    Sync.AtomicStore(borrow ctrl.flag, 0);
+
+    pool_size := srv.config.worker_threads;
+    if pool_size < 1 then
+        pool_size := 1;
+    end if;
+
+    sec_cors := BuildSecurityAndCorsHeaders(
+        borrow srv.config.cors_origin,
+        borrow srv.config.cors_methods,
+        borrow srv.config.cors_headers,
+        srv.config.enable_security_headers
+    );
+
+    fd_chan := NewChannel<Int32>(pool_size * 4);
+    dispatch_chan := NewChannel<DispatchJob>(pool_size * 4);
+    done_workers := Sync.NewAtomic(0);
+
+    SetLength(worker_tasks, 0);
+    i := 0;
+    while i < pool_size do
+        wt := spawn IoWorkerLoop(srv.config, sec_cors, fd_chan, dispatch_chan, done_workers, ctrl);
+        worker_tasks.Push(wt);
+        i := i + 1;
+    end while;
+
+    accept_task := spawn AcceptConnectionsLoop(max_conns, fd_chan, ctrl);
+
+    while (Sync.AtomicLoad(borrow done_workers) < pool_size) or (not IsChannelEmpty(dispatch_chan)) do
+        opt_job := TryRecv(dispatch_chan);
+        if opt_job.is_some then
+            job := opt_job.value;
+            if job.kind = 0 then
+                resp := DispatchRequest(mut borrow srv, borrow job.req);
+                Send(job.reply_ch, resp);
+            else if job.kind = 3 then
+                ws_idx := FindWsHandlerIdx(borrow srv, borrow job.req.path);
+                ws_bin_idx := FindWsBinaryHandlerIdx(borrow srv, borrow job.req.path);
+                ws_code := 404;
+                if ws_bin_idx >= 0 then
+                    ws_code := 201;
+                else if ws_idx >= 0 then
+                    ws_code := 200;
+                end if;
+                Send(job.reply_ch, Status(ws_code).Text(""));
+            else if job.kind = 2 then
+                ws_bin_idx := FindWsBinaryHandlerIdx(borrow srv, borrow job.req.path);
+                if ws_bin_idx >= 0 then
+                    ws_bin_h := srv.ws_binary_routes[ws_bin_idx].handler;
+                    reply_bytes := ws_bin_h(job.ws_bytes);
+                    hex_frame := EncodeBinaryFrameHex(borrow reply_bytes);
+                    Send(job.reply_ch, Response(status: 200, content_type: "application/octet-stream", body: "", extra_headers: "", close_connection: false, file_path: BINARY_HEX_PREFIX + hex_frame));
+                else
+                    Send(job.reply_ch, NoContent());
+                end if;
+            else
+                ws_idx := FindWsHandlerIdx(borrow srv, borrow job.req.path);
+                if ws_idx >= 0 then
+                    ws_h := srv.ws_routes[ws_idx].handler;
+                    reply_text := ws_h(job.req.body);
+                    Send(job.reply_ch, OkText(borrow reply_text));
+                else
+                    Send(job.reply_ch, NoContent());
+                end if;
+            end if;
+        else
+            yield;
+        end if;
+    end while;
+
+    ignored := await accept_task;
+    i := 0;
+    while i < pool_size do
+        ignored := await worker_tasks[i];
+        i := i + 1;
+    end while;
+
+    WaitForGracefulDrain(borrow ctrl, srv.config.shutdown_grace_ms);
+
+    listen_fd := Sync.AtomicLoad(borrow ctrl.listen_fd);
+    if (listen_fd >= 0) and Sync.AtomicCompareExchange(borrow ctrl.listen_fd, listen_fd, -1) then
+        SocketClose(listen_fd);
+    end if;
+    srv.listen_fd := -1;
+    srv.is_running := false;
+
+    CloseChannel(dispatch_chan);
+    DestroyChannel(dispatch_chan);
+    DestroyChannel(fd_chan);
+    Sync.AtomicDestroy(mut borrow done_workers);
+    return true;
+end ServeConcurrentN;
+
+function ServePool(mut borrow srv: ZephyrServer; borrow ctrl: ShutdownController) return Bool is
+begin
+    return ServeConcurrentN(mut borrow srv, -1, borrow ctrl);
+end ServePool;
 
 procedure ListenAndServe(mut borrow srv: ZephyrServer) is
 begin
     ServeN(mut borrow srv, -1);
 end ListenAndServe;
+
+procedure ListenAndServeConcurrent(mut borrow srv: ZephyrServer; borrow ctrl: ShutdownController) is
+begin
+    ServePool(mut borrow srv, borrow ctrl);
+end ListenAndServeConcurrent;
 
 end Zephyr.

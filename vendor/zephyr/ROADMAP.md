@@ -30,13 +30,13 @@ srv.ListenAndServe();
 
 ## Capability Parity Matrix (Horse + mORMot 2 -> Zephyr)
 
-| Enterprise Pillar | Inspiration | Current (`v0.1.0`) | Target Milestone |
+| Enterprise Pillar | Inspiration | Current (`v0.4.0`) | Target Milestone |
 | :--- | :--- | :--- | :--- |
-| Declarative Routing & JSON Helpers | Horse | `AddGet/Post/Put/Delete/Patch`, `OkJson` | `v0.1.0` -> `v0.2.0` (`:params`, `Group`, `Use`) |
-| Middleware Pipeline & Uploads | Horse | Global CORS, OWASP, `RateLimiter` | `v0.2.0` (`Next()`, Gzip, ETag, `multipart`, `Range`, `ZephyrTestClient`) |
-| High-Concurrency Engine, Reverse-Proxy Hardening & WS/SSE | mORMot 2 | Single-accept HTTP/1.1 + WS | `v0.3.0` (`epoll`/`kqueue`/`IOCP`, pool, timeouts/limits, `TrustedProxy`, SSE, WS; optional native TLS & HTTP/2 in `v0.9.0`) |
-| ORM, Query Builder & Multi-DB | mORMot 2 | Direct JSON structs (`[derive(JSON)]`) | `v0.4.0` (`[derive(ORM)]`, SQLite3 + PostgreSQL `libpq`; MySQL/FB/MSSQL in `v0.4.x`/`v0.8.x`) |
-| Auto-REST CRUD & Migrations | mORMot 2 | Manual handlers | `v0.4.0` (`AutoRest`, `bv zephyr migrate`) |
+| Declarative Routing & JSON Helpers | Horse | `:params`, `:opt?`, `*wildcard`, `Group`, `Status().Json` | Delivered in `v0.2.0` |
+| Middleware Pipeline & Uploads | Horse | `Use()`/`NextFn`, Gzip/Deflate, ETag/304, `multipart`, `Range`, `ZephyrTestClient` | Delivered in `v0.2.0` |
+| High-Concurrency Engine, Reverse-Proxy Hardening & WS/SSE | mORMot 2 | Multi-thread pool (`spawn`+`Channel`), non-blocking `SocketPoll`, `SIGINT`/`SIGTERM` `ShutdownController`, `TrustedProxy`/JSON depth, SSE, binary/fragmented WS + `WsHub` | Delivered in `v0.3.0` *(native TLS 1.2/1.3 & HTTP/2 deferred to `v0.9.0`)* |
+| ORM, Query Builder & Multi-DB | mORMot 2 | `OrmSchema`, `QueryBuilder`, `SqlitePool`, `PgPool`, `AutoMigrate`, optimistic locking, soft deletes | Delivered in `v0.4.0` *(`[derive(ORM)]` macro + MySQL/FB/MSSQL in `v0.4.x`/`v0.8.x`)* |
+| Auto-REST CRUD & Migrations | mORMot 2 | `AutoRestSqlite`, `AutoRestPostgres`, `ApplyMigrations`/`Rollback`, OpenAPI 3.1 schema | Delivered in `v0.4.0` *(`bv zephyr migrate` CLI wrapper in `v0.4.x`)* |
 | Interface SOA / RPC & WS Callbacks | mORMot 2 | Raw WS echo handlers | `v0.5.0` (Shared contracts, JSON/Binary RPC, OpenAPI 3.1) |
 | Authentication, RBAC & Modern Crypto | mORMot 2 | `auth_token` field + IP/token rate limit | `v0.6.0` (JWT/OAuth2/OIDC, JWKS, RBAC, `libsodium`/`OpenSSL` FFI) |
 | Caching, Event Bus, Jobs, Webhooks & PDF | mORMot 2 | Stateless handlers | `v0.7.0` (LRU/Redis, queues, Cron, CQRS, `ZephyrClient` HTTPS & HMAC webhooks, Mustache/PDF) |
@@ -55,32 +55,32 @@ srv.ListenAndServe();
 - Native `[derive(JSON, Equals)]` payload serialization and `contract require/ensure` validation (`examples/zephyr_demo.dels`).
 - Dual-backend test suite (`tests/zephyr_test.dels` via `delsafec test --target=all`) and BlaiseVue CLI integration (`bv zephyr init/build/run/status`).
 
-### `v0.2.0` — Horse-Style DX, Dynamic Routing & Middleware Pipeline
-- Radix-tree / segmented router supporting path parameters (`/users/:id`), optional segments, and catch-all wildcards (`/files/*filepath`).
-- Route groups (`srv.Group("/api/v1")`) with scoped prefixing and middleware inheritance.
-- Composable middleware pipeline (`srv.Use(mw)` + `Next(req)`):
-  - Built-in middlewares: Request Logger, Panic/Exception Recovery, Response Compression (`gzip`/`deflate`), `ETag`/`304 Not Modified`, Request ID, and Body Limit.
-- Ergonomic Request/Response helpers: typed query/path/header extractors, cookies (`GetCookie`/`SetCookie`), `Redirect`, `Download`, `StreamFile`, HTTP `Range` requests (partial content), and `multipart/form-data` streaming uploads.
-- Content negotiation (`Accept` JSON/HTML/text) and zero-boilerplate Horse-style fluent aliases (`srv.Get(...)`, `res.Status(201).Json(...)`).
-- **In-Memory Test Client (`ZephyrTestClient`):** execute routes, middleware chains, JSON/header assertions, and multi-tenant / IDOR authorization tests directly in memory without opening TCP sockets.
+### `v0.2.0` — Horse-Style DX, Dynamic Routing & Middleware Pipeline (Delivered)
+- Segmented router (`src/zephyr_router.dels`) supporting path parameters (`/users/:id`), optional segments (`/docs/:lang?`), catch-all wildcards (`/files/*filepath`), and specificity ranking.
+- Route groups (`srv.Group("/api/v1")`, `grp.Mount`, `srv.Mount`) with scoped prefixing and middleware inheritance.
+- Composable middleware pipeline (`srv.Use(mw)` + `NextFn`):
+  - Built-in middlewares: `MiddlewareLogger`, `MiddlewareRecovery`, `MiddlewareCompression` (pure-DelSafe `gzip`/`deflate`), `MiddlewareETag` (`304 Not Modified`), `MiddlewareRequestId`, `MiddlewareBodyLimit`, and `MiddlewareCors`.
+- Ergonomic Request/Response helpers: `Param`/`Query`/`Header` extractors, cookies (`Cookie`/`SetCookie`), `Redirect`, `Download`, `StreamFile`, HTTP `Range` (`206`/`416`), and `multipart/form-data` parsing.
+- Content negotiation (`Accept` JSON/HTML/text via `Negotiate`) and fluent `ResponseBuilder` (`Status(201).Header(...).Json(...)`).
+- **In-Memory Test Client (`ZephyrTestClient`):** executes routes, middleware chains, compression/ETag assertions, and multi-tenant/IDOR authorization tests directly in memory without opening TCP sockets.
 
-### `v0.3.0` — Multi-Threaded Concurrency, Async I/O, Reverse-Proxy Hardening & WebSockets
-- True multi-connection Keep-Alive worker loop backed by DelSafe OS threads (`std/sync`, `Channel<T>`).
-- Non-blocking I/O multiplexing (`IOCP` on Windows, `epoll` on Linux, `kqueue` on macOS) with configurable worker pool sizing.
-- Graceful shutdown (`SIGINT`/`SIGTERM` draining in-flight requests cleanly).
-- **Reverse-Proxy First Production Hardening:** strict socket read/write/idle timeouts (Slowloris protection), configurable max header/body/JSON-nesting limits, and `TrustedProxy` middleware (`X-Forwarded-For`, `X-Forwarded-Proto`, real client IP extraction) designed to run behind Caddy, Nginx, or Cloudflare *(optional standalone native TLS 1.2/1.3 & HTTP/2 deferred to `v0.9.0`)*.
-- Server-Sent Events (`SSE`) streaming helper (`res.Sse(...)`).
-- Full WebSocket protocol upgrade: binary frames (`0x2`), fragmented frames, automatic Ping/Pong heartbeats, pub/sub rooms, and broadcast helpers.
+### `v0.3.0` — Multi-Threaded Concurrency, Non-Blocking Multiplexing, Reverse-Proxy Hardening & WebSockets (Delivered)
+- Multi-connection Keep-Alive & WebSocket worker pool (`ServeConcurrentN`, `ServePool`, `ListenAndServeConcurrent`) backed by DelSafe OS threads (`spawn`), `Channel<Int32>`, `Channel<DispatchJob>`, and `Sync.AtomicInt32`.
+- Non-blocking socket multiplexing (`SocketSetNonBlocking`, `SocketPoll`, `SocketPollMany`, `WaitSocketReadable`, `PollSocketsRead` using `select` on Windows and `poll` on POSIX) powering the non-blocking accept loop.
+- Graceful shutdown (`SIGINT`/`SIGTERM` via `Signal.InstallShutdownHook()` + `ShutdownController`, `RequestShutdown`, `WaitForGracefulDrain`) draining active in-flight connections cleanly.
+- **Reverse-Proxy First Production Hardening:** configurable socket read/write/idle timeouts, header/body/JSON-nesting depth guard (`ValidateJsonNestingDepth`, `MiddlewareJsonDepthLimit`), and `TrustedProxy` middleware/config (`IsIpMatchOrCidr`, `X-Forwarded-For`, `X-Real-IP`, `X-Forwarded-Proto`) for Caddy, Nginx, and Cloudflare *(optional standalone native TLS 1.2/1.3 & HTTP/2 deferred to `v0.9.0`)*.
+- Server-Sent Events (`SSE`) helpers (`Sse`, `SseEvents`, `ResponseBuilder.Sse`, `SseBeginStream`, `SseSendEvent`).
+- Full WebSocket protocol upgrade (`src/zephyr_ws.dels`): binary frames (`0x2` via `EncodeBinaryFrameHex` / `WsBinary`), 64-bit extended lengths, fragmented frame reassembly (`WsFragmentState`), automatic Ping/Pong heartbeats, and `Sync.Mutex`-guarded pub/sub rooms & broadcast (`WsHub`).
 
-### `v0.4.0` — Native ORM, Multi-Database & Auto-REST *(mORMot ORM Pillar)*
-- Compile-time ORM metaprogramming (`[derive(ORM, JSON)]`) with strong Pascal/DelSafe record mapping, table/column attributes, indexes, optimistic concurrency versioning, soft deletes (`deleted_at`), and automatic audit timestamps (`created_at`/`updated_at`).
-- Native connection pools and parameterized prepared statements (SQL-injection proof):
-  - **Core `v0.4.0` drivers:** **SQLite3** (embedded default) and **PostgreSQL** (`libpq` via DelSafe C FFI using `PQexecParams` prepared statements).
-  - **Follow-up pluggable drivers (`v0.4.x` / `v0.8.x`):** **MySQL / MariaDB**, **Firebird**, and **MSSQL / ODBC**.
-- Fluent type-safe Query Builder (`Where`, `OrderBy`, `Limit/Offset`, `Join`, `Select`, aggregations) + relationship loaders (`1:1`, `1:N`, `N:N` eager/lazy loading).
-- Transactions (`Begin/Commit/Rollback`) with nested savepoint support and high-speed bulk/batch inserts/updates.
-- Schema diffing & CLI migrations (`bv zephyr migrate create|up|status`).
-- 1-line mORMot-style Auto-REST resource exposure (`srv.AutoRest<T>("/api/products")`) with automatic filtering, sorting, pagination, field selection, and OpenAPI schema metadata.
+### `v0.4.0` — ORM, Query Builder, Multi-Database (`SQLite3` + `PostgreSQL`) & Auto-REST (Delivered)
+- ORM schema modeling (`src/zephyr_orm.dels`: `OrmSchema` with `.Id`, `.UniqueText`, `.Indexed`, `.WithTimestamps`, `.WithSoftDelete`, `.WithVersioning`) with optimistic concurrency versioning (`409 Conflict`), soft deletes (`deleted_at`), and automatic UTC ISO-8601 timestamps (`created_at`/`updated_at`).
+- Native connection pools (`SqlitePool`, `PgPool`) and parameterized prepared statements (SQL-injection proof):
+  - **Core `v0.4.0` drivers:** **SQLite3** (`src/zephyr_sqlite.dels`, `extern c "sqlite3"`) and **PostgreSQL** (`src/zephyr_pg.dels` + `src/zephyr_pg_orm.dels`, `extern c "libpq"` using `PQexecParams` `$1..$N` prepared statements).
+  - **Follow-up pluggable drivers (`v0.4.x` / `v0.8.x`):** **MySQL / MariaDB**, **Firebird**, **MSSQL / ODBC**, and compiler-level `[derive(ORM)]`.
+- Fluent Query Builder (`src/zephyr_db.dels`: `Select`, `CountQuery`, `Insert`, `Update`, `DeleteQuery`, `InnerJoin`, `LeftJoin`, `WhereEq`/`WhereOp`/`WhereLike`/`WhereNull`, `OrderBy`, `Limit`, `Offset`).
+- Transactions (`SqliteBegin`/`Commit`/`Rollback`, `PgBegin`/`Commit`/`Rollback`) with nested `SAVEPOINT` support and transactional bulk/batch inserts (`OrmBatchInsertSqlite`).
+- Idempotent schema diffing (`AutoMigrateSqlite`, `AutoMigratePostgres`) and versioned up/down migrations (`ApplyMigrationsSqlite`, `ApplyMigrationsPostgres`, `RollbackLastMigrationSqlite`; `bv zephyr migrate` CLI wrapper deferred to `v0.4.x`).
+- 1-line mORMot-style Auto-REST resource exposure (`AutoRestSqlite`, `AutoRestPostgres`) with filtering, sorting, pagination, field projection, optimistic lock checks, soft deletes, and OpenAPI 3.1 schema generation (`AutoRestOpenApiJson`).
 
 ### `v0.5.0` — Interface-Based SOA, RPC & Shared Contracts *(mORMot SOA Pillar)*
 - Declare backend service interfaces in shared DelSafe/Object Pascal contracts compiled once for both server (`vendor/zephyr`) and BlaiseVue frontend (`common/contracts`).

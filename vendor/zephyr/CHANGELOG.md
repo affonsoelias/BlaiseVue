@@ -11,6 +11,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Created [ROADMAP.md](ROADMAP.md) defining the `v0.1.0` -> `v1.0.0` evolution plan combining Horse-style routing/DX ergonomics with full mORMot 2 enterprise capabilities (ORM/Multi-DB, Interface SOA/RPC, RBAC/JWT/Crypto, Caching/Jobs/DDD, `TSynLog`-style observability, and clustering).
 - Added [CHANGELOG.md](CHANGELOG.md) to track Zephyr backend releases.
 
+## [0.4.0] - 2026-12-15
+
+### Added
+- **Dialect-Agnostic Query Builder & DB Core (`src/zephyr_db.dels`):** added `DbValue` / `DbRow` / `DbQueryResult`, JSON row serialization (`RowToJson`, `RowsToJsonArray`), and fluent `QueryBuilder` (`Select`, `CountQuery`, `Insert`, `Update`, `DeleteQuery`, `SetVal`, `InnerJoin`, `LeftJoin`, `WhereEq`/`WhereOp`/`WhereLike`/`WhereNull`/`WhereNotNull`, `OrderBy`, `Limit`, `Offset`) generating `?` placeholders for SQLite3 and `$1..$N` for PostgreSQL.
+- **Native SQLite3 Driver & Pool (`src/zephyr_sqlite.dels`):** added `extern c "sqlite3"` bindings (`SqliteLibVersion`, `SqliteOpen`, `SqliteClose`, `SqliteExec`, `SqliteQuery`, `SqliteExecCmd`, `SqliteQueryCmd`), nested savepoint transactions (`SqliteBegin`, `SqliteCommit`, `SqliteRollback`), and mutex-guarded `SqlitePool`.
+- **Native PostgreSQL `libpq` Driver & Pool (`src/zephyr_pg.dels`, `src/zephyr_pg_orm.dels`):** added `extern c "libpq"` bindings (`PQconnectdb`, `PQexecParams`, `PgExec`, `PgQuery`, `PgBegin`/`PgCommit`/`PgRollback` savepoints, `PgPool`) plus `AutoMigratePostgres`, `ApplyMigrationsPostgres`, `OrmInsertPostgres`/`FindById`/`FindAll`/`UpdateById`/`DeleteById`, and `AutoRestPostgres`.
+- **ORM Schema, Migrations & 1-Line Auto-REST (`src/zephyr_orm.dels`):** added fluent `OrmSchema` (`.Id`, `.Text`, `.UniqueText`, `.Int`, `.Float`, `.Flag`, `.Indexed`, `.WithTimestamps`, `.WithSoftDelete`, `.WithVersioning`), idempotent schema diffing (`AutoMigrateSqlite` via `PRAGMA table_info` + `sqlite_master`), transactional up/down migrations (`ApplyMigrationsSqlite`, `RollbackLastMigrationSqlite`), `OrmBatchInsertSqlite`, optimistic concurrency checks (`409 Conflict`), soft deletes (`deleted_at`), `AutoRestSqlite`, and OpenAPI 3.1 metadata (`AutoRestOpenApiJson`).
+
+## [0.3.0] - 2026-12-15
+
+### Added
+- **Multi-Threaded Keep-Alive Worker Pool, Non-Blocking Polling & Graceful Shutdown (`src/zephyr.dels`):** added `ServeConcurrentN`, `ServePool`, `ListenAndServeConcurrent`, `WaitSocketReadable`, `PollSocketsRead`, and `ShutdownController` (`NewShutdownController`, `RequestShutdown`, `IsShuttingDown`, `ActiveConnections`, `TotalServedConcurrent`, `WaitForGracefulDrain`, `DestroyShutdownController`, `StopServer`) powered by DelSafe OS threads (`spawn`), `Channel<T>`, `Sync.AtomicInt32`, `SocketSetNonBlocking`/`SocketPoll`, and `Signal` (`SIGINT`/`SIGTERM` hook).
+- **Reverse-Proxy Production Hardening (`src/zephyr_security.dels`, `src/zephyr.dels`):** added `IsIpMatchOrCidr`, `IsTrustedProxyIp`, `ExtractForwardedClientIp`, `ValidateJsonNestingDepth`, `MiddlewareTrustedProxy`, `MiddlewareJsonDepthLimit`, `req.ClientIP()`, `req.Scheme()`, `req.IsHttps()`, and `req.Host()`, plus built-in `cfg.trust_proxy` / `cfg.max_json_depth` enforcement in `DispatchRequest`.
+- **Server-Sent Events (`SSE`) (`src/zephyr_http.dels`, `src/zephyr.dels`):** added `SseEvent`, `SseEventMsg`, `FormatSseEvent`, `FormatSseBatch`, `Sse`, `SseEvents`, `ResponseBuilder.Sse` / `.EventStream`, `SseBeginStream`, and `SseSendEvent` with `Cache-Control: no-cache` and `X-Accel-Buffering: no`.
+- **Full WebSocket Protocol & Pub/Sub Hub (`src/zephyr_ws.dels`, `src/zephyr.dels`):** added binary frames (`0x2` via `EncodeBinaryFrameHex` / `WsBinary` / `WsBinaryRoute`), 64-bit extended payload lengths, fragmented message reassembly (`WsFragmentState` / `FeedWsFrame`) with control-frame interleaving, automatic Ping/Pong heartbeats (`EncodePingFrameHex` / `0xA` echo), and mutex-synchronized `WsHub` rooms & broadcast helpers (`NewWsHub`, `WsJoinRoom`, `WsLeaveRoom`, `WsLeaveAllRooms`, `WsRoomCount`, `WsRoomMembers`, `WsBroadcastText`, `WsBroadcastBinary`, `WsHeartbeatPingAll`).
+
+## [0.2.0] - 2026-12-15
+
+### Added
+- **Segmented Dynamic Router (`src/zephyr_router.dels`):** added `MatchRoutePattern`, `NormalizeRoutePath`, and `JoinRoutePath` supporting static segments, path parameters (`/users/:id`), optional parameters (`/docs/:lang?`), catch-all wildcards (`/files/*filepath`), percent-decoded parameters, specificity scoring (static > param > optional > wildcard), and cross-pattern `405 Method Not Allowed`.
+- **Route Groups & Inheritance (`src/zephyr.dels`):** added `RouteGroup`, `srv.Group(prefix)`, `grp.Group(sub_prefix)`, `grp.Use(mw)`, `grp.Mount(child)`, and `srv.Mount(grp)` with full path normalization and middleware inheritance.
+- **Composable Middleware Pipeline (`src/zephyr.dels`, `src/zephyr_compress.dels`):** added onion `NextFn` / `MiddlewareFunc` chaining (`srv.Use(mw)`) plus built-ins `MiddlewareLogger`, `MiddlewareRecovery` (`try/except`), `MiddlewareRequestId`, `MiddlewareBodyLimit`, `MiddlewareETag` (SHA-256 `ETag` + `If-None-Match` -> `304 Not Modified`), `MiddlewareCompression` (pure-DelSafe RFC 1952 `gzip` & RFC 1950 `deflate`), and `MiddlewareCors`.
+- **Ergonomic Request/Response DX (`src/zephyr.dels`, `src/zephyr_http.dels`):** added `req.Param`, `req.Query`, `req.QueryAll` (backed by `Url`), `req.Cookie`, `req.BearerToken`, `req.IsJson`, `req.Negotiate` (`Accept` quality matching), `req.Multipart` (`multipart/form-data`), `Status(code)` fluent `ResponseBuilder` (`.Header`, `.Cookie`, `.Json`, `.Text`, `.Html`, `.Send`), `Redirect`, `Download`, `StreamFile`, and `ServeFileWithRange` (`206 Partial Content` / `416 Range Not Satisfiable`).
+- **In-Memory Test Client (`ZephyrTestClient`):** added `NewTestClient`, `.WithHeader`, `.WithAuth`, `.WithBearer`, `.WithIp`, `.Get`, `.Post`, `.Put`, `.Patch`, `.Del`, and `.RequestWithHeaders` for zero-socket middleware/route/IDOR testing.
+
+### Fixed
+- **DelSafe `0.6.0` Compatibility (`src/zephyr_ws.dels`, `src/zephyr_security.dels`):** initialized `w := Default(array[80] of UInt32)` and used `WrappingAdd` in `Sha1DigestBytes`; added `IsSafeFilePath` allowing relative/Windows paths for file streaming without relaxing URL traversal checks (`IsSafePath`).
+
 ## [0.1.0] - 2026-11-28
 
 ### Added

@@ -1,0 +1,524 @@
+module ZephyrPg;
+
+import ZephyrDb;
+import Sync;
+
+interface
+
+type
+    PgDb = record
+        handle: Pointer;
+        conninfo: String;
+        is_open: Bool;
+        tx_depth: Int32;
+    end record;
+
+    PgPool = record
+        lock: Sync.Mutex;
+        conninfo: String;
+        max_conns: Int32;
+        idle: array of PgDb;
+        total_created: Int32;
+    end record;
+
+function PgLibVersion() return Int32;
+function PgConnect(borrow conninfo: String) return Result<PgDb, String>;
+procedure PgClose(mut borrow db: PgDb);
+function PgExec(borrow db: PgDb; borrow sql: String; borrow params: array of DbValue) return Result<DbQueryResult, String>;
+function PgQuery(borrow db: PgDb; borrow sql: String; borrow params: array of DbValue) return Result<DbQueryResult, String>;
+function PgExecCmd(borrow db: PgDb; borrow cmd: SqlCommand) return Result<DbQueryResult, String>;
+function PgQueryCmd(borrow db: PgDb; borrow cmd: SqlCommand) return Result<DbQueryResult, String>;
+
+function PgBegin(mut borrow db: PgDb) return Result<Bool, String>;
+function PgCommit(mut borrow db: PgDb) return Result<Bool, String>;
+function PgRollback(mut borrow db: PgDb) return Result<Bool, String>;
+
+function NewPgPool(borrow conninfo: String; max_conns: Int32) return PgPool;
+function PgPoolAcquire(mut borrow pool: PgPool) return Result<PgDb, String>;
+procedure PgPoolRelease(mut borrow pool: PgPool; mut borrow db: PgDb);
+procedure PgPoolDestroy(mut borrow pool: PgPool);
+
+implementation
+
+const
+    PG_CONNECTION_OK: CInt = 0;
+    PG_COMMAND_OK: CInt = 1;
+    PG_TUPLES_OK: CInt = 2;
+
+    PG_OID_BOOL: CUInt = 16;
+    PG_OID_INT8: CUInt = 20;
+    PG_OID_INT2: CUInt = 21;
+    PG_OID_INT4: CUInt = 23;
+    PG_OID_FLOAT4: CUInt = 700;
+    PG_OID_FLOAT8: CUInt = 701;
+
+@link_name("PQlibVersion")
+extern c "libpq" function RawPqLibVersion() return CInt;
+
+@link_name("PQconnectdb")
+extern c "libpq" function RawPqConnectdb(conninfo: CStr) return Pointer;
+
+@link_name("PQstatus")
+extern c "libpq" function RawPqStatus(conn: Pointer) return CInt;
+
+@link_name("PQerrorMessage")
+extern c "libpq" function RawPqErrorMessage(conn: Pointer) return CStr;
+
+@link_name("PQfinish")
+extern c "libpq" procedure RawPqFinish(conn: Pointer);
+
+@link_name("PQexecParams")
+extern c "libpq" function RawPqExecParams(
+    conn: Pointer;
+    command: CStr;
+    nParams: CInt;
+    paramTypes: Pointer;
+    paramValues: Pointer;
+    paramLengths: Pointer;
+    paramFormats: Pointer;
+    resultFormat: CInt
+) return Pointer;
+
+@link_name("PQresultStatus")
+extern c "libpq" function RawPqResultStatus(res: Pointer) return CInt;
+
+@link_name("PQresultErrorMessage")
+extern c "libpq" function RawPqResultErrorMessage(res: Pointer) return CStr;
+
+@link_name("PQntuples")
+extern c "libpq" function RawPqNTuples(res: Pointer) return CInt;
+
+@link_name("PQnfields")
+extern c "libpq" function RawPqNFields(res: Pointer) return CInt;
+
+@link_name("PQfname")
+extern c "libpq" function RawPqFName(res: Pointer; field_num: CInt) return CStr;
+
+@link_name("PQftype")
+extern c "libpq" function RawPqFType(res: Pointer; field_num: CInt) return CUInt;
+
+@link_name("PQgetisnull")
+extern c "libpq" function RawPqGetIsNull(res: Pointer; tup_num: CInt; field_num: CInt) return CInt;
+
+@link_name("PQgetvalue")
+extern c "libpq" function RawPqGetValue(res: Pointer; tup_num: CInt; field_num: CInt) return CStr;
+
+@link_name("PQcmdTuples")
+extern c "libpq" function RawPqCmdTuples(res: Pointer) return CStr;
+
+@link_name("PQclear")
+extern c "libpq" procedure RawPqClear(res: Pointer);
+
+function PgLibVersion() return Int32 is
+begin
+    return Int32(RawPqLibVersion());
+end PgLibVersion;
+
+function PgConnError(conn: Pointer) return String is
+var
+    cs: CStr;
+begin
+    if conn = nil then
+        return "PostgreSQL connection handle is null";
+    end if;
+    cs := RawPqErrorMessage(conn);
+    if cs = nil then
+        return "Unknown PostgreSQL connection error";
+    end if;
+    return Trim(CStrToString(cs));
+end PgConnError;
+
+function PgConnect(borrow conninfo: String) return Result<PgDb, String> is
+var
+    conn: Pointer;
+    err_s: String;
+begin
+    if Length(borrow Trim(conninfo)) = 0 then
+        return Err("PostgreSQL connection string cannot be empty");
+    end if;
+    conn := RawPqConnectdb(StringAsCStr(conninfo));
+    if conn = nil then
+        return Err("PQconnectdb returned null");
+    end if;
+    if RawPqStatus(conn) <> PG_CONNECTION_OK then
+        err_s := PgConnError(conn);
+        RawPqFinish(conn);
+        return Err(err_s);
+    end if;
+    return Ok(PgDb(handle: conn, conninfo: conninfo, is_open: true, tx_depth: 0));
+end PgConnect;
+
+procedure PgClose(mut borrow db: PgDb) is
+begin
+    if db.is_open and (db.handle <> nil) then
+        RawPqFinish(db.handle);
+    end if;
+    db.handle := nil;
+    db.is_open := false;
+    db.tx_depth := 0;
+end PgClose;
+
+function TryParsePgInt64(borrow s: String) return Option<Int64> is
+var
+    clean, ch: String;
+    i, n, start_i: Int32;
+    neg: Bool;
+    acc: Int64;
+begin
+    clean := Trim(s);
+    n := Int32(Length(borrow clean));
+    if n = 0 then
+        return None;
+    end if;
+    neg := false;
+    start_i := 0;
+    if StartsWith(clean, "-") then
+        neg := true;
+        start_i := 1;
+    else if StartsWith(clean, "+") then
+        start_i := 1;
+    end if;
+    if start_i >= n then
+        return None;
+    end if;
+    acc := 0;
+    i := start_i;
+    while i < n do
+        ch := Substring(borrow clean, UInt32(i), 1);
+        if (ch < "0") or (ch > "9") then
+            return None;
+        end if;
+        acc := (acc * 10) + Int64(StrToInt(ch));
+        i := i + 1;
+    end while;
+    if neg then
+        acc := -acc;
+    end if;
+    return Some(acc);
+end TryParsePgInt64;
+
+function ParsePgCell(oid: CUInt; borrow raw: String) return DbValue is
+var
+    opt_i: Option<Int64>;
+    opt_f: Option<Float64>;
+    low: String;
+begin
+    if oid = PG_OID_BOOL then
+        low := LowerCase(Trim(raw));
+        return ValBool((low = "t") or (low = "true") or (low = "1"));
+    else if (oid = PG_OID_INT2) or (oid = PG_OID_INT4) or (oid = PG_OID_INT8) then
+        opt_i := TryParsePgInt64(borrow raw);
+        if opt_i.is_some then
+            return ValInt(opt_i.value);
+        end if;
+    else if (oid = PG_OID_FLOAT4) or (oid = PG_OID_FLOAT8) then
+        opt_f := TryStrToFloat(raw);
+        if opt_f.is_some then
+            return ValFloat(opt_f.value);
+        end if;
+    end if;
+    return ValText(borrow raw);
+end ParsePgCell;
+
+function PgRunParams(borrow db: PgDb; borrow sql: String; borrow params: array of DbValue) return Result<DbQueryResult, String> is
+var
+    held_strs: array of String;
+    ptrs: array[128] of CStr;
+    n_params, i, row_cnt, col_cnt, r, c: Int32;
+    res_ptr, vals_ptr: Pointer;
+    st: CInt;
+    err_cs, cname_cs, val_cs, tuples_cs: CStr;
+    err_s, cname, raw_val, tuples_s: String;
+    cols: array of String;
+    rows: array of DbRow;
+    cells: array of DbCell;
+    oid: CUInt;
+    aff_opt: Option<Int64>;
+    affected: Int64;
+begin
+    if (not db.is_open) or (db.handle = nil) then
+        return Err("PostgreSQL connection is closed");
+    end if;
+
+    n_params := Int32(Length(borrow params));
+    if n_params > 128 then
+        return Err("PostgreSQL query parameter limit (128) exceeded");
+    end if;
+
+    SetLength(held_strs, n_params);
+    ptrs := Default(array[128] of CStr);
+    i := 0;
+    while i < n_params do
+        if params[i].kind = DbValKind.DbNull then
+            held_strs[i] := "";
+            ptrs[i] := nil;
+        else
+            held_strs[i] := DbValueToString(borrow params[i]);
+            ptrs[i] := StringAsCStr(held_strs[i]);
+        end if;
+        i := i + 1;
+    end while;
+
+    unsafe
+        if n_params > 0 then
+            vals_ptr := (@ptrs[0]) as Pointer;
+        else
+            vals_ptr := nil;
+        end if;
+        res_ptr := RawPqExecParams(db.handle, StringAsCStr(sql), CInt(n_params), nil, vals_ptr, nil, nil, 0);
+    end unsafe;
+
+    if res_ptr = nil then
+        return Err(PgConnError(db.handle));
+    end if;
+
+    st := RawPqResultStatus(res_ptr);
+    if (st <> PG_COMMAND_OK) and (st <> PG_TUPLES_OK) then
+        err_cs := RawPqResultErrorMessage(res_ptr);
+        if err_cs <> nil then
+            err_s := Trim(CStrToString(err_cs));
+        else
+            err_s := PgConnError(db.handle);
+        end if;
+        RawPqClear(res_ptr);
+        return Err(err_s);
+    end if;
+
+    cols := EmptyStrings();
+    rows := EmptyRows();
+    affected := 0;
+
+    if st = PG_TUPLES_OK then
+        col_cnt := Int32(RawPqNFields(res_ptr));
+        row_cnt := Int32(RawPqNTuples(res_ptr));
+        c := 0;
+        while c < col_cnt do
+            cname_cs := RawPqFName(res_ptr, CInt(c));
+            if cname_cs <> nil then
+                cname := CStrToString(cname_cs);
+            else
+                cname := "col_" + IntToStr(c);
+            end if;
+            cols.Push(cname);
+            c := c + 1;
+        end while;
+
+        r := 0;
+        while r < row_cnt do
+            SetLength(cells, 0);
+            c := 0;
+            while c < col_cnt do
+                if RawPqGetIsNull(res_ptr, CInt(r), CInt(c)) <> 0 then
+                    cells.Push(DbCell(col_name: cols[c], val: ValNull()));
+                else
+                    oid := RawPqFType(res_ptr, CInt(c));
+                    val_cs := RawPqGetValue(res_ptr, CInt(r), CInt(c));
+                    if val_cs <> nil then
+                        raw_val := CStrToString(val_cs);
+                    else
+                        raw_val := "";
+                    end if;
+                    cells.Push(DbCell(col_name: cols[c], val: ParsePgCell(oid, borrow raw_val)));
+                end if;
+                c := c + 1;
+            end while;
+            rows.Push(DbRow(cells: cells));
+            r := r + 1;
+        end while;
+        affected := Int64(row_cnt);
+    else
+        tuples_cs := RawPqCmdTuples(res_ptr);
+        if tuples_cs <> nil then
+            tuples_s := Trim(CStrToString(tuples_cs));
+            aff_opt := TryParsePgInt64(borrow tuples_s);
+            if aff_opt.is_some then
+                affected := aff_opt.value;
+            end if;
+        end if;
+    end if;
+
+    RawPqClear(res_ptr);
+    return Ok(DbQueryResult(
+        columns: cols,
+        rows: rows,
+        affected_rows: affected,
+        last_insert_id: 0
+    ));
+end PgRunParams;
+
+function PgExec(borrow db: PgDb; borrow sql: String; borrow params: array of DbValue) return Result<DbQueryResult, String> is
+begin
+    return PgRunParams(borrow db, borrow sql, borrow params);
+end PgExec;
+
+function PgQuery(borrow db: PgDb; borrow sql: String; borrow params: array of DbValue) return Result<DbQueryResult, String> is
+begin
+    return PgRunParams(borrow db, borrow sql, borrow params);
+end PgQuery;
+
+function PgExecCmd(borrow db: PgDb; borrow cmd: SqlCommand) return Result<DbQueryResult, String> is
+begin
+    return PgRunParams(borrow db, borrow cmd.sql, borrow cmd.params);
+end PgExecCmd;
+
+function PgQueryCmd(borrow db: PgDb; borrow cmd: SqlCommand) return Result<DbQueryResult, String> is
+begin
+    return PgRunParams(borrow db, borrow cmd.sql, borrow cmd.params);
+end PgQueryCmd;
+
+function PgBegin(mut borrow db: PgDb) return Result<Bool, String> is
+var
+    sql: String;
+    r: Result<DbQueryResult, String>;
+begin
+    if db.tx_depth = 0 then
+        sql := "BEGIN";
+    else
+        sql := "SAVEPOINT zephyr_sp_" + IntToStr(db.tx_depth);
+    end if;
+    r := PgExec(borrow db, borrow sql, borrow EmptyParams());
+    if r.is_err then
+        return Err(r.error);
+    end if;
+    db.tx_depth := db.tx_depth + 1;
+    return Ok(true);
+end PgBegin;
+
+function PgCommit(mut borrow db: PgDb) return Result<Bool, String> is
+var
+    sql: String;
+    r: Result<DbQueryResult, String>;
+begin
+    if db.tx_depth <= 0 then
+        return Err("No active PostgreSQL transaction");
+    end if;
+    if db.tx_depth = 1 then
+        sql := "COMMIT";
+    else
+        sql := "RELEASE SAVEPOINT zephyr_sp_" + IntToStr(db.tx_depth - 1);
+    end if;
+    r := PgExec(borrow db, borrow sql, borrow EmptyParams());
+    if r.is_err then
+        return Err(r.error);
+    end if;
+    db.tx_depth := db.tx_depth - 1;
+    return Ok(true);
+end PgCommit;
+
+function PgRollback(mut borrow db: PgDb) return Result<Bool, String> is
+var
+    sql: String;
+    r: Result<DbQueryResult, String>;
+begin
+    if db.tx_depth <= 0 then
+        return Err("No active PostgreSQL transaction");
+    end if;
+    if db.tx_depth = 1 then
+        sql := "ROLLBACK";
+    else
+        sql := "ROLLBACK TO SAVEPOINT zephyr_sp_" + IntToStr(db.tx_depth - 1);
+    end if;
+    r := PgExec(borrow db, borrow sql, borrow EmptyParams());
+    if r.is_err then
+        return Err(r.error);
+    end if;
+    db.tx_depth := db.tx_depth - 1;
+    return Ok(true);
+end PgRollback;
+
+function NewPgPool(borrow conninfo: String; max_conns: Int32) return PgPool is
+var
+    idle_arr: array of PgDb;
+    mc: Int32;
+begin
+    SetLength(idle_arr, 0);
+    mc := max_conns;
+    if mc <= 0 then
+        mc := 8;
+    end if;
+    return PgPool(
+        lock: Sync.NewMutex(),
+        conninfo: conninfo,
+        max_conns: mc,
+        idle: idle_arr,
+        total_created: 0
+    );
+end NewPgPool;
+
+function PgPoolAcquire(mut borrow pool: PgPool) return Result<PgDb, String> is
+var
+    n: Int32;
+    db: PgDb;
+    opened: Result<PgDb, String>;
+begin
+    Sync.MutexLock(mut borrow pool.lock);
+    n := Int32(Length(pool.idle));
+    if n > 0 then
+        db := pool.idle[n - 1];
+        SetLength(pool.idle, n - 1);
+        Sync.MutexUnlock(mut borrow pool.lock);
+        if RawPqStatus(db.handle) = PG_CONNECTION_OK then
+            return Ok(db);
+        end if;
+        PgClose(mut borrow db);
+    else
+        pool.total_created := pool.total_created + 1;
+        Sync.MutexUnlock(mut borrow pool.lock);
+    end if;
+
+    opened := PgConnect(borrow pool.conninfo);
+    if opened.is_err then
+        return Err(opened.error);
+    end if;
+    return Ok(opened.value);
+end PgPoolAcquire;
+
+procedure PgPoolRelease(mut borrow pool: PgPool; mut borrow db: PgDb) is
+var
+    rb_res: Result<Bool, String>;
+    should_keep: Bool;
+begin
+    if (not db.is_open) or (db.handle = nil) then
+        return;
+    end if;
+    while db.tx_depth > 0 do
+        rb_res := PgRollback(mut borrow db);
+        if rb_res.is_err then
+            break;
+        end if;
+    end while;
+
+    if RawPqStatus(db.handle) <> PG_CONNECTION_OK then
+        PgClose(mut borrow db);
+        return;
+    end if;
+
+    Sync.MutexLock(mut borrow pool.lock);
+    should_keep := Int32(Length(pool.idle)) < pool.max_conns;
+    if should_keep then
+        pool.idle.Push(db);
+    end if;
+    Sync.MutexUnlock(mut borrow pool.lock);
+
+    if not should_keep then
+        PgClose(mut borrow db);
+    end if;
+end PgPoolRelease;
+
+procedure PgPoolDestroy(mut borrow pool: PgPool) is
+var
+    i, n: Int32;
+begin
+    Sync.MutexLock(mut borrow pool.lock);
+    n := Int32(Length(pool.idle));
+    i := 0;
+    while i < n do
+        PgClose(mut borrow pool.idle[i]);
+        i := i + 1;
+    end while;
+    SetLength(pool.idle, 0);
+    Sync.MutexUnlock(mut borrow pool.lock);
+    Sync.MutexDestroy(mut borrow pool.lock);
+end PgPoolDestroy;
+
+end ZephyrPg.

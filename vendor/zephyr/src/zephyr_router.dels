@@ -1,0 +1,308 @@
+module ZephyrRouter;
+
+import Url;
+
+interface
+
+type
+    RouteParam = record
+        key: String;
+        param_val: String;
+    end record;
+
+    RouteMatchResult = record
+        matched: Bool;
+        score: Int32;
+        params: array of RouteParam;
+        params_encoded: String;
+    end record;
+
+function NormalizeRoutePath(borrow path: String) return String;
+function JoinRoutePath(borrow prefix, suffix: String) return String;
+function SplitPathSegments(borrow path: String) return array of String;
+function MatchRoutePattern(borrow pattern, req_path: String) return RouteMatchResult;
+function EncodeRouteParams(borrow params: array of RouteParam) return String;
+function LookupRouteParam(borrow params_encoded, key: String) return String;
+function StripInternalRouteParamsHeader(borrow headers_raw: String) return String;
+
+implementation
+
+const
+    INTERNAL_PARAM_PREFIX = "X-Zephyr-Route-Params:";
+
+function NormalizeRoutePath(borrow path: String) return String is
+var
+    s: String;
+    n: Int32;
+begin
+    s := Trim(path);
+    if Length(borrow s) = 0 then
+        return "/";
+    end if;
+    while Contains(s, "//") do
+        s := Replace(s, "//", "/");
+    end while;
+    if not StartsWith(s, "/") then
+        s := "/" + s;
+    end if;
+    n := Int32(Length(borrow s));
+    while (n > 1) and EndsWith(s, "/") do
+        s := Substring(borrow s, 0, UInt32(n - 1));
+        n := Int32(Length(borrow s));
+    end while;
+    return s;
+end NormalizeRoutePath;
+
+function JoinRoutePath(borrow prefix, suffix: String) return String is
+var
+    p, s: String;
+begin
+    p := NormalizeRoutePath(borrow prefix);
+    s := Trim(suffix);
+    if (Length(borrow s) = 0) or (s = "/") then
+        return p;
+    end if;
+    if not StartsWith(s, "/") then
+        s := "/" + s;
+    end if;
+    if p = "/" then
+        return NormalizeRoutePath(borrow s);
+    end if;
+    return NormalizeRoutePath(borrow (p + s));
+end JoinRoutePath;
+
+function SplitPathSegments(borrow path: String) return array of String is
+var
+    norm, stripped: String;
+    parts, out_segs: array of String;
+    i, n: Int32;
+begin
+    norm := NormalizeRoutePath(borrow path);
+    SetLength(out_segs, 0);
+    if norm = "/" then
+        return out_segs;
+    end if;
+    stripped := Substring(borrow norm, 1, UInt32(Int32(Length(borrow norm)) - 1));
+    parts := Split(stripped, "/");
+    n := Int32(Length(parts));
+    i := 0;
+    while i < n do
+        if Length(borrow parts[i]) > 0 then
+            out_segs.Push(parts[i]);
+        end if;
+        i := i + 1;
+    end while;
+    return out_segs;
+end SplitPathSegments;
+
+function DecodeSegmentValue(borrow raw: String) return String is
+var
+    res: Result<String, Url.UrlError>;
+begin
+    res := Url.PercentDecode(borrow raw);
+    if res.is_ok then
+        return res.value;
+    end if;
+    return raw;
+end DecodeSegmentValue;
+
+function JoinRestSegments(borrow segs: array of String; start_idx: Int32) return String is
+var
+    out_s: String;
+    i, n: Int32;
+begin
+    out_s := "";
+    n := Int32(Length(borrow segs));
+    i := start_idx;
+    while i < n do
+        if i > start_idx then
+            out_s := out_s + "/";
+        end if;
+        out_s := out_s + DecodeSegmentValue(borrow segs[i]);
+        i := i + 1;
+    end while;
+    return out_s;
+end JoinRestSegments;
+
+function MatchSegmentsRec(
+    borrow pat_segs, req_segs: array of String;
+    p_idx, r_idx: Int32;
+    mut borrow out_params: array of RouteParam;
+    mut borrow out_score: Int32
+) return Bool is
+var
+    pn, rn, seg_len, saved_len, saved_score: Int32;
+    seg, key: String;
+begin
+    pn := Int32(Length(borrow pat_segs));
+    rn := Int32(Length(borrow req_segs));
+
+    if p_idx >= pn then
+        return r_idx = rn;
+    end if;
+
+    seg := pat_segs[p_idx];
+    seg_len := Int32(Length(borrow seg));
+
+    // Catch-all wildcard: *name (matches remaining segments including empty)
+    if StartsWith(seg, "*") then
+        if seg_len > 1 then
+            key := Substring(borrow seg, 1, UInt32(seg_len - 1));
+        else
+            key := "wildcard";
+        end if;
+        out_params.Push(RouteParam(key: key, param_val: JoinRestSegments(borrow req_segs, r_idx)));
+        out_score := out_score + 1;
+        return true;
+    end if;
+
+    // Optional parameter: :name?
+    if StartsWith(seg, ":") and EndsWith(seg, "?") and (seg_len > 2) then
+        key := Substring(borrow seg, 1, UInt32(seg_len - 2));
+        saved_len := Int32(Length(out_params));
+        saved_score := out_score;
+
+        if r_idx < rn then
+            out_params.Push(RouteParam(key: key, param_val: DecodeSegmentValue(borrow req_segs[r_idx])));
+            out_score := out_score + 50;
+            if MatchSegmentsRec(borrow pat_segs, borrow req_segs, p_idx + 1, r_idx + 1, mut borrow out_params, mut borrow out_score) then
+                return true;
+            end if;
+            SetLength(out_params, saved_len);
+            out_score := saved_score;
+        end if;
+
+        out_score := out_score + 10;
+        if MatchSegmentsRec(borrow pat_segs, borrow req_segs, p_idx + 1, r_idx, mut borrow out_params, mut borrow out_score) then
+            return true;
+        end if;
+        SetLength(out_params, saved_len);
+        out_score := saved_score;
+        return false;
+    end if;
+
+    // Required parameter: :name
+    if StartsWith(seg, ":") and (seg_len > 1) then
+        if r_idx >= rn then
+            return false;
+        end if;
+        key := Substring(borrow seg, 1, UInt32(seg_len - 1));
+        saved_len := Int32(Length(out_params));
+        saved_score := out_score;
+        out_params.Push(RouteParam(key: key, param_val: DecodeSegmentValue(borrow req_segs[r_idx])));
+        out_score := out_score + 100;
+        if MatchSegmentsRec(borrow pat_segs, borrow req_segs, p_idx + 1, r_idx + 1, mut borrow out_params, mut borrow out_score) then
+            return true;
+        end if;
+        SetLength(out_params, saved_len);
+        out_score := saved_score;
+        return false;
+    end if;
+
+    // Exact static segment
+    if (r_idx >= rn) or (seg <> req_segs[r_idx]) then
+        return false;
+    end if;
+    out_score := out_score + 1000;
+    return MatchSegmentsRec(borrow pat_segs, borrow req_segs, p_idx + 1, r_idx + 1, mut borrow out_params, mut borrow out_score);
+end MatchSegmentsRec;
+
+function EncodeRouteParams(borrow params: array of RouteParam) return String is
+var
+    out_s: String;
+    i, n: Int32;
+begin
+    n := Int32(Length(borrow params));
+    if n = 0 then
+        return "";
+    end if;
+    out_s := "";
+    i := 0;
+    while i < n do
+        if i > 0 then
+            out_s := out_s + "&";
+        end if;
+        out_s := out_s + Url.PercentEncode(borrow params[i].key) + "=" + Url.PercentEncode(borrow params[i].param_val);
+        i := i + 1;
+    end while;
+    return out_s;
+end EncodeRouteParams;
+
+function LookupRouteParam(borrow params_encoded, key: String) return String is
+var
+    parsed: Result<array of Url.QueryParam, Url.UrlError>;
+    opt: Option<String>;
+begin
+    if (Length(borrow params_encoded) = 0) or (Length(borrow key) = 0) then
+        return "";
+    end if;
+    parsed := Url.ParseQuery(borrow params_encoded);
+    if parsed.is_err then
+        return "";
+    end if;
+    opt := Url.QueryGet(borrow parsed.value, borrow key);
+    if opt.is_some then
+        return opt.value;
+    end if;
+    return "";
+end LookupRouteParam;
+
+function MatchRoutePattern(borrow pattern, req_path: String) return RouteMatchResult is
+var
+    pat_segs, req_segs: array of String;
+    params: array of RouteParam;
+    score: Int32;
+    norm_pat, norm_req: String;
+begin
+    SetLength(params, 0);
+    score := 0;
+    norm_pat := NormalizeRoutePath(borrow pattern);
+    norm_req := NormalizeRoutePath(borrow req_path);
+
+    if norm_pat = norm_req then
+        return RouteMatchResult(matched: true, score: 100000, params: params, params_encoded: "");
+    end if;
+
+    pat_segs := SplitPathSegments(borrow norm_pat);
+    req_segs := SplitPathSegments(borrow norm_req);
+
+    if MatchSegmentsRec(borrow pat_segs, borrow req_segs, 0, 0, mut borrow params, mut borrow score) then
+        return RouteMatchResult(
+            matched: true,
+            score: score,
+            params: params,
+            params_encoded: EncodeRouteParams(borrow params)
+        );
+    end if;
+
+    SetLength(params, 0);
+    return RouteMatchResult(matched: false, score: 0, params: params, params_encoded: "");
+end MatchRoutePattern;
+
+function StripInternalRouteParamsHeader(borrow headers_raw: String) return String is
+var
+    lines: array of String;
+    out_h, line, low_prefix: String;
+    i, n: Int32;
+begin
+    if not Contains(LowerCase(headers_raw), LowerCase(INTERNAL_PARAM_PREFIX)) then
+        return headers_raw;
+    end if;
+    low_prefix := LowerCase(INTERNAL_PARAM_PREFIX);
+    lines := Split(headers_raw, "\n");
+    out_h := "";
+    n := Int32(Length(lines));
+    i := 0;
+    while i < n do
+        line := Replace(lines[i], "\r", "");
+        if not StartsWith(LowerCase(Trim(line)), low_prefix) then
+            if Length(borrow Trim(line)) > 0 then
+                out_h := out_h + line + "\r\n";
+            end if;
+        end if;
+        i := i + 1;
+    end while;
+    return out_h;
+end StripInternalRouteParamsHeader;
+
+end ZephyrRouter.

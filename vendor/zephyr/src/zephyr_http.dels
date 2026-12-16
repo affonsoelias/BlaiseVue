@@ -4,6 +4,27 @@ import ZephyrSecurity;
 
 interface
 
+type
+    MultipartPart = record
+        name: String;
+        filename: String;
+        content_type: String;
+        data: String;
+    end record;
+
+    ByteRange = record
+        start_pos: Int64;
+        end_pos: Int64;
+        total_len: Int64;
+    end record;
+
+    SseEvent = record
+        event_name: String;
+        data: String;
+        id: String;
+        retry_ms: Int32;
+    end record;
+
 function FindHeaderEnd(borrow raw: String) return Int32;
 function GetHeaderRaw(borrow headers_raw: String; borrow name: String) return String;
 function ParseContentLengthFromHeaders(borrow headers_raw: String) return Int32;
@@ -25,6 +46,19 @@ function FormatHttpResponse(
     borrow sec_cors_headers: String;
     keep_alive: Bool
 ) return String;
+
+function ParseCookieValue(borrow cookie_header, cookie_name: String) return String;
+function BuildSetCookieHeader(
+    borrow name, val, path: String;
+    max_age_sec: Int32;
+    http_only, secure: Bool;
+    borrow same_site: String
+) return String;
+function NegotiateAccept(borrow accept_hdr: String; borrow supported: array of String) return String;
+function ParseByteRangeHeader(borrow range_hdr: String; total_len: Int64) return Result<ByteRange, String>;
+function ParseMultipartForm(borrow content_type, body: String) return Result<array of MultipartPart, String>;
+function FormatSseEvent(borrow ev: SseEvent) return String;
+function FormatSseBatch(borrow events: array of SseEvent) return String;
 
 implementation
 
@@ -106,15 +140,28 @@ begin
         200 => return "OK";
         201 => return "Created";
         204 => return "No Content";
+        206 => return "Partial Content";
+        301 => return "Moved Permanently";
+        302 => return "Found";
+        304 => return "Not Modified";
+        307 => return "Temporary Redirect";
+        308 => return "Permanent Redirect";
         400 => return "Bad Request";
         401 => return "Unauthorized";
         403 => return "Forbidden";
         404 => return "Not Found";
         405 => return "Method Not Allowed";
+        406 => return "Not Acceptable";
+        409 => return "Conflict";
         413 => return "Payload Too Large";
+        415 => return "Unsupported Media Type";
+        416 => return "Range Not Satisfiable";
+        422 => return "Unprocessable Entity";
         429 => return "Too Many Requests";
         431 => return "Request Header Fields Too Large";
         500 => return "Internal Server Error";
+        501 => return "Not Implemented";
+        503 => return "Service Unavailable";
         _ => return "OK";
     end match;
 end ReasonPhrase;
@@ -129,6 +176,7 @@ function FormatHttpHeaders(
 ) return String is
 var
     res, conn_hdr: String;
+    has_body: Bool;
 begin
     if keep_alive then
         conn_hdr := "keep-alive";
@@ -136,12 +184,13 @@ begin
         conn_hdr := "close";
     end if;
 
+    has_body := (status_code <> 204) and (status_code <> 304);
     res := "HTTP/1.1 " + IntToStr(status_code) + " " + ReasonPhrase(status_code) + "\r\n";
-    res := res + "Server: Zephyr-DelSafe/1.0\r\n";
-    if status_code <> 204 then
+    res := res + "Server: Zephyr-DelSafe/0.2\r\n";
+    if has_body then
         res := res + "Content-Type: " + SanitizeHeaderValue(borrow content_type) + "\r\n";
+        res := res + "Content-Length: " + IntToStr(content_len) + "\r\n";
     end if;
-    res := res + "Content-Length: " + IntToStr(content_len) + "\r\n";
     res := res + "Connection: " + conn_hdr + "\r\n";
     if Length(borrow sec_cors_headers) > 0 then
         res := res + sec_cors_headers;
@@ -167,10 +216,420 @@ var
 begin
     body_len := Int64(Length(borrow body));
     hdrs := FormatHttpHeaders(status_code, borrow content_type, body_len, borrow extra_headers, borrow sec_cors_headers, keep_alive);
-    if status_code <> 204 then
+    if (status_code <> 204) and (status_code <> 304) then
         return hdrs + body;
     end if;
     return hdrs;
 end FormatHttpResponse;
+
+function ParseCookieValue(borrow cookie_header, cookie_name: String) return String is
+var
+    pairs: array of String;
+    target, entry, k, v: String;
+    eq_pos, i, n: Int32;
+begin
+    target := Trim(cookie_name);
+    if (Length(borrow cookie_header) = 0) or (Length(borrow target) = 0) then
+        return "";
+    end if;
+    pairs := Split(cookie_header, ";");
+    n := Int32(Length(pairs));
+    i := 0;
+    while i < n do
+        entry := Trim(pairs[i]);
+        eq_pos := IndexOf(entry, "=");
+        if eq_pos > 0 then
+            k := Trim(Substring(borrow entry, 0, UInt32(eq_pos)));
+            if k = target then
+                v := Trim(Substring(borrow entry, UInt32(eq_pos + 1), UInt32(Int32(Length(borrow entry)) - eq_pos - 1)));
+                return v;
+            end if;
+        end if;
+        i := i + 1;
+    end while;
+    return "";
+end ParseCookieValue;
+
+function BuildSetCookieHeader(
+    borrow name, val, path: String;
+    max_age_sec: Int32;
+    http_only, secure: Bool;
+    borrow same_site: String
+) return String is
+var
+    line, clean_path, clean_ss: String;
+begin
+    line := "Set-Cookie: " + SanitizeHeaderValue(borrow name) + "=" + SanitizeHeaderValue(borrow val);
+    clean_path := SanitizeHeaderValue(borrow path);
+    if Length(borrow clean_path) = 0 then
+        clean_path := "/";
+    end if;
+    line := line + "; Path=" + clean_path;
+    if max_age_sec >= 0 then
+        line := line + "; Max-Age=" + IntToStr(max_age_sec);
+    end if;
+    if http_only then
+        line := line + "; HttpOnly";
+    end if;
+    if secure then
+        line := line + "; Secure";
+    end if;
+    clean_ss := SanitizeHeaderValue(borrow same_site);
+    if Length(borrow clean_ss) > 0 then
+        line := line + "; SameSite=" + clean_ss;
+    end if;
+    return line + "\r\n";
+end BuildSetCookieHeader;
+
+function TryParseNonNegInt64(borrow s: String) return Option<Int64> is
+var
+    clean: String;
+    i, n: Int32;
+    acc: Int64;
+    ch: String;
+    d: Int64;
+begin
+    clean := Trim(s);
+    n := Int32(Length(borrow clean));
+    if n = 0 then
+        return None;
+    end if;
+    acc := 0;
+    i := 0;
+    while i < n do
+        ch := Substring(borrow clean, UInt32(i), 1);
+        if (ch < "0") or (ch > "9") then
+            return None;
+        end if;
+        d := Int64(StrToInt(ch));
+        acc := (acc * 10) + d;
+        i := i + 1;
+    end while;
+    return Some(acc);
+end TryParseNonNegInt64;
+
+function ParseByteRangeHeader(borrow range_hdr: String; total_len: Int64) return Result<ByteRange, String> is
+var
+    raw, spec, s_part, e_part: String;
+    dash_pos: Int32;
+    start_pos, end_pos, suffix_len: Int64;
+    opt_s, opt_e: Option<Int64>;
+begin
+    if total_len <= 0 then
+        return Err("Empty resource cannot satisfy byte range");
+    end if;
+    raw := Trim(range_hdr);
+    if not StartsWith(LowerCase(raw), "bytes=") then
+        return Err("Only bytes= range unit is supported");
+    end if;
+    spec := Trim(Substring(borrow raw, 6, UInt32(Int32(Length(borrow raw)) - 6)));
+    if Contains(spec, ",") then
+        return Err("Multi-range requests are not supported");
+    end if;
+    dash_pos := IndexOf(spec, "-");
+    if dash_pos < 0 then
+        return Err("Malformed byte range");
+    end if;
+    s_part := Trim(Substring(borrow spec, 0, UInt32(dash_pos)));
+    e_part := Trim(Substring(borrow spec, UInt32(dash_pos + 1), UInt32(Int32(Length(borrow spec)) - dash_pos - 1)));
+
+    if Length(borrow s_part) = 0 then
+        opt_e := TryParseNonNegInt64(borrow e_part);
+        if opt_e.is_none or (opt_e.value <= 0) then
+            return Err("Invalid suffix byte range");
+        end if;
+        suffix_len := opt_e.value;
+        if suffix_len >= total_len then
+            start_pos := 0;
+        else
+            start_pos := total_len - suffix_len;
+        end if;
+        end_pos := total_len - 1;
+        return Ok(ByteRange(start_pos: start_pos, end_pos: end_pos, total_len: total_len));
+    end if;
+
+    opt_s := TryParseNonNegInt64(borrow s_part);
+    if opt_s.is_none then
+        return Err("Invalid range start");
+    end if;
+    start_pos := opt_s.value;
+    if start_pos >= total_len then
+        return Err("Requested range not satisfiable");
+    end if;
+
+    if Length(borrow e_part) = 0 then
+        end_pos := total_len - 1;
+    else
+        opt_e := TryParseNonNegInt64(borrow e_part);
+        if opt_e.is_none then
+            return Err("Invalid range end");
+        end if;
+        end_pos := opt_e.value;
+        if end_pos >= total_len then
+            end_pos := total_len - 1;
+        end if;
+    end if;
+
+    if end_pos < start_pos then
+        return Err("Range end precedes range start");
+    end if;
+    return Ok(ByteRange(start_pos: start_pos, end_pos: end_pos, total_len: total_len));
+end ParseByteRangeHeader;
+
+function StripMimeParams(borrow media_range: String) return String is
+var
+    semi: Int32;
+begin
+    semi := IndexOf(media_range, ";");
+    if semi >= 0 then
+        return LowerCase(Trim(Substring(borrow media_range, 0, UInt32(semi))));
+    end if;
+    return LowerCase(Trim(media_range));
+end StripMimeParams;
+
+function NegotiateAccept(borrow accept_hdr: String; borrow supported: array of String) return String is
+var
+    items, parts: array of String;
+    item, media, slash_sup, top_type, p, qstr: String;
+    i, j, k, n_items, n_sup, slash_i, eq_i, best_score, best_idx, score: Int32;
+begin
+    n_sup := Int32(Length(borrow supported));
+    if n_sup = 0 then
+        return "";
+    end if;
+    if Length(borrow Trim(accept_hdr)) = 0 then
+        return supported[0];
+    end if;
+
+    items := Split(accept_hdr, ",");
+    n_items := Int32(Length(items));
+    best_score := -1;
+    best_idx := -1;
+
+    i := 0;
+    while i < n_items do
+        parts := Split(items[i], ";");
+        media := LowerCase(Trim(parts[0]));
+        score := 1000;
+        j := 1;
+        while j < Int32(Length(parts)) do
+            p := LowerCase(Trim(parts[j]));
+            if StartsWith(p, "q=") then
+                eq_i := IndexOf(p, "=");
+                qstr := Substring(borrow p, UInt32(eq_i + 1), UInt32(Int32(Length(borrow p)) - eq_i - 1));
+                if qstr = "0" or qstr = "0.0" or qstr = "0.00" or qstr = "0.000" then
+                    score := 0;
+                else if StartsWith(qstr, "0.9") then
+                    score := 900;
+                else if StartsWith(qstr, "0.8") then
+                    score := 800;
+                else if StartsWith(qstr, "0.5") then
+                    score := 500;
+                else if StartsWith(qstr, "0.") then
+                    score := 300;
+                end if;
+            end if;
+            j := j + 1;
+        end while;
+
+        if score > 0 then
+            k := 0;
+            while k < n_sup do
+                slash_sup := StripMimeParams(borrow supported[k]);
+                if media = slash_sup then
+                    if (score + 100 - k) > best_score then
+                        best_score := score + 100 - k;
+                        best_idx := k;
+                    end if;
+                else if EndsWith(media, "/*") then
+                    slash_i := IndexOf(media, "/");
+                    if slash_i > 0 then
+                        top_type := Substring(borrow media, 0, UInt32(slash_i));
+                        if (media = "*/*") or StartsWith(slash_sup, top_type + "/") then
+                            if (score - k) > best_score then
+                                best_score := score - k;
+                                best_idx := k;
+                            end if;
+                        end if;
+                    end if;
+                end if;
+                k := k + 1;
+            end while;
+        end if;
+        i := i + 1;
+    end while;
+
+    if best_idx >= 0 then
+        return supported[best_idx];
+    end if;
+    return "";
+end NegotiateAccept;
+
+function ExtractBoundaryParam(borrow content_type: String) return String is
+var
+    parts: array of String;
+    p, v: String;
+    i, n, eq_p: Int32;
+begin
+    parts := Split(content_type, ";");
+    n := Int32(Length(parts));
+    i := 0;
+    while i < n do
+        p := Trim(parts[i]);
+        if StartsWith(LowerCase(p), "boundary=") then
+            eq_p := IndexOf(p, "=");
+            v := Trim(Substring(borrow p, UInt32(eq_p + 1), UInt32(Int32(Length(borrow p)) - eq_p - 1)));
+            if (Int32(Length(borrow v)) >= 2) and StartsWith(v, "\"") and EndsWith(v, "\"") then
+                v := Substring(borrow v, 1, UInt32(Int32(Length(borrow v)) - 2));
+            end if;
+            return v;
+        end if;
+        i := i + 1;
+    end while;
+    return "";
+end ExtractBoundaryParam;
+
+function ExtractDispositionAttr(borrow disp_hdr, attr_name: String) return String is
+var
+    parts: array of String;
+    p, key_prefix, v: String;
+    i, n, eq_p: Int32;
+begin
+    key_prefix := LowerCase(attr_name) + "=";
+    parts := Split(disp_hdr, ";");
+    n := Int32(Length(parts));
+    i := 0;
+    while i < n do
+        p := Trim(parts[i]);
+        if StartsWith(LowerCase(p), key_prefix) then
+            eq_p := IndexOf(p, "=");
+            v := Trim(Substring(borrow p, UInt32(eq_p + 1), UInt32(Int32(Length(borrow p)) - eq_p - 1)));
+            if (Int32(Length(borrow v)) >= 2) and StartsWith(v, "\"") and EndsWith(v, "\"") then
+                v := Substring(borrow v, 1, UInt32(Int32(Length(borrow v)) - 2));
+            end if;
+            return v;
+        end if;
+        i := i + 1;
+    end while;
+    return "";
+end ExtractDispositionAttr;
+
+function ParseMultipartForm(borrow content_type, body: String) return Result<array of MultipartPart, String> is
+var
+    boundary, delim, section, part_hdrs, part_body, disp, part_name, file_name, part_ct: String;
+    chunks: array of String;
+    out_parts: array of MultipartPart;
+    i, n, hdr_end: Int32;
+begin
+    if not Contains(LowerCase(content_type), "multipart/form-data") then
+        return Err("Expected multipart/form-data Content-Type");
+    end if;
+    boundary := ExtractBoundaryParam(borrow content_type);
+    if Length(borrow boundary) = 0 then
+        return Err("Missing multipart boundary parameter");
+    end if;
+
+    SetLength(out_parts, 0);
+    delim := "--" + boundary;
+    chunks := Split(body, delim);
+    n := Int32(Length(chunks));
+    i := 1;
+    while i < n do
+        section := chunks[i];
+        if StartsWith(section, "--") then
+            break;
+        end if;
+        if StartsWith(section, "\r\n") then
+            section := Substring(borrow section, 2, UInt32(Int32(Length(borrow section)) - 2));
+        else if StartsWith(section, "\n") then
+            section := Substring(borrow section, 1, UInt32(Int32(Length(borrow section)) - 1));
+        end if;
+        if EndsWith(section, "\r\n") then
+            section := Substring(borrow section, 0, UInt32(Int32(Length(borrow section)) - 2));
+        else if EndsWith(section, "\n") then
+            section := Substring(borrow section, 0, UInt32(Int32(Length(borrow section)) - 1));
+        end if;
+
+        hdr_end := IndexOf(section, "\r\n\r\n");
+        if hdr_end >= 0 then
+            part_hdrs := Substring(borrow section, 0, UInt32(hdr_end));
+            part_body := Substring(borrow section, UInt32(hdr_end + 4), UInt32(Int32(Length(borrow section)) - hdr_end - 4));
+        else
+            hdr_end := IndexOf(section, "\n\n");
+            if hdr_end < 0 then
+                i := i + 1;
+                continue;
+            end if;
+            part_hdrs := Substring(borrow section, 0, UInt32(hdr_end));
+            part_body := Substring(borrow section, UInt32(hdr_end + 2), UInt32(Int32(Length(borrow section)) - hdr_end - 2));
+        end if;
+
+        disp := GetHeaderRaw(borrow part_hdrs, "Content-Disposition");
+        part_name := ExtractDispositionAttr(borrow disp, "name");
+        file_name := ExtractDispositionAttr(borrow disp, "filename");
+        part_ct := GetHeaderRaw(borrow part_hdrs, "Content-Type");
+        if Length(borrow part_ct) = 0 then
+            part_ct := "text/plain";
+        end if;
+
+        if Length(borrow part_name) > 0 then
+            out_parts.Push(MultipartPart(
+                name: part_name,
+                filename: file_name,
+                content_type: part_ct,
+                data: part_body
+            ));
+        end if;
+        i := i + 1;
+    end while;
+
+    return Ok(out_parts);
+end ParseMultipartForm;
+
+function FormatSseEvent(borrow ev: SseEvent) return String is
+var
+    out_s, line: String;
+    data_lines: array of String;
+    i, n: Int32;
+begin
+    out_s := "";
+    if Length(borrow ev.id) > 0 then
+        out_s := out_s + "id: " + SanitizeHeaderValue(borrow ev.id) + "\n";
+    end if;
+    if Length(borrow ev.event_name) > 0 then
+        out_s := out_s + "event: " + SanitizeHeaderValue(borrow ev.event_name) + "\n";
+    end if;
+    if ev.retry_ms > 0 then
+        out_s := out_s + "retry: " + IntToStr(ev.retry_ms) + "\n";
+    end if;
+    if Length(borrow ev.data) = 0 then
+        out_s := out_s + "data:\n";
+    else
+        data_lines := Split(Replace(ev.data, "\r", ""), "\n");
+        n := Int32(Length(data_lines));
+        i := 0;
+        while i < n do
+            line := data_lines[i];
+            out_s := out_s + "data: " + line + "\n";
+            i := i + 1;
+        end while;
+    end if;
+    return out_s + "\n";
+end FormatSseEvent;
+
+function FormatSseBatch(borrow events: array of SseEvent) return String is
+var
+    out_s: String;
+    i, n: Int32;
+begin
+    out_s := "";
+    n := Int32(Length(borrow events));
+    i := 0;
+    while i < n do
+        out_s := out_s + FormatSseEvent(borrow events[i]);
+        i := i + 1;
+    end while;
+    return out_s;
+end FormatSseBatch;
 
 end ZephyrHttp.

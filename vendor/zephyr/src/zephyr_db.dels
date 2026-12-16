@@ -1,0 +1,742 @@
+module ZephyrDb;
+
+interface
+
+type
+    DbDialect = enum
+        Sqlite,
+        Postgres
+    end enum;
+
+    DbValKind = enum
+        DbNull,
+        DbInt,
+        DbFloat,
+        DbText,
+        DbBool
+    end enum;
+
+    DbValue = record
+        kind: DbValKind;
+        int_val: Int64;
+        float_val: Float64;
+        text_val: String;
+        bool_val: Bool;
+    end record;
+
+    DbCell = record
+        col_name: String;
+        val: DbValue;
+    end record;
+
+    DbRow = record
+        cells: array of DbCell;
+    end record;
+
+    DbQueryResult = record
+        columns: array of String;
+        rows: array of DbRow;
+        affected_rows: Int64;
+        last_insert_id: Int64;
+    end record;
+
+    DbWhereClause = record
+        column: String;
+        op: String;
+        val: DbValue;
+        is_null_check: Bool;
+    end record;
+
+    DbOrderClause = record
+        column: String;
+        desc: Bool;
+    end record;
+
+    DbJoinClause = record
+        join_type: String;
+        table_name: String;
+        on_left: String;
+        on_right: String;
+    end record;
+
+    DbAssignment = record
+        column: String;
+        val: DbValue;
+    end record;
+
+    SqlCommand = record
+        sql: String;
+        params: array of DbValue;
+    end record;
+
+    QueryBuilder = record
+        dialect: DbDialect;
+        op_kind: String;
+        table_name: String;
+        select_cols: array of String;
+        joins: array of DbJoinClause;
+        wheres: array of DbWhereClause;
+        orders: array of DbOrderClause;
+        assignments: array of DbAssignment;
+        limit_val: Int32;
+        offset_val: Int32;
+    end record;
+
+function ValNull() return DbValue;
+function ValInt(v: Int64) return DbValue;
+function ValFloat(v: Float64) return DbValue;
+function ValText(borrow v: String) return DbValue;
+function ValBool(v: Bool) return DbValue;
+function DbValueToString(borrow v: DbValue) return String;
+function DbValueToJsonLiteral(borrow v: DbValue) return String;
+
+function EmptyParams() return array of DbValue;
+function EmptyRows() return array of DbRow;
+function EmptyStrings() return array of String;
+
+function RowGet(borrow r: DbRow; borrow col: String) return Option<DbValue>;
+function RowText(borrow r: DbRow; borrow col: String) return String;
+function RowInt(borrow r: DbRow; borrow col: String) return Int64;
+function RowFloat(borrow r: DbRow; borrow col: String) return Float64;
+function RowBool(borrow r: DbRow; borrow col: String) return Bool;
+function RowIsNull(borrow r: DbRow; borrow col: String) return Bool;
+function RowToJson(borrow r: DbRow) return String;
+function RowsToJsonArray(borrow rows: array of DbRow) return String;
+
+function QuoteSqlIdent(borrow ident: String) return String;
+function NewQuery(dialect: DbDialect; borrow table_name: String) return QueryBuilder;
+function BuildSql(borrow qb: QueryBuilder) return SqlCommand;
+
+implementation
+
+function ValNull() return DbValue is
+begin
+    return DbValue(kind: DbValKind.DbNull, int_val: 0, float_val: 0.0, text_val: "", bool_val: false);
+end ValNull;
+
+function ValInt(v: Int64) return DbValue is
+begin
+    return DbValue(kind: DbValKind.DbInt, int_val: v, float_val: 0.0, text_val: "", bool_val: false);
+end ValInt;
+
+function ValFloat(v: Float64) return DbValue is
+begin
+    return DbValue(kind: DbValKind.DbFloat, int_val: 0, float_val: v, text_val: "", bool_val: false);
+end ValFloat;
+
+function ValText(borrow v: String) return DbValue is
+begin
+    return DbValue(kind: DbValKind.DbText, int_val: 0, float_val: 0.0, text_val: v, bool_val: false);
+end ValText;
+
+function ValBool(v: Bool) return DbValue is
+begin
+    return DbValue(kind: DbValKind.DbBool, int_val: 0, float_val: 0.0, text_val: "", bool_val: v);
+end ValBool;
+
+function DbValueToString(borrow v: DbValue) return String is
+begin
+    if v.kind = DbValKind.DbNull then
+        return "";
+    else if v.kind = DbValKind.DbInt then
+        return IntToStr(v.int_val);
+    else if v.kind = DbValKind.DbFloat then
+        return FloatToStr(v.float_val);
+    else if v.kind = DbValKind.DbText then
+        return v.text_val;
+    end if;
+    if v.bool_val then
+        return "true";
+    end if;
+    return "false";
+end DbValueToString;
+
+function EscapeJsonString(borrow s: String) return String is
+var
+    out_s: String;
+begin
+    out_s := Replace(s, "\\", "\\\\");
+    out_s := Replace(out_s, "\"", "\\\"");
+    out_s := Replace(out_s, "\r", "\\r");
+    out_s := Replace(out_s, "\n", "\\n");
+    out_s := Replace(out_s, "\t", "\\t");
+    return out_s;
+end EscapeJsonString;
+
+function DbValueToJsonLiteral(borrow v: DbValue) return String is
+begin
+    if v.kind = DbValKind.DbNull then
+        return "null";
+    else if v.kind = DbValKind.DbInt then
+        return IntToStr(v.int_val);
+    else if v.kind = DbValKind.DbFloat then
+        return FloatToStr(v.float_val);
+    else if v.kind = DbValKind.DbBool then
+        if v.bool_val then
+            return "true";
+        end if;
+        return "false";
+    end if;
+    return "\"" + EscapeJsonString(borrow v.text_val) + "\"";
+end DbValueToJsonLiteral;
+
+function EmptyParams() return array of DbValue is
+var
+    arr: array of DbValue;
+begin
+    SetLength(arr, 0);
+    return arr;
+end EmptyParams;
+
+function EmptyRows() return array of DbRow is
+var
+    arr: array of DbRow;
+begin
+    SetLength(arr, 0);
+    return arr;
+end EmptyRows;
+
+function EmptyStrings() return array of String is
+var
+    arr: array of String;
+begin
+    SetLength(arr, 0);
+    return arr;
+end EmptyStrings;
+
+function RowGet(borrow r: DbRow; borrow col: String) return Option<DbValue> is
+var
+    target: String;
+    i, n: Int32;
+begin
+    target := LowerCase(Trim(col));
+    n := Int32(Length(borrow r.cells));
+    i := 0;
+    while i < n do
+        if LowerCase(r.cells[i].col_name) = target then
+            return Some(r.cells[i].val);
+        end if;
+        i := i + 1;
+    end while;
+    return None;
+end RowGet;
+
+function RowText(borrow r: DbRow; borrow col: String) return String is
+var
+    opt: Option<DbValue>;
+begin
+    opt := RowGet(borrow r, borrow col);
+    if opt.is_none then
+        return "";
+    end if;
+    return DbValueToString(borrow opt.value);
+end RowText;
+
+function RowInt(borrow r: DbRow; borrow col: String) return Int64 is
+var
+    opt: Option<DbValue>;
+    p: Option<Int32>;
+begin
+    opt := RowGet(borrow r, borrow col);
+    if opt.is_none then
+        return 0;
+    end if;
+    if opt.value.kind = DbValKind.DbInt then
+        return opt.value.int_val;
+    end if;
+    if opt.value.kind = DbValKind.DbFloat then
+        return Int64(opt.value.float_val);
+    end if;
+    if opt.value.kind = DbValKind.DbBool then
+        if opt.value.bool_val then
+            return 1;
+        end if;
+        return 0;
+    end if;
+    if opt.value.kind = DbValKind.DbText then
+        p := TryStrToInt(opt.value.text_val);
+        if p.is_some then
+            return Int64(p.value);
+        end if;
+    end if;
+    return 0;
+end RowInt;
+
+function RowFloat(borrow r: DbRow; borrow col: String) return Float64 is
+var
+    opt: Option<DbValue>;
+begin
+    opt := RowGet(borrow r, borrow col);
+    if opt.is_none then
+        return 0.0;
+    end if;
+    if opt.value.kind = DbValKind.DbFloat then
+        return opt.value.float_val;
+    end if;
+    if opt.value.kind = DbValKind.DbInt then
+        return Float64(opt.value.int_val);
+    end if;
+    return 0.0;
+end RowFloat;
+
+function RowBool(borrow r: DbRow; borrow col: String) return Bool is
+var
+    opt: Option<DbValue>;
+    low: String;
+begin
+    opt := RowGet(borrow r, borrow col);
+    if opt.is_none then
+        return false;
+    end if;
+    if opt.value.kind = DbValKind.DbBool then
+        return opt.value.bool_val;
+    end if;
+    if opt.value.kind = DbValKind.DbInt then
+        return opt.value.int_val <> 0;
+    end if;
+    low := LowerCase(Trim(opt.value.text_val));
+    return (low = "true") or (low = "t") or (low = "1");
+end RowBool;
+
+function RowIsNull(borrow r: DbRow; borrow col: String) return Bool is
+var
+    opt: Option<DbValue>;
+begin
+    opt := RowGet(borrow r, borrow col);
+    if opt.is_none then
+        return true;
+    end if;
+    return opt.value.kind = DbValKind.DbNull;
+end RowIsNull;
+
+function RowToJson(borrow r: DbRow) return String is
+var
+    out_s: String;
+    i, n: Int32;
+begin
+    out_s := "{";
+    n := Int32(Length(borrow r.cells));
+    i := 0;
+    while i < n do
+        if i > 0 then
+            out_s := out_s + ",";
+        end if;
+        out_s := out_s + "\"" + EscapeJsonString(borrow r.cells[i].col_name) + "\":" + DbValueToJsonLiteral(borrow r.cells[i].val);
+        i := i + 1;
+    end while;
+    return out_s + "}";
+end RowToJson;
+
+function RowsToJsonArray(borrow rows: array of DbRow) return String is
+var
+    out_s: String;
+    i, n: Int32;
+begin
+    out_s := "[";
+    n := Int32(Length(borrow rows));
+    i := 0;
+    while i < n do
+        if i > 0 then
+            out_s := out_s + ",";
+        end if;
+        out_s := out_s + RowToJson(borrow rows[i]);
+        i := i + 1;
+    end while;
+    return out_s + "]";
+end RowsToJsonArray;
+
+function QuoteSqlIdent(borrow ident: String) return String is
+var
+    parts: array of String;
+    out_s, clean: String;
+    i, n: Int32;
+begin
+    clean := Trim(ident);
+    if Length(borrow clean) = 0 then
+        return "\"\"";
+    end if;
+    if clean = "*" then
+        return "*";
+    end if;
+    // Allow qualified table.col cleanly
+    if Contains(clean, ".") then
+        parts := Split(clean, ".");
+        out_s := "";
+        n := Int32(Length(parts));
+        i := 0;
+        while i < n do
+            if i > 0 then
+                out_s := out_s + ".";
+            end if;
+            out_s := out_s + QuoteSqlIdent(borrow parts[i]);
+            i := i + 1;
+        end while;
+        return out_s;
+    end if;
+    clean := Replace(clean, "\"", "\"\"");
+    return "\"" + clean + "\"";
+end QuoteSqlIdent;
+
+function NewQuery(dialect: DbDialect; borrow table_name: String) return QueryBuilder is
+var
+    w: array of DbWhereClause;
+    o: array of DbOrderClause;
+    j: array of DbJoinClause;
+    a: array of DbAssignment;
+begin
+    SetLength(w, 0);
+    SetLength(o, 0);
+    SetLength(j, 0);
+    SetLength(a, 0);
+    return QueryBuilder(
+        dialect: dialect,
+        op_kind: "SELECT",
+        table_name: table_name,
+        select_cols: EmptyStrings(),
+        joins: j,
+        wheres: w,
+        orders: o,
+        assignments: a,
+        limit_val: -1,
+        offset_val: -1
+    );
+end NewQuery;
+
+function PlaceholderToken(dialect: DbDialect; idx_1based: Int32) return String is
+begin
+    if dialect = DbDialect.Postgres then
+        return "$" + IntToStr(idx_1based);
+    end if;
+    return "?";
+end PlaceholderToken;
+
+function SanitizeSqlOp(borrow op: String) return String is
+var
+    up: String;
+begin
+    up := UpperCase(Trim(op));
+    if (up = "=") or (up = "<>") or (up = "!=") or (up = "<") or (up = "<=") or (up = ">") or (up = ">=") or (up = "LIKE") or (up = "ILIKE") then
+        return up;
+    end if;
+    return "=";
+end SanitizeSqlOp;
+
+function AppendWhereSql(
+    dialect: DbDialect;
+    borrow wheres: array of DbWhereClause;
+    mut borrow params: array of DbValue
+) return String is
+var
+    sql: String;
+    i, n: Int32;
+begin
+    n := Int32(Length(borrow wheres));
+    if n = 0 then
+        return "";
+    end if;
+    sql := " WHERE ";
+    i := 0;
+    while i < n do
+        if i > 0 then
+            sql := sql + " AND ";
+        end if;
+        sql := sql + QuoteSqlIdent(borrow wheres[i].column);
+        if wheres[i].is_null_check then
+            sql := sql + " " + wheres[i].op;
+        else
+            params.Push(wheres[i].val);
+            sql := sql + " " + SanitizeSqlOp(borrow wheres[i].op) + " " + PlaceholderToken(dialect, Int32(Length(params)));
+        end if;
+        i := i + 1;
+    end while;
+    return sql;
+end AppendWhereSql;
+
+function BuildSql(borrow qb: QueryBuilder) return SqlCommand is
+var
+    sql: String;
+    params: array of DbValue;
+    i, n: Int32;
+begin
+    params := EmptyParams();
+    if qb.op_kind = "INSERT" then
+        sql := "INSERT INTO " + QuoteSqlIdent(borrow qb.table_name) + " (";
+        n := Int32(Length(borrow qb.assignments));
+        i := 0;
+        while i < n do
+            if i > 0 then
+                sql := sql + ", ";
+            end if;
+            sql := sql + QuoteSqlIdent(borrow qb.assignments[i].column);
+            i := i + 1;
+        end while;
+        sql := sql + ") VALUES (";
+        i := 0;
+        while i < n do
+            if i > 0 then
+                sql := sql + ", ";
+            end if;
+            params.Push(qb.assignments[i].val);
+            sql := sql + PlaceholderToken(qb.dialect, Int32(Length(params)));
+            i := i + 1;
+        end while;
+        sql := sql + ")";
+        return SqlCommand(sql: sql, params: params);
+    end if;
+
+    if qb.op_kind = "UPDATE" then
+        sql := "UPDATE " + QuoteSqlIdent(borrow qb.table_name) + " SET ";
+        n := Int32(Length(borrow qb.assignments));
+        i := 0;
+        while i < n do
+            if i > 0 then
+                sql := sql + ", ";
+            end if;
+            params.Push(qb.assignments[i].val);
+            sql := sql + QuoteSqlIdent(borrow qb.assignments[i].column) + " = " + PlaceholderToken(qb.dialect, Int32(Length(params)));
+            i := i + 1;
+        end while;
+        sql := sql + AppendWhereSql(qb.dialect, borrow qb.wheres, mut borrow params);
+        return SqlCommand(sql: sql, params: params);
+    end if;
+
+    if qb.op_kind = "DELETE" then
+        sql := "DELETE FROM " + QuoteSqlIdent(borrow qb.table_name);
+        sql := sql + AppendWhereSql(qb.dialect, borrow qb.wheres, mut borrow params);
+        return SqlCommand(sql: sql, params: params);
+    end if;
+
+    if qb.op_kind = "COUNT" then
+        sql := "SELECT COUNT(*) AS \"cnt\" FROM " + QuoteSqlIdent(borrow qb.table_name);
+    else
+        sql := "SELECT ";
+        n := Int32(Length(borrow qb.select_cols));
+        if n = 0 then
+            sql := sql + "*";
+        else
+            i := 0;
+            while i < n do
+                if i > 0 then
+                    sql := sql + ", ";
+                end if;
+                sql := sql + QuoteSqlIdent(borrow qb.select_cols[i]);
+                i := i + 1;
+            end while;
+        end if;
+        sql := sql + " FROM " + QuoteSqlIdent(borrow qb.table_name);
+    end if;
+
+    n := Int32(Length(borrow qb.joins));
+    i := 0;
+    while i < n do
+        sql := sql + " " + qb.joins[i].join_type + " JOIN " + QuoteSqlIdent(borrow qb.joins[i].table_name) +
+               " ON " + QuoteSqlIdent(borrow qb.joins[i].on_left) + " = " + QuoteSqlIdent(borrow qb.joins[i].on_right);
+        i := i + 1;
+    end while;
+
+    sql := sql + AppendWhereSql(qb.dialect, borrow qb.wheres, mut borrow params);
+
+    if qb.op_kind <> "COUNT" then
+        n := Int32(Length(borrow qb.orders));
+        if n > 0 then
+            sql := sql + " ORDER BY ";
+            i := 0;
+            while i < n do
+                if i > 0 then
+                    sql := sql + ", ";
+                end if;
+                sql := sql + QuoteSqlIdent(borrow qb.orders[i].column);
+                if qb.orders[i].desc then
+                    sql := sql + " DESC";
+                else
+                    sql := sql + " ASC";
+                end if;
+                i := i + 1;
+            end while;
+        end if;
+        if qb.limit_val >= 0 then
+            sql := sql + " LIMIT " + IntToStr(qb.limit_val);
+        end if;
+        if qb.offset_val >= 0 then
+            sql := sql + " OFFSET " + IntToStr(qb.offset_val);
+        end if;
+    end if;
+
+    return SqlCommand(sql: sql, params: params);
+end BuildSql;
+
+impl QueryBuilder
+    function Select(borrow self; borrow cols: array of String) return QueryBuilder is
+    var
+        next_cols: array of String;
+        i, n: Int32;
+    begin
+        next_cols := EmptyStrings();
+        n := Int32(Length(borrow cols));
+        i := 0;
+        while i < n do
+            next_cols.Push(cols[i]);
+            i := i + 1;
+        end while;
+        return self with (op_kind: "SELECT", select_cols: next_cols);
+    end Select;
+
+    function CountQuery(borrow self) return QueryBuilder is
+    begin
+        return self with (op_kind: "COUNT");
+    end CountQuery;
+
+    function Insert(borrow self) return QueryBuilder is
+    begin
+        return self with (op_kind: "INSERT");
+    end Insert;
+
+    function Update(borrow self) return QueryBuilder is
+    begin
+        return self with (op_kind: "UPDATE");
+    end Update;
+
+    function DeleteQuery(borrow self) return QueryBuilder is
+    begin
+        return self with (op_kind: "DELETE");
+    end DeleteQuery;
+
+    function SetVal(borrow self; borrow col: String; borrow v: DbValue) return QueryBuilder is
+    var
+        next_a: array of DbAssignment;
+        i, n: Int32;
+    begin
+        SetLength(next_a, 0);
+        n := Int32(Length(borrow self.assignments));
+        i := 0;
+        while i < n do
+            next_a.Push(self.assignments[i]);
+            i := i + 1;
+        end while;
+        next_a.Push(DbAssignment(column: col, val: v));
+        return self with (assignments: next_a);
+    end SetVal;
+
+    function InnerJoin(borrow self; borrow tbl, on_left, on_right: String) return QueryBuilder is
+    var
+        next_j: array of DbJoinClause;
+        i, n: Int32;
+    begin
+        SetLength(next_j, 0);
+        n := Int32(Length(borrow self.joins));
+        i := 0;
+        while i < n do
+            next_j.Push(self.joins[i]);
+            i := i + 1;
+        end while;
+        next_j.Push(DbJoinClause(join_type: "INNER", table_name: tbl, on_left: on_left, on_right: on_right));
+        return self with (joins: next_j);
+    end InnerJoin;
+
+    function LeftJoin(borrow self; borrow tbl, on_left, on_right: String) return QueryBuilder is
+    var
+        next_j: array of DbJoinClause;
+        i, n: Int32;
+    begin
+        SetLength(next_j, 0);
+        n := Int32(Length(borrow self.joins));
+        i := 0;
+        while i < n do
+            next_j.Push(self.joins[i]);
+            i := i + 1;
+        end while;
+        next_j.Push(DbJoinClause(join_type: "LEFT", table_name: tbl, on_left: on_left, on_right: on_right));
+        return self with (joins: next_j);
+    end LeftJoin;
+
+    function WhereOp(borrow self; borrow col, op: String; borrow v: DbValue) return QueryBuilder is
+    var
+        next_w: array of DbWhereClause;
+        i, n: Int32;
+    begin
+        SetLength(next_w, 0);
+        n := Int32(Length(borrow self.wheres));
+        i := 0;
+        while i < n do
+            next_w.Push(self.wheres[i]);
+            i := i + 1;
+        end while;
+        next_w.Push(DbWhereClause(column: col, op: op, val: v, is_null_check: false));
+        return self with (wheres: next_w);
+    end WhereOp;
+
+    function WhereEq(borrow self; borrow col: String; borrow v: DbValue) return QueryBuilder is
+    begin
+        return self.WhereOp(borrow col, "=", borrow v);
+    end WhereEq;
+
+    function WhereLike(borrow self; borrow col, pattern: String) return QueryBuilder is
+    begin
+        return self.WhereOp(borrow col, "LIKE", borrow ValText(borrow pattern));
+    end WhereLike;
+
+    function WhereNull(borrow self; borrow col: String) return QueryBuilder is
+    var
+        next_w: array of DbWhereClause;
+        i, n: Int32;
+    begin
+        SetLength(next_w, 0);
+        n := Int32(Length(borrow self.wheres));
+        i := 0;
+        while i < n do
+            next_w.Push(self.wheres[i]);
+            i := i + 1;
+        end while;
+        next_w.Push(DbWhereClause(column: col, op: "IS NULL", val: ValNull(), is_null_check: true));
+        return self with (wheres: next_w);
+    end WhereNull;
+
+    function WhereNotNull(borrow self; borrow col: String) return QueryBuilder is
+    var
+        next_w: array of DbWhereClause;
+        i, n: Int32;
+    begin
+        SetLength(next_w, 0);
+        n := Int32(Length(borrow self.wheres));
+        i := 0;
+        while i < n do
+            next_w.Push(self.wheres[i]);
+            i := i + 1;
+        end while;
+        next_w.Push(DbWhereClause(column: col, op: "IS NOT NULL", val: ValNull(), is_null_check: true));
+        return self with (wheres: next_w);
+    end WhereNotNull;
+
+    function OrderBy(borrow self; borrow col: String; desc: Bool) return QueryBuilder is
+    var
+        next_o: array of DbOrderClause;
+        i, n: Int32;
+    begin
+        SetLength(next_o, 0);
+        n := Int32(Length(borrow self.orders));
+        i := 0;
+        while i < n do
+            next_o.Push(self.orders[i]);
+            i := i + 1;
+        end while;
+        next_o.Push(DbOrderClause(column: col, desc: desc));
+        return self with (orders: next_o);
+    end OrderBy;
+
+    function Limit(borrow self; n: Int32) return QueryBuilder is
+    begin
+        return self with (limit_val: n);
+    end Limit;
+
+    function Offset(borrow self; n: Int32) return QueryBuilder is
+    begin
+        return self with (offset_val: n);
+    end Offset;
+
+    function ToSql(borrow self) return SqlCommand is
+    begin
+        return BuildSql(borrow self);
+    end ToSql;
+end impl;
+
+end ZephyrDb.

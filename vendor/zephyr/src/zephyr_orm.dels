@@ -1,0 +1,1418 @@
+module ZephyrOrm;
+
+import Zephyr;
+import ZephyrDb;
+import ZephyrSqlite;
+import Url;
+import DateTime as StdDT;
+
+interface
+
+type
+    OrmFieldType = enum
+        OrmText,
+        OrmInt,
+        OrmFloat,
+        OrmBool
+    end enum;
+
+    OrmColumn = record
+        col_name: String;
+        field_type: OrmFieldType;
+        primary_key: Bool;
+        auto_inc: Bool;
+        nullable: Bool;
+        unique_col: Bool;
+        indexed: Bool;
+        default_sql: String;
+    end record;
+
+    OrmSchema = record
+        table_name: String;
+        primary_key: String;
+        created_at_col: String;
+        updated_at_col: String;
+        deleted_at_col: String;
+        version_col: String;
+        columns: array of OrmColumn;
+    end record;
+
+    SchemaMigration = record
+        version: String;
+        name: String;
+        up_sql: String;
+        down_sql: String;
+    end record;
+
+function NewSchema(borrow table_name: String) return OrmSchema;
+function BuildCreateTableSql(dialect: DbDialect; borrow schema: OrmSchema) return String;
+function BuildCreateIndexSql(borrow schema: OrmSchema) return array of String;
+
+function AutoMigrateSqlite(borrow db: SqliteDb; borrow schema: OrmSchema) return Result<array of String, String>;
+function ApplyMigrationsSqlite(mut borrow db: SqliteDb; borrow migrations: array of SchemaMigration) return Result<Int32, String>;
+function RollbackLastMigrationSqlite(mut borrow db: SqliteDb; borrow migrations: array of SchemaMigration) return Result<String, String>;
+
+function OrmInsertSqlite(borrow db: SqliteDb; borrow schema: OrmSchema; borrow fields: array of DbAssignment) return Result<DbRow, String>;
+function OrmBatchInsertSqlite(mut borrow db: SqliteDb; borrow schema: OrmSchema; borrow rows_fields: array of array of DbAssignment) return Result<Int64, String>;
+function OrmFindByIdSqlite(borrow db: SqliteDb; borrow schema: OrmSchema; borrow id_val: DbValue; include_deleted: Bool) return Result<Option<DbRow>, String>;
+function OrmFindAllSqlite(borrow db: SqliteDb; borrow schema: OrmSchema; borrow qb: QueryBuilder; include_deleted: Bool) return Result<array of DbRow, String>;
+function OrmUpdateByIdSqlite(borrow db: SqliteDb; borrow schema: OrmSchema; borrow id_val: DbValue; expected_version: Int64; borrow updates: array of DbAssignment) return Result<DbRow, String>;
+function OrmDeleteByIdSqlite(borrow db: SqliteDb; borrow schema: OrmSchema; borrow id_val: DbValue; hard_delete: Bool) return Result<Bool, String>;
+
+function AutoRestOpenApiJson(borrow base_path: String; borrow schema: OrmSchema) return String;
+function ExtractJsonAssignments(borrow schema: OrmSchema; borrow raw_json: String; is_update: Bool) return Result<array of DbAssignment, String>;
+function ExtractJsonIntField(borrow raw_json, key: String) return Option<Int64>;
+procedure AutoRestSqlite(mut borrow srv: ZephyrServer; borrow base_path: String; borrow schema: OrmSchema; borrow db_path: String);
+
+implementation
+
+function NewSchema(borrow table_name: String) return OrmSchema is
+var
+    cols: array of OrmColumn;
+begin
+    SetLength(cols, 0);
+    return OrmSchema(
+        table_name: table_name,
+        primary_key: "",
+        created_at_col: "",
+        updated_at_col: "",
+        deleted_at_col: "",
+        version_col: "",
+        columns: cols
+    );
+end NewSchema;
+
+function CopyColumns(borrow src: array of OrmColumn) return array of OrmColumn is
+var
+    dst: array of OrmColumn;
+    i, n: Int32;
+begin
+    SetLength(dst, 0);
+    n := Int32(Length(borrow src));
+    i := 0;
+    while i < n do
+        dst.Push(src[i]);
+        i := i + 1;
+    end while;
+    return dst;
+end CopyColumns;
+
+function FindSchemaColumn(borrow schema: OrmSchema; borrow col_name: String) return Option<OrmColumn> is
+var
+    target: String;
+    i, n: Int32;
+begin
+    target := LowerCase(Trim(col_name));
+    n := Int32(Length(borrow schema.columns));
+    i := 0;
+    while i < n do
+        if LowerCase(schema.columns[i].col_name) = target then
+            return Some(schema.columns[i]);
+        end if;
+        i := i + 1;
+    end while;
+    return None;
+end FindSchemaColumn;
+
+impl OrmSchema
+    function Id(borrow self; borrow col_name: String) return OrmSchema is
+    var
+        cols: array of OrmColumn;
+    begin
+        cols := CopyColumns(borrow self.columns);
+        cols.Push(OrmColumn(
+            col_name: col_name,
+            field_type: OrmFieldType.OrmInt,
+            primary_key: true,
+            auto_inc: true,
+            nullable: false,
+            unique_col: false,
+            indexed: false,
+            default_sql: ""
+        ));
+        return self with (primary_key: col_name, columns: cols);
+    end Id;
+
+    function Text(borrow self; borrow col_name: String; nullable: Bool) return OrmSchema is
+    var
+        cols: array of OrmColumn;
+    begin
+        cols := CopyColumns(borrow self.columns);
+        cols.Push(OrmColumn(
+            col_name: col_name,
+            field_type: OrmFieldType.OrmText,
+            primary_key: false,
+            auto_inc: false,
+            nullable: nullable,
+            unique_col: false,
+            indexed: false,
+            default_sql: ""
+        ));
+        return self with (columns: cols);
+    end Text;
+
+    function UniqueText(borrow self; borrow col_name: String) return OrmSchema is
+    var
+        cols: array of OrmColumn;
+    begin
+        cols := CopyColumns(borrow self.columns);
+        cols.Push(OrmColumn(
+            col_name: col_name,
+            field_type: OrmFieldType.OrmText,
+            primary_key: false,
+            auto_inc: false,
+            nullable: false,
+            unique_col: true,
+            indexed: true,
+            default_sql: ""
+        ));
+        return self with (columns: cols);
+    end UniqueText;
+
+    function Int(borrow self; borrow col_name: String; nullable: Bool) return OrmSchema is
+    var
+        cols: array of OrmColumn;
+    begin
+        cols := CopyColumns(borrow self.columns);
+        cols.Push(OrmColumn(
+            col_name: col_name,
+            field_type: OrmFieldType.OrmInt,
+            primary_key: false,
+            auto_inc: false,
+            nullable: nullable,
+            unique_col: false,
+            indexed: false,
+            default_sql: ""
+        ));
+        return self with (columns: cols);
+    end Int;
+
+    function Float(borrow self; borrow col_name: String; nullable: Bool) return OrmSchema is
+    var
+        cols: array of OrmColumn;
+    begin
+        cols := CopyColumns(borrow self.columns);
+        cols.Push(OrmColumn(
+            col_name: col_name,
+            field_type: OrmFieldType.OrmFloat,
+            primary_key: false,
+            auto_inc: false,
+            nullable: nullable,
+            unique_col: false,
+            indexed: false,
+            default_sql: ""
+        ));
+        return self with (columns: cols);
+    end Float;
+
+    function Flag(borrow self; borrow col_name: String; nullable: Bool) return OrmSchema is
+    var
+        cols: array of OrmColumn;
+    begin
+        cols := CopyColumns(borrow self.columns);
+        cols.Push(OrmColumn(
+            col_name: col_name,
+            field_type: OrmFieldType.OrmBool,
+            primary_key: false,
+            auto_inc: false,
+            nullable: nullable,
+            unique_col: false,
+            indexed: false,
+            default_sql: ""
+        ));
+        return self with (columns: cols);
+    end Flag;
+
+    function Indexed(borrow self; borrow col_name: String) return OrmSchema is
+    var
+        cols: array of OrmColumn;
+        target: String;
+        i, n: Int32;
+    begin
+        target := LowerCase(Trim(col_name));
+        cols := CopyColumns(borrow self.columns);
+        n := Int32(Length(cols));
+        i := 0;
+        while i < n do
+            if LowerCase(cols[i].col_name) = target then
+                cols[i] := cols[i] with (indexed: true);
+            end if;
+            i := i + 1;
+        end while;
+        return self with (columns: cols);
+    end Indexed;
+
+    function WithTimestamps(borrow self) return OrmSchema is
+    var
+        cols: array of OrmColumn;
+    begin
+        cols := CopyColumns(borrow self.columns);
+        if Length(borrow self.created_at_col) = 0 then
+            cols.Push(OrmColumn(col_name: "created_at", field_type: OrmFieldType.OrmText, primary_key: false, auto_inc: false, nullable: false, unique_col: false, indexed: false, default_sql: "''"));
+        end if;
+        if Length(borrow self.updated_at_col) = 0 then
+            cols.Push(OrmColumn(col_name: "updated_at", field_type: OrmFieldType.OrmText, primary_key: false, auto_inc: false, nullable: false, unique_col: false, indexed: false, default_sql: "''"));
+        end if;
+        return self with (created_at_col: "created_at", updated_at_col: "updated_at", columns: cols);
+    end WithTimestamps;
+
+    function WithSoftDelete(borrow self) return OrmSchema is
+    var
+        cols: array of OrmColumn;
+    begin
+        cols := CopyColumns(borrow self.columns);
+        if Length(borrow self.deleted_at_col) = 0 then
+            cols.Push(OrmColumn(col_name: "deleted_at", field_type: OrmFieldType.OrmText, primary_key: false, auto_inc: false, nullable: true, unique_col: false, indexed: true, default_sql: "NULL"));
+        end if;
+        return self with (deleted_at_col: "deleted_at", columns: cols);
+    end WithSoftDelete;
+
+    function WithVersioning(borrow self) return OrmSchema is
+    var
+        cols: array of OrmColumn;
+    begin
+        cols := CopyColumns(borrow self.columns);
+        if Length(borrow self.version_col) = 0 then
+            cols.Push(OrmColumn(col_name: "version", field_type: OrmFieldType.OrmInt, primary_key: false, auto_inc: false, nullable: false, unique_col: false, indexed: false, default_sql: "1"));
+        end if;
+        return self with (version_col: "version", columns: cols);
+    end WithVersioning;
+end impl;
+
+function SqlColumnType(dialect: DbDialect; ft: OrmFieldType) return String is
+begin
+    if dialect = DbDialect.Postgres then
+        match ft do
+            OrmFieldType.OrmText => return "TEXT";
+            OrmFieldType.OrmInt => return "BIGINT";
+            OrmFieldType.OrmFloat => return "DOUBLE PRECISION";
+            OrmFieldType.OrmBool => return "BOOLEAN";
+        end match;
+    end if;
+    match ft do
+        OrmFieldType.OrmText => return "TEXT";
+        OrmFieldType.OrmInt => return "INTEGER";
+        OrmFieldType.OrmFloat => return "REAL";
+        OrmFieldType.OrmBool => return "INTEGER";
+    end match;
+end SqlColumnType;
+
+function BuildColumnDefSql(dialect: DbDialect; borrow c: OrmColumn) return String is
+var
+    def_s: String;
+begin
+    if c.primary_key and c.auto_inc then
+        if dialect = DbDialect.Postgres then
+            return QuoteSqlIdent(borrow c.col_name) + " BIGSERIAL PRIMARY KEY";
+        end if;
+        return QuoteSqlIdent(borrow c.col_name) + " INTEGER PRIMARY KEY AUTOINCREMENT";
+    end if;
+
+    def_s := QuoteSqlIdent(borrow c.col_name) + " " + SqlColumnType(dialect, c.field_type);
+    if c.primary_key then
+        def_s := def_s + " PRIMARY KEY";
+    end if;
+    if not c.nullable then
+        def_s := def_s + " NOT NULL";
+    end if;
+    if c.unique_col then
+        def_s := def_s + " UNIQUE";
+    end if;
+    if Length(borrow c.default_sql) > 0 then
+        def_s := def_s + " DEFAULT " + c.default_sql;
+    end if;
+    return def_s;
+end BuildColumnDefSql;
+
+function BuildCreateTableSql(dialect: DbDialect; borrow schema: OrmSchema) return String is
+var
+    sql: String;
+    i, n: Int32;
+begin
+    sql := "CREATE TABLE IF NOT EXISTS " + QuoteSqlIdent(borrow schema.table_name) + " (";
+    n := Int32(Length(borrow schema.columns));
+    i := 0;
+    while i < n do
+        if i > 0 then
+            sql := sql + ", ";
+        end if;
+        sql := sql + BuildColumnDefSql(dialect, borrow schema.columns[i]);
+        i := i + 1;
+    end while;
+    return sql + ")";
+end BuildCreateTableSql;
+
+function BuildCreateIndexSql(borrow schema: OrmSchema) return array of String is
+var
+    stmts: array of String;
+    i, n: Int32;
+    idx_name: String;
+begin
+    stmts := EmptyStrings();
+    n := Int32(Length(borrow schema.columns));
+    i := 0;
+    while i < n do
+        if schema.columns[i].indexed and (not schema.columns[i].primary_key) then
+            idx_name := "idx_" + schema.table_name + "_" + schema.columns[i].col_name;
+            stmts.Push(
+                "CREATE INDEX IF NOT EXISTS " + QuoteSqlIdent(borrow idx_name) +
+                " ON " + QuoteSqlIdent(borrow schema.table_name) +
+                " (" + QuoteSqlIdent(borrow schema.columns[i].col_name) + ")"
+            );
+        end if;
+        i := i + 1;
+    end while;
+    return stmts;
+end BuildCreateIndexSql;
+
+function HasColumnName(borrow existing: array of String; borrow target: String) return Bool is
+var
+    low: String;
+    i, n: Int32;
+begin
+    low := LowerCase(Trim(target));
+    n := Int32(Length(borrow existing));
+    i := 0;
+    while i < n do
+        if LowerCase(existing[i]) = low then
+            return true;
+        end if;
+        i := i + 1;
+    end while;
+    return false;
+end HasColumnName;
+
+function AutoMigrateSqlite(borrow db: SqliteDb; borrow schema: OrmSchema) return Result<array of String, String> is
+var
+    executed, existing_cols, existing_idxs: array of String;
+    pragma_sql, idx_query, create_sql, alter_sql, def_sql, idx_name, idx_sql: String;
+    res: Result<DbQueryResult, String>;
+    idx_params: array of DbValue;
+    i, n: Int32;
+begin
+    executed := EmptyStrings();
+    pragma_sql := "PRAGMA table_info(" + QuoteSqlIdent(borrow schema.table_name) + ")";
+    res := SqliteQuery(borrow db, borrow pragma_sql, borrow EmptyParams());
+    if res.is_err then
+        return Err(res.error);
+    end if;
+
+    existing_cols := EmptyStrings();
+    n := Int32(Length(borrow res.value.rows));
+    i := 0;
+    while i < n do
+        existing_cols.Push(RowText(borrow res.value.rows[i], "name"));
+        i := i + 1;
+    end while;
+
+    if Int32(Length(existing_cols)) = 0 then
+        create_sql := BuildCreateTableSql(DbDialect.Sqlite, borrow schema);
+        res := SqliteExec(borrow db, borrow create_sql, borrow EmptyParams());
+        if res.is_err then
+            return Err(res.error);
+        end if;
+        executed.Push(create_sql);
+    else
+        n := Int32(Length(borrow schema.columns));
+        i := 0;
+        while i < n do
+            if not HasColumnName(borrow existing_cols, borrow schema.columns[i].col_name) then
+                if (not schema.columns[i].nullable) and (Length(borrow schema.columns[i].default_sql) = 0) then
+                    if schema.columns[i].field_type = OrmFieldType.OrmText then
+                        def_sql := BuildColumnDefSql(DbDialect.Sqlite, borrow (schema.columns[i] with (default_sql: "''")));
+                    else
+                        def_sql := BuildColumnDefSql(DbDialect.Sqlite, borrow (schema.columns[i] with (default_sql: "0")));
+                    end if;
+                else
+                    def_sql := BuildColumnDefSql(DbDialect.Sqlite, borrow schema.columns[i]);
+                end if;
+                alter_sql := "ALTER TABLE " + QuoteSqlIdent(borrow schema.table_name) + " ADD COLUMN " + def_sql;
+                res := SqliteExec(borrow db, borrow alter_sql, borrow EmptyParams());
+                if res.is_err then
+                    return Err(res.error);
+                end if;
+                executed.Push(alter_sql);
+            end if;
+            i := i + 1;
+        end while;
+    end if;
+
+    idx_params := EmptyParams();
+    idx_params.Push(ValText(borrow schema.table_name));
+    idx_query := "SELECT \"name\" FROM \"sqlite_master\" WHERE \"type\" = 'index' AND \"tbl_name\" = ?";
+    res := SqliteQuery(borrow db, borrow idx_query, borrow idx_params);
+    if res.is_err then
+        return Err(res.error);
+    end if;
+    existing_idxs := EmptyStrings();
+    n := Int32(Length(borrow res.value.rows));
+    i := 0;
+    while i < n do
+        existing_idxs.Push(RowText(borrow res.value.rows[i], "name"));
+        i := i + 1;
+    end while;
+
+    n := Int32(Length(borrow schema.columns));
+    i := 0;
+    while i < n do
+        if schema.columns[i].indexed and (not schema.columns[i].primary_key) then
+            idx_name := "idx_" + schema.table_name + "_" + schema.columns[i].col_name;
+            if not HasColumnName(borrow existing_idxs, borrow idx_name) then
+                idx_sql := "CREATE INDEX IF NOT EXISTS " + QuoteSqlIdent(borrow idx_name) +
+                           " ON " + QuoteSqlIdent(borrow schema.table_name) +
+                           " (" + QuoteSqlIdent(borrow schema.columns[i].col_name) + ")";
+                res := SqliteExec(borrow db, borrow idx_sql, borrow EmptyParams());
+                if res.is_err then
+                    return Err(res.error);
+                end if;
+                executed.Push(idx_sql);
+            end if;
+        end if;
+        i := i + 1;
+    end while;
+
+    return Ok(executed);
+end AutoMigrateSqlite;
+
+function EnsureMigrationsTableSqlite(borrow db: SqliteDb) return Result<Bool, String> is
+var
+    sql: String;
+    r: Result<DbQueryResult, String>;
+begin
+    sql := "CREATE TABLE IF NOT EXISTS \"_zephyr_migrations\" (\"version\" TEXT PRIMARY KEY, \"name\" TEXT NOT NULL, \"applied_at\" TEXT NOT NULL)";
+    r := SqliteExec(borrow db, borrow sql, borrow EmptyParams());
+    if r.is_err then
+        return Err(r.error);
+    end if;
+    return Ok(true);
+end EnsureMigrationsTableSqlite;
+
+function NowUtcIsoString() return String is
+var
+    dt: StdDT.DateTime;
+begin
+    dt := StdDT.NowUtc();
+    return StdDT.FormatIso8601(borrow dt);
+end NowUtcIsoString;
+
+function ApplyMigrationsSqlite(mut borrow db: SqliteDb; borrow migrations: array of SchemaMigration) return Result<Int32, String> is
+var
+    ens: Result<Bool, String>;
+    q_res: Result<DbQueryResult, String>;
+    tx_res: Result<Bool, String>;
+    applied_vers: array of String;
+    i, n, applied_cnt: Int32;
+    ins_params: array of DbValue;
+begin
+    ens := EnsureMigrationsTableSqlite(borrow db);
+    if ens.is_err then
+        return Err(ens.error);
+    end if;
+
+    q_res := SqliteQuery(borrow db, "SELECT \"version\" FROM \"_zephyr_migrations\"", borrow EmptyParams());
+    if q_res.is_err then
+        return Err(q_res.error);
+    end if;
+    applied_vers := EmptyStrings();
+    n := Int32(Length(borrow q_res.value.rows));
+    i := 0;
+    while i < n do
+        applied_vers.Push(RowText(borrow q_res.value.rows[i], "version"));
+        i := i + 1;
+    end while;
+
+    applied_cnt := 0;
+    n := Int32(Length(borrow migrations));
+    i := 0;
+    while i < n do
+        if not HasColumnName(borrow applied_vers, borrow migrations[i].version) then
+            tx_res := SqliteBegin(mut borrow db);
+            if tx_res.is_err then
+                return Err(tx_res.error);
+            end if;
+            q_res := SqliteExec(borrow db, borrow migrations[i].up_sql, borrow EmptyParams());
+            if q_res.is_err then
+                _ := SqliteRollback(mut borrow db);
+                return Err(q_res.error);
+            end if;
+            ins_params := EmptyParams();
+            ins_params.Push(ValText(borrow migrations[i].version));
+            ins_params.Push(ValText(borrow migrations[i].name));
+            ins_params.Push(ValText(borrow NowUtcIsoString()));
+            q_res := SqliteExec(borrow db, "INSERT INTO \"_zephyr_migrations\" (\"version\", \"name\", \"applied_at\") VALUES (?, ?, ?)", borrow ins_params);
+            if q_res.is_err then
+                _ := SqliteRollback(mut borrow db);
+                return Err(q_res.error);
+            end if;
+            tx_res := SqliteCommit(mut borrow db);
+            if tx_res.is_err then
+                _ := SqliteRollback(mut borrow db);
+                return Err(tx_res.error);
+            end if;
+            applied_cnt := applied_cnt + 1;
+        end if;
+        i := i + 1;
+    end while;
+    return Ok(applied_cnt);
+end ApplyMigrationsSqlite;
+
+function RollbackLastMigrationSqlite(mut borrow db: SqliteDb; borrow migrations: array of SchemaMigration) return Result<String, String> is
+var
+    q_res: Result<DbQueryResult, String>;
+    tx_res: Result<Bool, String>;
+    last_ver: String;
+    i, n: Int32;
+    del_params: array of DbValue;
+begin
+    q_res := SqliteQuery(borrow db, "SELECT \"version\" FROM \"_zephyr_migrations\" ORDER BY \"version\" DESC LIMIT 1", borrow EmptyParams());
+    if q_res.is_err then
+        return Err(q_res.error);
+    end if;
+    if Int32(Length(borrow q_res.value.rows)) = 0 then
+        return Err("No applied migrations to rollback");
+    end if;
+    last_ver := RowText(borrow q_res.value.rows[0], "version");
+
+    n := Int32(Length(borrow migrations));
+    i := 0;
+    while i < n do
+        if migrations[i].version = last_ver then
+            tx_res := SqliteBegin(mut borrow db);
+            if tx_res.is_err then
+                return Err(tx_res.error);
+            end if;
+            if Length(borrow Trim(migrations[i].down_sql)) > 0 then
+                q_res := SqliteExec(borrow db, borrow migrations[i].down_sql, borrow EmptyParams());
+                if q_res.is_err then
+                    _ := SqliteRollback(mut borrow db);
+                    return Err(q_res.error);
+                end if;
+            end if;
+            del_params := EmptyParams();
+            del_params.Push(ValText(borrow last_ver));
+            q_res := SqliteExec(borrow db, "DELETE FROM \"_zephyr_migrations\" WHERE \"version\" = ?", borrow del_params);
+            if q_res.is_err then
+                _ := SqliteRollback(mut borrow db);
+                return Err(q_res.error);
+            end if;
+            tx_res := SqliteCommit(mut borrow db);
+            if tx_res.is_err then
+                _ := SqliteRollback(mut borrow db);
+                return Err(tx_res.error);
+            end if;
+            return Ok(last_ver);
+        end if;
+        i := i + 1;
+    end while;
+    return Err("Down migration SQL not found for version " + last_ver);
+end RollbackLastMigrationSqlite;
+
+function HasAssignmentCol(borrow assigns: array of DbAssignment; borrow col: String) return Bool is
+var
+    low: String;
+    i, n: Int32;
+begin
+    low := LowerCase(Trim(col));
+    n := Int32(Length(borrow assigns));
+    i := 0;
+    while i < n do
+        if LowerCase(assigns[i].column) = low then
+            return true;
+        end if;
+        i := i + 1;
+    end while;
+    return false;
+end HasAssignmentCol;
+
+function PrepareInsertQuery(borrow schema: OrmSchema; borrow fields: array of DbAssignment; dialect: DbDialect) return QueryBuilder is
+var
+    qb: QueryBuilder;
+    now_iso: String;
+    i, n: Int32;
+begin
+    qb := NewQuery(dialect, borrow schema.table_name).Insert();
+    n := Int32(Length(borrow fields));
+    i := 0;
+    while i < n do
+        qb := qb.SetVal(borrow fields[i].column, borrow fields[i].val);
+        i := i + 1;
+    end while;
+    now_iso := NowUtcIsoString();
+    if (Length(borrow schema.created_at_col) > 0) and (not HasAssignmentCol(borrow fields, borrow schema.created_at_col)) then
+        qb := qb.SetVal(borrow schema.created_at_col, borrow ValText(borrow now_iso));
+    end if;
+    if (Length(borrow schema.updated_at_col) > 0) and (not HasAssignmentCol(borrow fields, borrow schema.updated_at_col)) then
+        qb := qb.SetVal(borrow schema.updated_at_col, borrow ValText(borrow now_iso));
+    end if;
+    if (Length(borrow schema.version_col) > 0) and (not HasAssignmentCol(borrow fields, borrow schema.version_col)) then
+        qb := qb.SetVal(borrow schema.version_col, borrow ValInt(1));
+    end if;
+    return qb;
+end PrepareInsertQuery;
+
+function OrmFindByIdSqlite(borrow db: SqliteDb; borrow schema: OrmSchema; borrow id_val: DbValue; include_deleted: Bool) return Result<Option<DbRow>, String> is
+var
+    qb: QueryBuilder;
+    res: Result<DbQueryResult, String>;
+    none_row: Option<DbRow>;
+begin
+    if Length(borrow schema.primary_key) = 0 then
+        return Err("Schema primary key is required");
+    end if;
+    qb := NewQuery(DbDialect.Sqlite, borrow schema.table_name).WhereEq(borrow schema.primary_key, borrow id_val).Limit(1);
+    if (not include_deleted) and (Length(borrow schema.deleted_at_col) > 0) then
+        qb := qb.WhereNull(borrow schema.deleted_at_col);
+    end if;
+    res := SqliteQueryCmd(borrow db, borrow qb.ToSql());
+    if res.is_err then
+        return Err(res.error);
+    end if;
+    if Int32(Length(borrow res.value.rows)) = 0 then
+        none_row := None;
+        return Ok(none_row);
+    end if;
+    return Ok(Some(res.value.rows[0]));
+end OrmFindByIdSqlite;
+
+function OrmInsertSqlite(borrow db: SqliteDb; borrow schema: OrmSchema; borrow fields: array of DbAssignment) return Result<DbRow, String> is
+var
+    qb: QueryBuilder;
+    res: Result<DbQueryResult, String>;
+    found: Result<Option<DbRow>, String>;
+begin
+    qb := PrepareInsertQuery(borrow schema, borrow fields, DbDialect.Sqlite);
+    res := SqliteExecCmd(borrow db, borrow qb.ToSql());
+    if res.is_err then
+        return Err(res.error);
+    end if;
+    if (Length(borrow schema.primary_key) > 0) and (res.value.last_insert_id > 0) then
+        found := OrmFindByIdSqlite(borrow db, borrow schema, borrow ValInt(res.value.last_insert_id), true);
+        if found.is_ok and found.value.is_some then
+            return Ok(found.value.value);
+        end if;
+    end if;
+    return Ok(DbRow(cells: []));
+end OrmInsertSqlite;
+
+function OrmBatchInsertSqlite(mut borrow db: SqliteDb; borrow schema: OrmSchema; borrow rows_fields: array of array of DbAssignment) return Result<Int64, String> is
+var
+    tx_res: Result<Bool, String>;
+    qb: QueryBuilder;
+    res: Result<DbQueryResult, String>;
+    i, n: Int32;
+    total: Int64;
+begin
+    tx_res := SqliteBegin(mut borrow db);
+    if tx_res.is_err then
+        return Err(tx_res.error);
+    end if;
+    total := 0;
+    n := Int32(Length(borrow rows_fields));
+    i := 0;
+    while i < n do
+        qb := PrepareInsertQuery(borrow schema, borrow rows_fields[i], DbDialect.Sqlite);
+        res := SqliteExecCmd(borrow db, borrow qb.ToSql());
+        if res.is_err then
+            _ := SqliteRollback(mut borrow db);
+            return Err(res.error);
+        end if;
+        total := total + res.value.affected_rows;
+        i := i + 1;
+    end while;
+    tx_res := SqliteCommit(mut borrow db);
+    if tx_res.is_err then
+        _ := SqliteRollback(mut borrow db);
+        return Err(tx_res.error);
+    end if;
+    return Ok(total);
+end OrmBatchInsertSqlite;
+
+function OrmFindAllSqlite(borrow db: SqliteDb; borrow schema: OrmSchema; borrow qb: QueryBuilder; include_deleted: Bool) return Result<array of DbRow, String> is
+var
+    eff_qb: QueryBuilder;
+    res: Result<DbQueryResult, String>;
+begin
+    eff_qb := qb;
+    if (not include_deleted) and (Length(borrow schema.deleted_at_col) > 0) then
+        eff_qb := eff_qb.WhereNull(borrow schema.deleted_at_col);
+    end if;
+    res := SqliteQueryCmd(borrow db, borrow eff_qb.ToSql());
+    if res.is_err then
+        return Err(res.error);
+    end if;
+    return Ok(res.value.rows);
+end OrmFindAllSqlite;
+
+function OrmUpdateByIdSqlite(
+    borrow db: SqliteDb;
+    borrow schema: OrmSchema;
+    borrow id_val: DbValue;
+    expected_version: Int64;
+    borrow updates: array of DbAssignment
+) return Result<DbRow, String> is
+var
+    existing: Result<Option<DbRow>, String>;
+    qb: QueryBuilder;
+    res: Result<DbQueryResult, String>;
+    i, n: Int32;
+    cur_ver: Int64;
+    now_iso: String;
+begin
+    existing := OrmFindByIdSqlite(borrow db, borrow schema, borrow id_val, false);
+    if existing.is_err then
+        return Err(existing.error);
+    end if;
+    if existing.value.is_none then
+        return Err("NOT_FOUND: Record not found");
+    end if;
+
+    qb := NewQuery(DbDialect.Sqlite, borrow schema.table_name).Update();
+    n := Int32(Length(borrow updates));
+    i := 0;
+    while i < n do
+        if (LowerCase(updates[i].column) <> LowerCase(schema.primary_key)) and
+           (LowerCase(updates[i].column) <> LowerCase(schema.version_col)) then
+            qb := qb.SetVal(borrow updates[i].column, borrow updates[i].val);
+        end if;
+        i := i + 1;
+    end while;
+
+    if Length(borrow schema.updated_at_col) > 0 then
+        now_iso := NowUtcIsoString();
+        qb := qb.SetVal(borrow schema.updated_at_col, borrow ValText(borrow now_iso));
+    end if;
+
+    if Length(borrow schema.version_col) > 0 then
+        cur_ver := RowInt(borrow existing.value.value, borrow schema.version_col);
+        if (expected_version > 0) and (cur_ver <> expected_version) then
+            return Err("CONFLICT: Optimistic lock version mismatch");
+        end if;
+        qb := qb.SetVal(borrow schema.version_col, borrow ValInt(cur_ver + 1));
+    end if;
+
+    qb := qb.WhereEq(borrow schema.primary_key, borrow id_val);
+    if Length(borrow schema.deleted_at_col) > 0 then
+        qb := qb.WhereNull(borrow schema.deleted_at_col);
+    end if;
+    if (Length(borrow schema.version_col) > 0) and (expected_version > 0) then
+        qb := qb.WhereEq(borrow schema.version_col, borrow ValInt(expected_version));
+    end if;
+
+    res := SqliteExecCmd(borrow db, borrow qb.ToSql());
+    if res.is_err then
+        return Err(res.error);
+    end if;
+    if res.value.affected_rows = 0 then
+        return Err("CONFLICT: Optimistic lock update affected 0 rows");
+    end if;
+
+    existing := OrmFindByIdSqlite(borrow db, borrow schema, borrow id_val, false);
+    if existing.is_ok and existing.value.is_some then
+        return Ok(existing.value.value);
+    end if;
+    return Err("NOT_FOUND: Record disappeared after update");
+end OrmUpdateByIdSqlite;
+
+function OrmDeleteByIdSqlite(borrow db: SqliteDb; borrow schema: OrmSchema; borrow id_val: DbValue; hard_delete: Bool) return Result<Bool, String> is
+var
+    qb: QueryBuilder;
+    res: Result<DbQueryResult, String>;
+    now_iso: String;
+begin
+    if (not hard_delete) and (Length(borrow schema.deleted_at_col) > 0) then
+        now_iso := NowUtcIsoString();
+        qb := NewQuery(DbDialect.Sqlite, borrow schema.table_name)
+            .Update()
+            .SetVal(borrow schema.deleted_at_col, borrow ValText(borrow now_iso))
+            .WhereEq(borrow schema.primary_key, borrow id_val)
+            .WhereNull(borrow schema.deleted_at_col);
+    else
+        qb := NewQuery(DbDialect.Sqlite, borrow schema.table_name)
+            .DeleteQuery()
+            .WhereEq(borrow schema.primary_key, borrow id_val);
+    end if;
+    res := SqliteExecCmd(borrow db, borrow qb.ToSql());
+    if res.is_err then
+        return Err(res.error);
+    end if;
+    return Ok(res.value.affected_rows > 0);
+end OrmDeleteByIdSqlite;
+
+function ParseIdDbValue(borrow schema: OrmSchema; borrow raw_id: String) return Result<DbValue, String> is
+var
+    opt_col: Option<OrmColumn>;
+    opt_int: Option<Int32>;
+begin
+    opt_col := FindSchemaColumn(borrow schema, borrow schema.primary_key);
+    if opt_col.is_some and (opt_col.value.field_type = OrmFieldType.OrmInt) then
+        opt_int := TryStrToInt(Trim(raw_id));
+        if opt_int.is_none then
+            return Err("Invalid integer ID parameter");
+        end if;
+        return Ok(ValInt(Int64(opt_int.value)));
+    end if;
+    return Ok(ValText(borrow raw_id));
+end ParseIdDbValue;
+
+function CoerceQueryParam(ft: OrmFieldType; borrow raw: String) return DbValue is
+var
+    oi: Option<Int32>;
+    ofv: Option<Float64>;
+    low: String;
+begin
+    if ft = OrmFieldType.OrmInt then
+        oi := TryStrToInt(Trim(raw));
+        if oi.is_some then
+            return ValInt(Int64(oi.value));
+        end if;
+    else if ft = OrmFieldType.OrmFloat then
+        ofv := TryStrToFloat(Trim(raw));
+        if ofv.is_some then
+            return ValFloat(ofv.value);
+        end if;
+    else if ft = OrmFieldType.OrmBool then
+        low := LowerCase(Trim(raw));
+        return ValBool((low = "true") or (low = "1"));
+    end if;
+    return ValText(borrow raw);
+end CoerceQueryParam;
+
+function OrmSkipWs(borrow s: String; pos: Int32) return Int32 is
+var
+    n, p: Int32;
+    ch: String;
+begin
+    n := Int32(Length(borrow s));
+    p := pos;
+    while p < n do
+        ch := Substring(borrow s, UInt32(p), 1);
+        if (ch <> " ") and (ch <> "\t") and (ch <> "\n") and (ch <> "\r") then
+            return p;
+        end if;
+        p := p + 1;
+    end while;
+    return p;
+end OrmSkipWs;
+
+function OrmFindTopLevelJsonVal(borrow raw_json, target_key: String; mut borrow out_is_str: Bool; mut borrow out_raw: String) return Bool is
+var
+    n, p, start_p, depth: Int32;
+    ch, key_buf, val_buf: String;
+    in_str, esc: Bool;
+begin
+    out_is_str := false;
+    out_raw := "";
+    n := Int32(Length(borrow raw_json));
+    p := OrmSkipWs(borrow raw_json, 0);
+    if (p >= n) or (Substring(borrow raw_json, UInt32(p), 1) <> "{") then
+        return false;
+    end if;
+    p := p + 1;
+
+    while p < n do
+        p := OrmSkipWs(borrow raw_json, p);
+        if p >= n then
+            return false;
+        end if;
+        ch := Substring(borrow raw_json, UInt32(p), 1);
+        if ch = "}" then
+            return false;
+        end if;
+        if ch = "," then
+            p := p + 1;
+            continue;
+        end if;
+        if ch <> "\"" then
+            return false;
+        end if;
+
+        // Read key string
+        p := p + 1;
+        key_buf := "";
+        esc := false;
+        while p < n do
+            ch := Substring(borrow raw_json, UInt32(p), 1);
+            if esc then
+                key_buf := key_buf + ch;
+                esc := false;
+            else if ch = "\\" then
+                esc := true;
+            else if ch = "\"" then
+                p := p + 1;
+                break;
+            else
+                key_buf := key_buf + ch;
+            end if;
+            p := p + 1;
+        end while;
+
+        p := OrmSkipWs(borrow raw_json, p);
+        if (p >= n) or (Substring(borrow raw_json, UInt32(p), 1) <> ":") then
+            return false;
+        end if;
+        p := OrmSkipWs(borrow raw_json, p + 1);
+        if p >= n then
+            return false;
+        end if;
+
+        ch := Substring(borrow raw_json, UInt32(p), 1);
+        if ch = "\"" then
+            p := p + 1;
+            val_buf := "";
+            esc := false;
+            while p < n do
+                ch := Substring(borrow raw_json, UInt32(p), 1);
+                if esc then
+                    if ch = "n" then
+                        val_buf := val_buf + "\n";
+                    else if ch = "r" then
+                        val_buf := val_buf + "\r";
+                    else if ch = "t" then
+                        val_buf := val_buf + "\t";
+                    else
+                        val_buf := val_buf + ch;
+                    end if;
+                    esc := false;
+                else if ch = "\\" then
+                    esc := true;
+                else if ch = "\"" then
+                    p := p + 1;
+                    break;
+                else
+                    val_buf := val_buf + ch;
+                end if;
+                p := p + 1;
+            end while;
+            if key_buf = target_key then
+                out_is_str := true;
+                out_raw := val_buf;
+                return true;
+            end if;
+        else
+            start_p := p;
+            depth := 0;
+            in_str := false;
+            esc := false;
+            while p < n do
+                ch := Substring(borrow raw_json, UInt32(p), 1);
+                if in_str then
+                    if esc then
+                        esc := false;
+                    else if ch = "\\" then
+                        esc := true;
+                    else if ch = "\"" then
+                        in_str := false;
+                    end if;
+                else
+                    if ch = "\"" then
+                        in_str := true;
+                    else if (ch = "{") or (ch = "[") then
+                        depth := depth + 1;
+                    else if (ch = "}") or (ch = "]") then
+                        if depth = 0 then
+                            break;
+                        end if;
+                        depth := depth - 1;
+                    else if (ch = ",") and (depth = 0) then
+                        break;
+                    end if;
+                end if;
+                p := p + 1;
+            end while;
+            val_buf := Trim(Substring(borrow raw_json, UInt32(start_p), UInt32(p - start_p)));
+            if key_buf = target_key then
+                out_is_str := false;
+                out_raw := val_buf;
+                return true;
+            end if;
+        end if;
+    end while;
+    return false;
+end OrmFindTopLevelJsonVal;
+
+function ExtractJsonAssignments(borrow schema: OrmSchema; borrow raw_json: String; is_update: Bool) return Result<array of DbAssignment, String> is
+var
+    out_a: array of DbAssignment;
+    i, n: Int32;
+    col: OrmColumn;
+    found, is_str: Bool;
+    raw_val, low: String;
+    oi: Option<Int32>;
+    ofv: Option<Float64>;
+begin
+    is_str := false;
+    raw_val := Trim(raw_json);
+    if (Length(borrow raw_val) < 2) or (not StartsWith(raw_val, "{")) or (not EndsWith(raw_val, "}")) then
+        return Err("Invalid JSON object payload");
+    end if;
+    SetLength(out_a, 0);
+    n := Int32(Length(borrow schema.columns));
+    i := 0;
+    while i < n do
+        col := schema.columns[i];
+        if (col.primary_key and col.auto_inc) or
+           (LowerCase(col.col_name) = LowerCase(schema.created_at_col)) or
+           (LowerCase(col.col_name) = LowerCase(schema.updated_at_col)) or
+           (LowerCase(col.col_name) = LowerCase(schema.deleted_at_col)) or
+           (LowerCase(col.col_name) = LowerCase(schema.version_col)) then
+            i := i + 1;
+            continue;
+        end if;
+
+        found := OrmFindTopLevelJsonVal(borrow raw_json, borrow col.col_name, mut borrow is_str, mut borrow raw_val);
+        if found then
+            if (not is_str) and (LowerCase(raw_val) = "null") then
+                out_a.Push(DbAssignment(column: col.col_name, val: ValNull()));
+            else if col.field_type = OrmFieldType.OrmText then
+                out_a.Push(DbAssignment(column: col.col_name, val: ValText(borrow raw_val)));
+            else if col.field_type = OrmFieldType.OrmInt then
+                oi := TryStrToInt(raw_val);
+                if oi.is_some then
+                    out_a.Push(DbAssignment(column: col.col_name, val: ValInt(Int64(oi.value))));
+                else
+                    return Err("Invalid integer field: " + col.col_name);
+                end if;
+            else if col.field_type = OrmFieldType.OrmFloat then
+                ofv := TryStrToFloat(raw_val);
+                if ofv.is_some then
+                    out_a.Push(DbAssignment(column: col.col_name, val: ValFloat(ofv.value)));
+                else
+                    return Err("Invalid float field: " + col.col_name);
+                end if;
+            else
+                low := LowerCase(raw_val);
+                out_a.Push(DbAssignment(column: col.col_name, val: ValBool((low = "true") or (low = "1"))));
+            end if;
+        else if (not is_update) and (not col.nullable) and (Length(borrow col.default_sql) = 0) then
+            return Err("Missing required field: " + col.col_name);
+        end if;
+        i := i + 1;
+    end while;
+    return Ok(out_a);
+end ExtractJsonAssignments;
+
+function ExtractJsonIntField(borrow raw_json, key: String) return Option<Int64> is
+var
+    is_str: Bool;
+    raw_val: String;
+    oi: Option<Int32>;
+begin
+    is_str := false;
+    raw_val := "";
+    if OrmFindTopLevelJsonVal(borrow raw_json, borrow key, mut borrow is_str, mut borrow raw_val) then
+        oi := TryStrToInt(raw_val);
+        if oi.is_some then
+            return Some(Int64(oi.value));
+        end if;
+    end if;
+    return None;
+end ExtractJsonIntField;
+
+function HandleAutoRestList(borrow db_path: String; borrow schema: OrmSchema; borrow req: Request) return Response is
+var
+    open_res: Result<SqliteDb, String>;
+    db: SqliteDb;
+    qb, count_qb: QueryBuilder;
+    fields_s, sort_s, limit_s, offset_s, inc_del_s, sel_col, sort_col: String;
+    lim_opt, off_opt: Option<Int32>;
+    limit_n, offset_n, i, n: Int32;
+    sel_parts, sort_parts, fields_list: array of String;
+    q_parsed: Result<array of Url.QueryParam, Url.UrlError>;
+    col_opt: Option<OrmColumn>;
+    desc_flag, include_del: Bool;
+    cnt_res: Result<DbQueryResult, String>;
+    rows_res: Result<array of DbRow, String>;
+    total_cnt: Int64;
+begin
+    open_res := SqliteOpen(borrow db_path);
+    if open_res.is_err then
+        return InternalError(open_res.error);
+    end if;
+    db := open_res.value;
+
+    qb := NewQuery(DbDialect.Sqlite, borrow schema.table_name);
+    count_qb := NewQuery(DbDialect.Sqlite, borrow schema.table_name).CountQuery();
+
+    fields_s := Trim(req.Query("fields"));
+    if Length(borrow fields_s) > 0 then
+        fields_list := EmptyStrings();
+        sel_parts := Split(fields_s, ",");
+        n := Int32(Length(sel_parts));
+        i := 0;
+        while i < n do
+            sel_col := Trim(sel_parts[i]);
+            col_opt := FindSchemaColumn(borrow schema, borrow sel_col);
+            if col_opt.is_some then
+                fields_list.Push(col_opt.value.col_name);
+            end if;
+            i := i + 1;
+        end while;
+        if Int32(Length(fields_list)) > 0 then
+            qb := qb.Select(borrow fields_list);
+        end if;
+    end if;
+
+    // Whitelisted column filters from URL query
+    if Length(borrow req.query) > 0 then
+        q_parsed := Url.ParseQuery(borrow req.query);
+        if q_parsed.is_ok then
+            n := Int32(Length(borrow q_parsed.value));
+            i := 0;
+            while i < n do
+                sel_col := Trim(q_parsed.value[i].key);
+                if (sel_col <> "limit") and (sel_col <> "offset") and (sel_col <> "sort") and (sel_col <> "fields") and (sel_col <> "include_deleted") then
+                    col_opt := FindSchemaColumn(borrow schema, borrow sel_col);
+                    if col_opt.is_some then
+                        qb := qb.WhereEq(borrow col_opt.value.col_name, borrow CoerceQueryParam(col_opt.value.field_type, borrow q_parsed.value[i].param_val));
+                        count_qb := count_qb.WhereEq(borrow col_opt.value.col_name, borrow CoerceQueryParam(col_opt.value.field_type, borrow q_parsed.value[i].param_val));
+                    end if;
+                end if;
+                i := i + 1;
+            end while;
+        end if;
+    end if;
+
+    inc_del_s := LowerCase(Trim(req.Query("include_deleted")));
+    include_del := (inc_del_s = "true") or (inc_del_s = "1");
+    if (not include_del) and (Length(borrow schema.deleted_at_col) > 0) then
+        count_qb := count_qb.WhereNull(borrow schema.deleted_at_col);
+    end if;
+
+    sort_s := Trim(req.Query("sort"));
+    if Length(borrow sort_s) > 0 then
+        sort_parts := Split(sort_s, ",");
+        n := Int32(Length(sort_parts));
+        i := 0;
+        while i < n do
+            sort_col := Trim(sort_parts[i]);
+            desc_flag := false;
+            if StartsWith(sort_col, "-") then
+                desc_flag := true;
+                sort_col := Substring(borrow sort_col, 1, UInt32(Int32(Length(borrow sort_col)) - 1));
+            end if;
+            col_opt := FindSchemaColumn(borrow schema, borrow sort_col);
+            if col_opt.is_some then
+                qb := qb.OrderBy(borrow col_opt.value.col_name, desc_flag);
+            end if;
+            i := i + 1;
+        end while;
+    end if;
+
+    limit_n := 50;
+    limit_s := Trim(req.Query("limit"));
+    if Length(borrow limit_s) > 0 then
+        lim_opt := TryStrToInt(limit_s);
+        if lim_opt.is_some and (lim_opt.value > 0) and (lim_opt.value <= 500) then
+            limit_n := lim_opt.value;
+        end if;
+    end if;
+    offset_n := 0;
+    offset_s := Trim(req.Query("offset"));
+    if Length(borrow offset_s) > 0 then
+        off_opt := TryStrToInt(offset_s);
+        if off_opt.is_some and (off_opt.value >= 0) then
+            offset_n := off_opt.value;
+        end if;
+    end if;
+    qb := qb.Limit(limit_n).Offset(offset_n);
+
+    cnt_res := SqliteQueryCmd(borrow db, borrow count_qb.ToSql());
+    total_cnt := 0;
+    if cnt_res.is_ok and (Int32(Length(borrow cnt_res.value.rows)) > 0) then
+        total_cnt := RowInt(borrow cnt_res.value.rows[0], "cnt");
+    end if;
+
+    rows_res := OrmFindAllSqlite(borrow db, borrow schema, borrow qb, include_del);
+    SqliteClose(mut borrow db);
+    if rows_res.is_err then
+        return InternalError(rows_res.error);
+    end if;
+    return OkJson("{\"items\":" + RowsToJsonArray(borrow rows_res.value) + ",\"total\":" + IntToStr(total_cnt) + ",\"limit\":" + IntToStr(limit_n) + ",\"offset\":" + IntToStr(offset_n) + "}");
+end HandleAutoRestList;
+
+function HandleAutoRestGetOne(borrow db_path: String; borrow schema: OrmSchema; borrow req: Request) return Response is
+var
+    id_res: Result<DbValue, String>;
+    open_res: Result<SqliteDb, String>;
+    db: SqliteDb;
+    found: Result<Option<DbRow>, String>;
+begin
+    id_res := ParseIdDbValue(borrow schema, borrow req.Param("id"));
+    if id_res.is_err then
+        return BadRequest(id_res.error);
+    end if;
+    open_res := SqliteOpen(borrow db_path);
+    if open_res.is_err then
+        return InternalError(open_res.error);
+    end if;
+    db := open_res.value;
+    found := OrmFindByIdSqlite(borrow db, borrow schema, borrow id_res.value, false);
+    SqliteClose(mut borrow db);
+    if found.is_err then
+        return InternalError(found.error);
+    end if;
+    if found.value.is_none then
+        return NotFound("Record not found");
+    end if;
+    return OkJson(borrow RowToJson(borrow found.value.value));
+end HandleAutoRestGetOne;
+
+function HandleAutoRestCreate(borrow db_path: String; borrow schema: OrmSchema; borrow req: Request) return Response is
+var
+    parsed_a: Result<array of DbAssignment, String>;
+    open_res: Result<SqliteDb, String>;
+    db: SqliteDb;
+    ins_res: Result<DbRow, String>;
+begin
+    parsed_a := ExtractJsonAssignments(borrow schema, borrow req.body, false);
+    if parsed_a.is_err then
+        return BadRequest(parsed_a.error);
+    end if;
+    open_res := SqliteOpen(borrow db_path);
+    if open_res.is_err then
+        return InternalError(open_res.error);
+    end if;
+    db := open_res.value;
+    ins_res := OrmInsertSqlite(borrow db, borrow schema, borrow parsed_a.value);
+    SqliteClose(mut borrow db);
+    if ins_res.is_err then
+        if Contains(LowerCase(ins_res.error), "unique") then
+            return Conflict(ins_res.error);
+        end if;
+        return BadRequest(ins_res.error);
+    end if;
+    return CreatedJson(borrow RowToJson(borrow ins_res.value));
+end HandleAutoRestCreate;
+
+function HandleAutoRestUpdate(borrow db_path: String; borrow schema: OrmSchema; borrow req: Request) return Response is
+var
+    id_res: Result<DbValue, String>;
+    parsed_a: Result<array of DbAssignment, String>;
+    open_res: Result<SqliteDb, String>;
+    db: SqliteDb;
+    upd_res: Result<DbRow, String>;
+    exp_ver: Int64;
+    ov: Option<Int32>;
+    upd_is_str: Bool;
+    raw_ver_s: String;
+begin
+    id_res := ParseIdDbValue(borrow schema, borrow req.Param("id"));
+    if id_res.is_err then
+        return BadRequest(id_res.error);
+    end if;
+    parsed_a := ExtractJsonAssignments(borrow schema, borrow req.body, true);
+    if parsed_a.is_err then
+        return BadRequest(parsed_a.error);
+    end if;
+
+    exp_ver := 0;
+    upd_is_str := false;
+    raw_ver_s := "";
+    if Length(borrow schema.version_col) > 0 then
+        if OrmFindTopLevelJsonVal(borrow req.body, borrow schema.version_col, mut borrow upd_is_str, mut borrow raw_ver_s) then
+            ov := TryStrToInt(raw_ver_s);
+            if ov.is_some and (ov.value > 0) then
+                exp_ver := Int64(ov.value);
+            end if;
+        end if;
+    end if;
+
+    open_res := SqliteOpen(borrow db_path);
+    if open_res.is_err then
+        return InternalError(open_res.error);
+    end if;
+    db := open_res.value;
+    upd_res := OrmUpdateByIdSqlite(borrow db, borrow schema, borrow id_res.value, exp_ver, borrow parsed_a.value);
+    SqliteClose(mut borrow db);
+    if upd_res.is_err then
+        if StartsWith(upd_res.error, "NOT_FOUND:") then
+            return NotFound("Record not found");
+        end if;
+        if StartsWith(upd_res.error, "CONFLICT:") then
+            return Conflict(upd_res.error);
+        end if;
+        return BadRequest(upd_res.error);
+    end if;
+    return OkJson(borrow RowToJson(borrow upd_res.value));
+end HandleAutoRestUpdate;
+
+function HandleAutoRestDelete(borrow db_path: String; borrow schema: OrmSchema; borrow req: Request) return Response is
+var
+    id_res: Result<DbValue, String>;
+    open_res: Result<SqliteDb, String>;
+    db: SqliteDb;
+    del_res: Result<Bool, String>;
+    hard_q: String;
+    is_hard: Bool;
+begin
+    id_res := ParseIdDbValue(borrow schema, borrow req.Param("id"));
+    if id_res.is_err then
+        return BadRequest(id_res.error);
+    end if;
+    hard_q := LowerCase(Trim(req.Query("hard")));
+    is_hard := (hard_q = "true") or (hard_q = "1");
+
+    open_res := SqliteOpen(borrow db_path);
+    if open_res.is_err then
+        return InternalError(open_res.error);
+    end if;
+    db := open_res.value;
+    del_res := OrmDeleteByIdSqlite(borrow db, borrow schema, borrow id_res.value, is_hard);
+    SqliteClose(mut borrow db);
+    if del_res.is_err then
+        return InternalError(del_res.error);
+    end if;
+    if not del_res.value then
+        return NotFound("Record not found");
+    end if;
+    return OkJson("{\"deleted\":true}");
+end HandleAutoRestDelete;
+
+procedure AutoRestSqlite(mut borrow srv: ZephyrServer; borrow base_path: String; borrow schema: OrmSchema; borrow db_path: String) is
+var
+    open_res: Result<SqliteDb, String>;
+    db: SqliteDb;
+    mig_res: Result<array of String, String>;
+    item_path: String;
+begin
+    open_res := SqliteOpen(borrow db_path);
+    if open_res.is_ok then
+        db := open_res.value;
+        mig_res := AutoMigrateSqlite(borrow db, borrow schema);
+        SqliteClose(mut borrow db);
+    end if;
+
+    item_path := base_path + "/:id";
+    srv.Get(base_path, fn(req: Request) return Response => HandleAutoRestList(borrow db_path, borrow schema, borrow req));
+    srv.Get(item_path, fn(req: Request) return Response => HandleAutoRestGetOne(borrow db_path, borrow schema, borrow req));
+    srv.Post(base_path, fn(req: Request) return Response => HandleAutoRestCreate(borrow db_path, borrow schema, borrow req));
+    srv.Put(item_path, fn(req: Request) return Response => HandleAutoRestUpdate(borrow db_path, borrow schema, borrow req));
+    srv.Delete(item_path, fn(req: Request) return Response => HandleAutoRestDelete(borrow db_path, borrow schema, borrow req));
+end AutoRestSqlite;
+
+function AutoRestOpenApiJson(borrow base_path: String; borrow schema: OrmSchema) return String is
+var
+    props, jtype: String;
+    i, n: Int32;
+begin
+    props := "{";
+    n := Int32(Length(borrow schema.columns));
+    i := 0;
+    while i < n do
+        if i > 0 then
+            props := props + ",";
+        end if;
+        match schema.columns[i].field_type do
+            OrmFieldType.OrmInt => jtype := "integer";
+            OrmFieldType.OrmFloat => jtype := "number";
+            OrmFieldType.OrmBool => jtype := "boolean";
+            OrmFieldType.OrmText => jtype := "string";
+        end match;
+        props := props + "\"" + schema.columns[i].col_name + "\":{\"type\":\"" + jtype + "\"}";
+        i := i + 1;
+    end while;
+    props := props + "}";
+    return "{\"openapi\":\"3.1.0\",\"paths\":{\"" + base_path + "\":{\"get\":{\"summary\":\"List " + schema.table_name + "\"},\"post\":{\"summary\":\"Create " + schema.table_name + "\"}},\"" + base_path + "/{id}\":{\"get\":{\"summary\":\"Get " + schema.table_name + "\"},\"put\":{\"summary\":\"Update " + schema.table_name + "\"},\"delete\":{\"summary\":\"Delete " + schema.table_name + "\"}}},\"components\":{\"schemas\":{\"" + schema.table_name + "\":{\"type\":\"object\",\"properties\":" + props + "}}}}";
+end AutoRestOpenApiJson;
+
+end ZephyrOrm.

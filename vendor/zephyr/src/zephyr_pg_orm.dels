@@ -1,0 +1,740 @@
+module ZephyrPgOrm;
+
+import Zephyr;
+import ZephyrDb;
+import ZephyrPg;
+import ZephyrOrm;
+import Url;
+import DateTime as StdDT;
+
+interface
+
+function AutoMigratePostgres(borrow db: PgDb; borrow schema: OrmSchema) return Result<array of String, String>;
+function ApplyMigrationsPostgres(mut borrow db: PgDb; borrow migrations: array of SchemaMigration) return Result<Int32, String>;
+function OrmInsertPostgres(borrow db: PgDb; borrow schema: OrmSchema; borrow fields: array of DbAssignment) return Result<DbRow, String>;
+function OrmFindByIdPostgres(borrow db: PgDb; borrow schema: OrmSchema; borrow id_val: DbValue; include_deleted: Bool) return Result<Option<DbRow>, String>;
+function OrmFindAllPostgres(borrow db: PgDb; borrow schema: OrmSchema; borrow qb: QueryBuilder; include_deleted: Bool) return Result<array of DbRow, String>;
+function OrmUpdateByIdPostgres(borrow db: PgDb; borrow schema: OrmSchema; borrow id_val: DbValue; expected_version: Int64; borrow updates: array of DbAssignment) return Result<DbRow, String>;
+function OrmDeleteByIdPostgres(borrow db: PgDb; borrow schema: OrmSchema; borrow id_val: DbValue; hard_delete: Bool) return Result<Bool, String>;
+procedure AutoRestPostgres(mut borrow srv: ZephyrServer; borrow base_path: String; borrow schema: OrmSchema; borrow conninfo: String);
+
+implementation
+
+function PgHasName(borrow items: array of String; borrow target: String) return Bool is
+var
+    low: String;
+    i, n: Int32;
+begin
+    low := LowerCase(Trim(target));
+    n := Int32(Length(borrow items));
+    i := 0;
+    while i < n do
+        if LowerCase(items[i]) = low then
+            return true;
+        end if;
+        i := i + 1;
+    end while;
+    return false;
+end PgHasName;
+
+function PgColDef(borrow c: OrmColumn) return String is
+var
+    tp, def_s: String;
+begin
+    if c.primary_key and c.auto_inc then
+        return QuoteSqlIdent(borrow c.col_name) + " BIGSERIAL PRIMARY KEY";
+    end if;
+    if c.field_type = OrmFieldType.OrmInt then
+        tp := "BIGINT";
+    else if c.field_type = OrmFieldType.OrmFloat then
+        tp := "DOUBLE PRECISION";
+    else if c.field_type = OrmFieldType.OrmBool then
+        tp := "BOOLEAN";
+    else
+        tp := "TEXT";
+    end if;
+    def_s := QuoteSqlIdent(borrow c.col_name) + " " + tp;
+    if c.primary_key then
+        def_s := def_s + " PRIMARY KEY";
+    end if;
+    if not c.nullable then
+        def_s := def_s + " NOT NULL";
+    end if;
+    if c.unique_col then
+        def_s := def_s + " UNIQUE";
+    end if;
+    if Length(borrow c.default_sql) > 0 then
+        def_s := def_s + " DEFAULT " + c.default_sql;
+    end if;
+    return def_s;
+end PgColDef;
+
+function AutoMigratePostgres(borrow db: PgDb; borrow schema: OrmSchema) return Result<array of String, String> is
+var
+    executed, existing_cols, existing_idx: array of String;
+    p_arr: array of DbValue;
+    res: Result<DbQueryResult, String>;
+    create_sql, alter_sql, def_sql, idx_name, idx_sql: String;
+    i, n: Int32;
+begin
+    executed := EmptyStrings();
+    p_arr := EmptyParams();
+    p_arr.Push(ValText(borrow schema.table_name));
+    res := PgQuery(
+        borrow db,
+        "SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1",
+        borrow p_arr
+    );
+    if res.is_err then
+        return Err(res.error);
+    end if;
+
+    existing_cols := EmptyStrings();
+    n := Int32(Length(borrow res.value.rows));
+    i := 0;
+    while i < n do
+        existing_cols.Push(RowText(borrow res.value.rows[i], "column_name"));
+        i := i + 1;
+    end while;
+
+    if Int32(Length(existing_cols)) = 0 then
+        create_sql := BuildCreateTableSql(DbDialect.Postgres, borrow schema);
+        res := PgExec(borrow db, borrow create_sql, borrow EmptyParams());
+        if res.is_err then
+            return Err(res.error);
+        end if;
+        executed.Push(create_sql);
+    else
+        n := Int32(Length(borrow schema.columns));
+        i := 0;
+        while i < n do
+            if not PgHasName(borrow existing_cols, borrow schema.columns[i].col_name) then
+                if (not schema.columns[i].nullable) and (Length(borrow schema.columns[i].default_sql) = 0) then
+                    if schema.columns[i].field_type = OrmFieldType.OrmText then
+                        def_sql := PgColDef(borrow (schema.columns[i] with (default_sql: "''")));
+                    else if schema.columns[i].field_type = OrmFieldType.OrmBool then
+                        def_sql := PgColDef(borrow (schema.columns[i] with (default_sql: "false")));
+                    else
+                        def_sql := PgColDef(borrow (schema.columns[i] with (default_sql: "0")));
+                    end if;
+                else
+                    def_sql := PgColDef(borrow schema.columns[i]);
+                end if;
+                alter_sql := "ALTER TABLE " + QuoteSqlIdent(borrow schema.table_name) + " ADD COLUMN IF NOT EXISTS " + def_sql;
+                res := PgExec(borrow db, borrow alter_sql, borrow EmptyParams());
+                if res.is_err then
+                    return Err(res.error);
+                end if;
+                executed.Push(alter_sql);
+            end if;
+            i := i + 1;
+        end while;
+    end if;
+
+    res := PgQuery(
+        borrow db,
+        "SELECT indexname FROM pg_indexes WHERE schemaname = 'public' AND tablename = $1",
+        borrow p_arr
+    );
+    if res.is_err then
+        return Err(res.error);
+    end if;
+    existing_idx := EmptyStrings();
+    n := Int32(Length(borrow res.value.rows));
+    i := 0;
+    while i < n do
+        existing_idx.Push(RowText(borrow res.value.rows[i], "indexname"));
+        i := i + 1;
+    end while;
+
+    n := Int32(Length(borrow schema.columns));
+    i := 0;
+    while i < n do
+        if schema.columns[i].indexed and (not schema.columns[i].primary_key) then
+            idx_name := "idx_" + schema.table_name + "_" + schema.columns[i].col_name;
+            if not PgHasName(borrow existing_idx, borrow idx_name) then
+                idx_sql := "CREATE INDEX IF NOT EXISTS " + QuoteSqlIdent(borrow idx_name) +
+                           " ON " + QuoteSqlIdent(borrow schema.table_name) +
+                           " (" + QuoteSqlIdent(borrow schema.columns[i].col_name) + ")";
+                res := PgExec(borrow db, borrow idx_sql, borrow EmptyParams());
+                if res.is_err then
+                    return Err(res.error);
+                end if;
+                executed.Push(idx_sql);
+            end if;
+        end if;
+        i := i + 1;
+    end while;
+
+    return Ok(executed);
+end AutoMigratePostgres;
+
+function PgNowUtcIso() return String is
+var
+    dt: StdDT.DateTime;
+begin
+    dt := StdDT.NowUtc();
+    return StdDT.FormatIso8601(borrow dt);
+end PgNowUtcIso;
+
+function ApplyMigrationsPostgres(mut borrow db: PgDb; borrow migrations: array of SchemaMigration) return Result<Int32, String> is
+var
+    q_res: Result<DbQueryResult, String>;
+    tx_res: Result<Bool, String>;
+    applied_vers: array of String;
+    i, n, applied_cnt: Int32;
+    ins_params: array of DbValue;
+begin
+    q_res := PgExec(borrow db, "CREATE TABLE IF NOT EXISTS \"_zephyr_migrations\" (\"version\" TEXT PRIMARY KEY, \"name\" TEXT NOT NULL, \"applied_at\" TEXT NOT NULL)", borrow EmptyParams());
+    if q_res.is_err then
+        return Err(q_res.error);
+    end if;
+    q_res := PgQuery(borrow db, "SELECT \"version\" FROM \"_zephyr_migrations\"", borrow EmptyParams());
+    if q_res.is_err then
+        return Err(q_res.error);
+    end if;
+    applied_vers := EmptyStrings();
+    n := Int32(Length(borrow q_res.value.rows));
+    i := 0;
+    while i < n do
+        applied_vers.Push(RowText(borrow q_res.value.rows[i], "version"));
+        i := i + 1;
+    end while;
+
+    applied_cnt := 0;
+    n := Int32(Length(borrow migrations));
+    i := 0;
+    while i < n do
+        if not PgHasName(borrow applied_vers, borrow migrations[i].version) then
+            tx_res := PgBegin(mut borrow db);
+            if tx_res.is_err then
+                return Err(tx_res.error);
+            end if;
+            q_res := PgExec(borrow db, borrow migrations[i].up_sql, borrow EmptyParams());
+            if q_res.is_err then
+                _ := PgRollback(mut borrow db);
+                return Err(q_res.error);
+            end if;
+            ins_params := EmptyParams();
+            ins_params.Push(ValText(borrow migrations[i].version));
+            ins_params.Push(ValText(borrow migrations[i].name));
+            ins_params.Push(ValText(borrow PgNowUtcIso()));
+            q_res := PgExec(borrow db, "INSERT INTO \"_zephyr_migrations\" (\"version\", \"name\", \"applied_at\") VALUES ($1, $2, $3)", borrow ins_params);
+            if q_res.is_err then
+                _ := PgRollback(mut borrow db);
+                return Err(q_res.error);
+            end if;
+            tx_res := PgCommit(mut borrow db);
+            if tx_res.is_err then
+                _ := PgRollback(mut borrow db);
+                return Err(tx_res.error);
+            end if;
+            applied_cnt := applied_cnt + 1;
+        end if;
+        i := i + 1;
+    end while;
+    return Ok(applied_cnt);
+end ApplyMigrationsPostgres;
+
+function PgFindSchemaCol(borrow schema: OrmSchema; borrow col: String) return Option<OrmColumn> is
+var
+    low: String;
+    i, n: Int32;
+begin
+    low := LowerCase(Trim(col));
+    n := Int32(Length(borrow schema.columns));
+    i := 0;
+    while i < n do
+        if LowerCase(schema.columns[i].col_name) = low then
+            return Some(schema.columns[i]);
+        end if;
+        i := i + 1;
+    end while;
+    return None;
+end PgFindSchemaCol;
+
+function PgHasAssignCol(borrow assigns: array of DbAssignment; borrow col: String) return Bool is
+var
+    low: String;
+    i, n: Int32;
+begin
+    low := LowerCase(Trim(col));
+    n := Int32(Length(borrow assigns));
+    i := 0;
+    while i < n do
+        if LowerCase(assigns[i].column) = low then
+            return true;
+        end if;
+        i := i + 1;
+    end while;
+    return false;
+end PgHasAssignCol;
+
+function OrmFindByIdPostgres(borrow db: PgDb; borrow schema: OrmSchema; borrow id_val: DbValue; include_deleted: Bool) return Result<Option<DbRow>, String> is
+var
+    qb: QueryBuilder;
+    res: Result<DbQueryResult, String>;
+    none_r: Option<DbRow>;
+begin
+    qb := NewQuery(DbDialect.Postgres, borrow schema.table_name).WhereEq(borrow schema.primary_key, borrow id_val).Limit(1);
+    if (not include_deleted) and (Length(borrow schema.deleted_at_col) > 0) then
+        qb := qb.WhereNull(borrow schema.deleted_at_col);
+    end if;
+    res := PgQueryCmd(borrow db, borrow qb.ToSql());
+    if res.is_err then
+        return Err(res.error);
+    end if;
+    if Int32(Length(borrow res.value.rows)) = 0 then
+        none_r := None;
+        return Ok(none_r);
+    end if;
+    return Ok(Some(res.value.rows[0]));
+end OrmFindByIdPostgres;
+
+function OrmInsertPostgres(borrow db: PgDb; borrow schema: OrmSchema; borrow fields: array of DbAssignment) return Result<DbRow, String> is
+var
+    qb: QueryBuilder;
+    cmd: SqlCommand;
+    now_iso: String;
+    i, n: Int32;
+    res: Result<DbQueryResult, String>;
+begin
+    qb := NewQuery(DbDialect.Postgres, borrow schema.table_name).Insert();
+    n := Int32(Length(borrow fields));
+    i := 0;
+    while i < n do
+        qb := qb.SetVal(borrow fields[i].column, borrow fields[i].val);
+        i := i + 1;
+    end while;
+    now_iso := PgNowUtcIso();
+    if (Length(borrow schema.created_at_col) > 0) and (not PgHasAssignCol(borrow fields, borrow schema.created_at_col)) then
+        qb := qb.SetVal(borrow schema.created_at_col, borrow ValText(borrow now_iso));
+    end if;
+    if (Length(borrow schema.updated_at_col) > 0) and (not PgHasAssignCol(borrow fields, borrow schema.updated_at_col)) then
+        qb := qb.SetVal(borrow schema.updated_at_col, borrow ValText(borrow now_iso));
+    end if;
+    if (Length(borrow schema.version_col) > 0) and (not PgHasAssignCol(borrow fields, borrow schema.version_col)) then
+        qb := qb.SetVal(borrow schema.version_col, borrow ValInt(1));
+    end if;
+    cmd := qb.ToSql();
+    res := PgQuery(borrow db, borrow (cmd.sql + " RETURNING *"), borrow cmd.params);
+    if res.is_err then
+        return Err(res.error);
+    end if;
+    if Int32(Length(borrow res.value.rows)) > 0 then
+        return Ok(res.value.rows[0]);
+    end if;
+    return Ok(DbRow(cells: []));
+end OrmInsertPostgres;
+
+function OrmFindAllPostgres(borrow db: PgDb; borrow schema: OrmSchema; borrow qb: QueryBuilder; include_deleted: Bool) return Result<array of DbRow, String> is
+var
+    eff_qb: QueryBuilder;
+    res: Result<DbQueryResult, String>;
+begin
+    eff_qb := qb;
+    if (not include_deleted) and (Length(borrow schema.deleted_at_col) > 0) then
+        eff_qb := eff_qb.WhereNull(borrow schema.deleted_at_col);
+    end if;
+    res := PgQueryCmd(borrow db, borrow eff_qb.ToSql());
+    if res.is_err then
+        return Err(res.error);
+    end if;
+    return Ok(res.value.rows);
+end OrmFindAllPostgres;
+
+function OrmUpdateByIdPostgres(borrow db: PgDb; borrow schema: OrmSchema; borrow id_val: DbValue; expected_version: Int64; borrow updates: array of DbAssignment) return Result<DbRow, String> is
+var
+    existing: Result<Option<DbRow>, String>;
+    qb: QueryBuilder;
+    cmd: SqlCommand;
+    res: Result<DbQueryResult, String>;
+    i, n: Int32;
+    cur_ver: Int64;
+    now_iso: String;
+begin
+    existing := OrmFindByIdPostgres(borrow db, borrow schema, borrow id_val, false);
+    if existing.is_err then
+        return Err(existing.error);
+    end if;
+    if existing.value.is_none then
+        return Err("NOT_FOUND: Record not found");
+    end if;
+
+    qb := NewQuery(DbDialect.Postgres, borrow schema.table_name).Update();
+    n := Int32(Length(borrow updates));
+    i := 0;
+    while i < n do
+        if (LowerCase(updates[i].column) <> LowerCase(schema.primary_key)) and
+           (LowerCase(updates[i].column) <> LowerCase(schema.version_col)) then
+            qb := qb.SetVal(borrow updates[i].column, borrow updates[i].val);
+        end if;
+        i := i + 1;
+    end while;
+
+    if Length(borrow schema.updated_at_col) > 0 then
+        now_iso := PgNowUtcIso();
+        qb := qb.SetVal(borrow schema.updated_at_col, borrow ValText(borrow now_iso));
+    end if;
+    if Length(borrow schema.version_col) > 0 then
+        cur_ver := RowInt(borrow existing.value.value, borrow schema.version_col);
+        if (expected_version > 0) and (cur_ver <> expected_version) then
+            return Err("CONFLICT: Optimistic lock version mismatch");
+        end if;
+        qb := qb.SetVal(borrow schema.version_col, borrow ValInt(cur_ver + 1));
+    end if;
+
+    qb := qb.WhereEq(borrow schema.primary_key, borrow id_val);
+    if Length(borrow schema.deleted_at_col) > 0 then
+        qb := qb.WhereNull(borrow schema.deleted_at_col);
+    end if;
+    if (Length(borrow schema.version_col) > 0) and (expected_version > 0) then
+        qb := qb.WhereEq(borrow schema.version_col, borrow ValInt(expected_version));
+    end if;
+
+    cmd := qb.ToSql();
+    res := PgQuery(borrow db, borrow (cmd.sql + " RETURNING *"), borrow cmd.params);
+    if res.is_err then
+        return Err(res.error);
+    end if;
+    if Int32(Length(borrow res.value.rows)) = 0 then
+        return Err("CONFLICT: Optimistic lock update affected 0 rows");
+    end if;
+    return Ok(res.value.rows[0]);
+end OrmUpdateByIdPostgres;
+
+function OrmDeleteByIdPostgres(borrow db: PgDb; borrow schema: OrmSchema; borrow id_val: DbValue; hard_delete: Bool) return Result<Bool, String> is
+var
+    qb: QueryBuilder;
+    res: Result<DbQueryResult, String>;
+    now_iso: String;
+begin
+    if (not hard_delete) and (Length(borrow schema.deleted_at_col) > 0) then
+        now_iso := PgNowUtcIso();
+        qb := NewQuery(DbDialect.Postgres, borrow schema.table_name)
+            .Update()
+            .SetVal(borrow schema.deleted_at_col, borrow ValText(borrow now_iso))
+            .WhereEq(borrow schema.primary_key, borrow id_val)
+            .WhereNull(borrow schema.deleted_at_col);
+    else
+        qb := NewQuery(DbDialect.Postgres, borrow schema.table_name)
+            .DeleteQuery()
+            .WhereEq(borrow schema.primary_key, borrow id_val);
+    end if;
+    res := PgExecCmd(borrow db, borrow qb.ToSql());
+    if res.is_err then
+        return Err(res.error);
+    end if;
+    return Ok(res.value.affected_rows > 0);
+end OrmDeleteByIdPostgres;
+
+function PgParseIdVal(borrow schema: OrmSchema; borrow raw_id: String) return Result<DbValue, String> is
+var
+    opt_c: Option<OrmColumn>;
+    oi: Option<Int32>;
+begin
+    opt_c := PgFindSchemaCol(borrow schema, borrow schema.primary_key);
+    if opt_c.is_some and (opt_c.value.field_type = OrmFieldType.OrmInt) then
+        oi := TryStrToInt(Trim(raw_id));
+        if oi.is_none then
+            return Err("Invalid integer ID parameter");
+        end if;
+        return Ok(ValInt(Int64(oi.value)));
+    end if;
+    return Ok(ValText(borrow raw_id));
+end PgParseIdVal;
+
+function PgCoerceQueryParam(tp: OrmFieldType; borrow raw_v: String) return DbValue is
+var
+    oi: Option<Int32>;
+    ofv: Option<Float64>;
+    low: String;
+begin
+    if tp = OrmFieldType.OrmInt then
+        oi := TryStrToInt(Trim(raw_v));
+        if oi.is_some then
+            return ValInt(Int64(oi.value));
+        end if;
+    else if tp = OrmFieldType.OrmFloat then
+        ofv := TryStrToFloat(Trim(raw_v));
+        if ofv.is_some then
+            return ValFloat(ofv.value);
+        end if;
+    else if tp = OrmFieldType.OrmBool then
+        low := LowerCase(Trim(raw_v));
+        return ValBool((low = "true") or (low = "1"));
+    end if;
+    return ValText(borrow raw_v);
+end PgCoerceQueryParam;
+
+function PgHandleList(borrow conninfo: String; borrow schema: OrmSchema; borrow req: Request) return Response is
+var
+    open_res: Result<PgDb, String>;
+    db: PgDb;
+    qb, count_qb: QueryBuilder;
+    cnt_res: Result<DbQueryResult, String>;
+    rows_res: Result<array of DbRow, String>;
+    limit_n, offset_n, i, n: Int32;
+    fields_s, sort_s, limit_s, offset_s, inc_del_s, sel_col, sort_col: String;
+    lim_opt, off_opt: Option<Int32>;
+    sel_parts, sort_parts, fields_list: array of String;
+    q_parsed: Result<array of Url.QueryParam, Url.UrlError>;
+    col_opt: Option<OrmColumn>;
+    desc_flag, include_del: Bool;
+    total_cnt: Int64;
+begin
+    open_res := PgConnect(borrow conninfo);
+    if open_res.is_err then
+        return InternalError(open_res.error);
+    end if;
+    db := open_res.value;
+    qb := NewQuery(DbDialect.Postgres, borrow schema.table_name);
+    count_qb := NewQuery(DbDialect.Postgres, borrow schema.table_name).CountQuery();
+
+    fields_s := Trim(req.Query("fields"));
+    if Length(borrow fields_s) > 0 then
+        fields_list := EmptyStrings();
+        sel_parts := Split(fields_s, ",");
+        n := Int32(Length(sel_parts));
+        i := 0;
+        while i < n do
+            sel_col := Trim(sel_parts[i]);
+            col_opt := PgFindSchemaCol(borrow schema, borrow sel_col);
+            if col_opt.is_some then
+                fields_list.Push(col_opt.value.col_name);
+            end if;
+            i := i + 1;
+        end while;
+        if Int32(Length(fields_list)) > 0 then
+            qb := qb.Select(borrow fields_list);
+        end if;
+    end if;
+
+    if Length(borrow req.query) > 0 then
+        q_parsed := Url.ParseQuery(borrow req.query);
+        if q_parsed.is_ok then
+            n := Int32(Length(borrow q_parsed.value));
+            i := 0;
+            while i < n do
+                sel_col := Trim(q_parsed.value[i].key);
+                if (sel_col <> "limit") and (sel_col <> "offset") and (sel_col <> "sort") and (sel_col <> "fields") and (sel_col <> "include_deleted") then
+                    col_opt := PgFindSchemaCol(borrow schema, borrow sel_col);
+                    if col_opt.is_some then
+                        qb := qb.WhereEq(borrow col_opt.value.col_name, borrow PgCoerceQueryParam(col_opt.value.field_type, borrow q_parsed.value[i].param_val));
+                        count_qb := count_qb.WhereEq(borrow col_opt.value.col_name, borrow PgCoerceQueryParam(col_opt.value.field_type, borrow q_parsed.value[i].param_val));
+                    end if;
+                end if;
+                i := i + 1;
+            end while;
+        end if;
+    end if;
+
+    inc_del_s := LowerCase(Trim(req.Query("include_deleted")));
+    include_del := (inc_del_s = "true") or (inc_del_s = "1");
+    if (not include_del) and (Length(borrow schema.deleted_at_col) > 0) then
+        count_qb := count_qb.WhereNull(borrow schema.deleted_at_col);
+    end if;
+
+    sort_s := Trim(req.Query("sort"));
+    if Length(borrow sort_s) > 0 then
+        sort_parts := Split(sort_s, ",");
+        n := Int32(Length(sort_parts));
+        i := 0;
+        while i < n do
+            sort_col := Trim(sort_parts[i]);
+            desc_flag := false;
+            if StartsWith(sort_col, "-") then
+                desc_flag := true;
+                sort_col := Substring(borrow sort_col, 1, UInt32(Int32(Length(borrow sort_col)) - 1));
+            end if;
+            col_opt := PgFindSchemaCol(borrow schema, borrow sort_col);
+            if col_opt.is_some then
+                qb := qb.OrderBy(borrow col_opt.value.col_name, desc_flag);
+            end if;
+            i := i + 1;
+        end while;
+    end if;
+
+    limit_n := 50;
+    limit_s := Trim(req.Query("limit"));
+    if Length(borrow limit_s) > 0 then
+        lim_opt := TryStrToInt(limit_s);
+        if lim_opt.is_some and (lim_opt.value > 0) and (lim_opt.value <= 500) then
+            limit_n := lim_opt.value;
+        end if;
+    end if;
+    offset_n := 0;
+    offset_s := Trim(req.Query("offset"));
+    if Length(borrow offset_s) > 0 then
+        off_opt := TryStrToInt(offset_s);
+        if off_opt.is_some and (off_opt.value >= 0) then
+            offset_n := off_opt.value;
+        end if;
+    end if;
+    qb := qb.Limit(limit_n).Offset(offset_n);
+
+    cnt_res := PgQueryCmd(borrow db, borrow count_qb.ToSql());
+    total_cnt := 0;
+    if cnt_res.is_ok and (Int32(Length(borrow cnt_res.value.rows)) > 0) then
+        total_cnt := RowInt(borrow cnt_res.value.rows[0], "cnt");
+    end if;
+
+    rows_res := OrmFindAllPostgres(borrow db, borrow schema, borrow qb, include_del);
+    PgClose(mut borrow db);
+    if rows_res.is_err then
+        return InternalError(rows_res.error);
+    end if;
+    return OkJson("{\"items\":" + RowsToJsonArray(borrow rows_res.value) + ",\"total\":" + IntToStr(total_cnt) + ",\"limit\":" + IntToStr(limit_n) + ",\"offset\":" + IntToStr(offset_n) + "}");
+end PgHandleList;
+
+function PgHandleGetOne(borrow conninfo: String; borrow schema: OrmSchema; borrow req: Request) return Response is
+var
+    id_res: Result<DbValue, String>;
+    open_res: Result<PgDb, String>;
+    db: PgDb;
+    found: Result<Option<DbRow>, String>;
+begin
+    id_res := PgParseIdVal(borrow schema, borrow req.Param("id"));
+    if id_res.is_err then
+        return BadRequest(id_res.error);
+    end if;
+    open_res := PgConnect(borrow conninfo);
+    if open_res.is_err then
+        return InternalError(open_res.error);
+    end if;
+    db := open_res.value;
+    found := OrmFindByIdPostgres(borrow db, borrow schema, borrow id_res.value, false);
+    PgClose(mut borrow db);
+    if found.is_err then
+        return InternalError(found.error);
+    end if;
+    if found.value.is_none then
+        return NotFound("Record not found");
+    end if;
+    return OkJson(borrow RowToJson(borrow found.value.value));
+end PgHandleGetOne;
+
+function PgHandleCreate(borrow conninfo: String; borrow schema: OrmSchema; borrow req: Request) return Response is
+var
+    parsed_a: Result<array of DbAssignment, String>;
+    open_res: Result<PgDb, String>;
+    db: PgDb;
+    ins_res: Result<DbRow, String>;
+begin
+    parsed_a := ExtractJsonAssignments(borrow schema, borrow req.body, false);
+    if parsed_a.is_err then
+        return BadRequest(parsed_a.error);
+    end if;
+    open_res := PgConnect(borrow conninfo);
+    if open_res.is_err then
+        return InternalError(open_res.error);
+    end if;
+    db := open_res.value;
+    ins_res := OrmInsertPostgres(borrow db, borrow schema, borrow parsed_a.value);
+    PgClose(mut borrow db);
+    if ins_res.is_err then
+        if Contains(LowerCase(ins_res.error), "unique") or Contains(LowerCase(ins_res.error), "duplicate") then
+            return Conflict(ins_res.error);
+        end if;
+        return BadRequest(ins_res.error);
+    end if;
+    return CreatedJson(borrow RowToJson(borrow ins_res.value));
+end PgHandleCreate;
+
+function PgHandleUpdate(borrow conninfo: String; borrow schema: OrmSchema; borrow req: Request) return Response is
+var
+    id_res: Result<DbValue, String>;
+    parsed_a: Result<array of DbAssignment, String>;
+    open_res: Result<PgDb, String>;
+    db: PgDb;
+    upd_res: Result<DbRow, String>;
+    exp_ver: Int64;
+    ov: Option<Int64>;
+begin
+    id_res := PgParseIdVal(borrow schema, borrow req.Param("id"));
+    if id_res.is_err then
+        return BadRequest(id_res.error);
+    end if;
+    parsed_a := ExtractJsonAssignments(borrow schema, borrow req.body, true);
+    if parsed_a.is_err then
+        return BadRequest(parsed_a.error);
+    end if;
+    exp_ver := 0;
+    if Length(borrow schema.version_col) > 0 then
+        ov := ExtractJsonIntField(borrow req.body, borrow schema.version_col);
+        if ov.is_some and (ov.value > 0) then
+            exp_ver := ov.value;
+        end if;
+    end if;
+    open_res := PgConnect(borrow conninfo);
+    if open_res.is_err then
+        return InternalError(open_res.error);
+    end if;
+    db := open_res.value;
+    upd_res := OrmUpdateByIdPostgres(borrow db, borrow schema, borrow id_res.value, exp_ver, borrow parsed_a.value);
+    PgClose(mut borrow db);
+    if upd_res.is_err then
+        if StartsWith(upd_res.error, "NOT_FOUND:") then
+            return NotFound("Record not found");
+        end if;
+        if StartsWith(upd_res.error, "CONFLICT:") then
+            return Conflict(upd_res.error);
+        end if;
+        return BadRequest(upd_res.error);
+    end if;
+    return OkJson(borrow RowToJson(borrow upd_res.value));
+end PgHandleUpdate;
+
+function PgHandleDelete(borrow conninfo: String; borrow schema: OrmSchema; borrow req: Request) return Response is
+var
+    id_res: Result<DbValue, String>;
+    open_res: Result<PgDb, String>;
+    db: PgDb;
+    del_res: Result<Bool, String>;
+    is_hard: Bool;
+    hq: String;
+begin
+    id_res := PgParseIdVal(borrow schema, borrow req.Param("id"));
+    if id_res.is_err then
+        return BadRequest(id_res.error);
+    end if;
+    hq := LowerCase(Trim(req.Query("hard")));
+    is_hard := (hq = "true") or (hq = "1");
+    open_res := PgConnect(borrow conninfo);
+    if open_res.is_err then
+        return InternalError(open_res.error);
+    end if;
+    db := open_res.value;
+    del_res := OrmDeleteByIdPostgres(borrow db, borrow schema, borrow id_res.value, is_hard);
+    PgClose(mut borrow db);
+    if del_res.is_err then
+        return InternalError(del_res.error);
+    end if;
+    if not del_res.value then
+        return NotFound("Record not found");
+    end if;
+    return OkJson("{\"deleted\":true}");
+end PgHandleDelete;
+
+procedure AutoRestPostgres(mut borrow srv: ZephyrServer; borrow base_path: String; borrow schema: OrmSchema; borrow conninfo: String) is
+var
+    open_res: Result<PgDb, String>;
+    db: PgDb;
+    mig_res: Result<array of String, String>;
+    item_path: String;
+begin
+    open_res := PgConnect(borrow conninfo);
+    if open_res.is_ok then
+        db := open_res.value;
+        mig_res := AutoMigratePostgres(borrow db, borrow schema);
+        PgClose(mut borrow db);
+    end if;
+    item_path := base_path + "/:id";
+    srv.Get(base_path, fn(req: Request) return Response => PgHandleList(borrow conninfo, borrow schema, borrow req));
+    srv.Get(item_path, fn(req: Request) return Response => PgHandleGetOne(borrow conninfo, borrow schema, borrow req));
+    srv.Post(base_path, fn(req: Request) return Response => PgHandleCreate(borrow conninfo, borrow schema, borrow req));
+    srv.Put(item_path, fn(req: Request) return Response => PgHandleUpdate(borrow conninfo, borrow schema, borrow req));
+    srv.Delete(item_path, fn(req: Request) return Response => PgHandleDelete(borrow conninfo, borrow schema, borrow req));
+end AutoRestPostgres;
+
+end ZephyrPgOrm.

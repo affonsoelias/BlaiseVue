@@ -1,0 +1,473 @@
+module ZephyrSqlite;
+
+import ZephyrDb;
+import Sync;
+
+interface
+
+type
+    SqliteDb = record
+        handle: Pointer;
+        path: String;
+        is_open: Bool;
+        tx_depth: Int32;
+    end record;
+
+    SqlitePool = record
+        lock: Sync.Mutex;
+        path: String;
+        max_conns: Int32;
+        idle: array of SqliteDb;
+        total_created: Int32;
+    end record;
+
+function SqliteLibVersion() return String;
+function SqliteOpen(borrow path: String) return Result<SqliteDb, String>;
+procedure SqliteClose(mut borrow db: SqliteDb);
+function SqliteExec(borrow db: SqliteDb; borrow sql: String; borrow params: array of DbValue) return Result<DbQueryResult, String>;
+function SqliteQuery(borrow db: SqliteDb; borrow sql: String; borrow params: array of DbValue) return Result<DbQueryResult, String>;
+function SqliteExecCmd(borrow db: SqliteDb; borrow cmd: SqlCommand) return Result<DbQueryResult, String>;
+function SqliteQueryCmd(borrow db: SqliteDb; borrow cmd: SqlCommand) return Result<DbQueryResult, String>;
+
+function SqliteBegin(mut borrow db: SqliteDb) return Result<Bool, String>;
+function SqliteCommit(mut borrow db: SqliteDb) return Result<Bool, String>;
+function SqliteRollback(mut borrow db: SqliteDb) return Result<Bool, String>;
+
+function NewSqlitePool(borrow path: String; max_conns: Int32) return SqlitePool;
+function SqlitePoolAcquire(mut borrow pool: SqlitePool) return Result<SqliteDb, String>;
+procedure SqlitePoolRelease(mut borrow pool: SqlitePool; mut borrow db: SqliteDb);
+procedure SqlitePoolDestroy(mut borrow pool: SqlitePool);
+
+implementation
+
+const
+    SQLITE_OK_CODE: CInt = 0;
+    SQLITE_ROW_CODE: CInt = 100;
+    SQLITE_DONE_CODE: CInt = 101;
+    SQLITE_TYPE_INT: CInt = 1;
+    SQLITE_TYPE_FLOAT: CInt = 2;
+    SQLITE_TYPE_TEXT: CInt = 3;
+    SQLITE_TYPE_BLOB: CInt = 4;
+    SQLITE_TYPE_NULL: CInt = 5;
+    SQLITE_OPEN_RW_CREATE_FULLMUTEX: CInt = 65542; // READWRITE(2) | CREATE(4) | FULLMUTEX(0x10000)
+
+@link_name("sqlite3_libversion")
+extern c "sqlite3" function RawSqliteLibVersion() return CStr;
+
+@link_name("sqlite3_open_v2")
+extern c "sqlite3" function RawSqliteOpenV2(filename: CStr; ppDb: ^Pointer; flags: CInt; zVfs: Pointer) return CInt;
+
+@link_name("sqlite3_close_v2")
+extern c "sqlite3" function RawSqliteCloseV2(db: Pointer) return CInt;
+
+@link_name("sqlite3_busy_timeout")
+extern c "sqlite3" function RawSqliteBusyTimeout(db: Pointer; ms: CInt) return CInt;
+
+@link_name("sqlite3_errmsg")
+extern c "sqlite3" function RawSqliteErrmsg(db: Pointer) return CStr;
+
+@link_name("sqlite3_prepare_v2")
+extern c "sqlite3" function RawSqlitePrepareV2(db: Pointer; zSql: CStr; nByte: CInt; ppStmt: ^Pointer; pzTail: Pointer) return CInt;
+
+@link_name("sqlite3_bind_null")
+extern c "sqlite3" function RawSqliteBindNull(stmt: Pointer; idx: CInt) return CInt;
+
+@link_name("sqlite3_bind_int64")
+extern c "sqlite3" function RawSqliteBindInt64(stmt: Pointer; idx: CInt; val: Int64) return CInt;
+
+@link_name("sqlite3_bind_double")
+extern c "sqlite3" function RawSqliteBindDouble(stmt: Pointer; idx: CInt; val: Float64) return CInt;
+
+@link_name("sqlite3_bind_text")
+extern c "sqlite3" function RawSqliteBindText(stmt: Pointer; idx: CInt; val: CStr; nBytes: CInt; destructor: ISize) return CInt;
+
+@link_name("sqlite3_step")
+extern c "sqlite3" function RawSqliteStep(stmt: Pointer) return CInt;
+
+@link_name("sqlite3_column_count")
+extern c "sqlite3" function RawSqliteColumnCount(stmt: Pointer) return CInt;
+
+@link_name("sqlite3_column_name")
+extern c "sqlite3" function RawSqliteColumnName(stmt: Pointer; col: CInt) return CStr;
+
+@link_name("sqlite3_column_type")
+extern c "sqlite3" function RawSqliteColumnType(stmt: Pointer; col: CInt) return CInt;
+
+@link_name("sqlite3_column_int64")
+extern c "sqlite3" function RawSqliteColumnInt64(stmt: Pointer; col: CInt) return Int64;
+
+@link_name("sqlite3_column_double")
+extern c "sqlite3" function RawSqliteColumnDouble(stmt: Pointer; col: CInt) return Float64;
+
+@link_name("sqlite3_column_text")
+extern c "sqlite3" function RawSqliteColumnText(stmt: Pointer; col: CInt) return CStr;
+
+@link_name("sqlite3_finalize")
+extern c "sqlite3" function RawSqliteFinalize(stmt: Pointer) return CInt;
+
+@link_name("sqlite3_changes")
+extern c "sqlite3" function RawSqliteChanges(db: Pointer) return CInt;
+
+@link_name("sqlite3_last_insert_rowid")
+extern c "sqlite3" function RawSqliteLastInsertRowid(db: Pointer) return Int64;
+
+function SqliteLibVersion() return String is
+begin
+    return CStrToString(RawSqliteLibVersion());
+end SqliteLibVersion;
+
+function SqliteLastError(handle: Pointer) return String is
+var
+    cs: CStr;
+begin
+    if handle = nil then
+        return "SQLite handle is null";
+    end if;
+    cs := RawSqliteErrmsg(handle);
+    if cs = nil then
+        return "Unknown SQLite error";
+    end if;
+    return CStrToString(cs);
+end SqliteLastError;
+
+function SqliteOpen(borrow path: String) return Result<SqliteDb, String> is
+var
+    db_ptr: Pointer;
+    rc: CInt;
+    err_s: String;
+begin
+    if Length(borrow Trim(path)) = 0 then
+        return Err("SQLite database path cannot be empty");
+    end if;
+    db_ptr := nil;
+    unsafe
+        rc := RawSqliteOpenV2(StringAsCStr(path), @db_ptr, SQLITE_OPEN_RW_CREATE_FULLMUTEX, nil);
+    end unsafe;
+    if rc <> SQLITE_OK_CODE then
+        if db_ptr <> nil then
+            err_s := SqliteLastError(db_ptr);
+            RawSqliteCloseV2(db_ptr);
+        else
+            err_s := "sqlite3_open_v2 failed (code " + IntToStr(Int32(rc)) + ")";
+        end if;
+        return Err(err_s);
+    end if;
+    RawSqliteBusyTimeout(db_ptr, 5000);
+    return Ok(SqliteDb(handle: db_ptr, path: path, is_open: true, tx_depth: 0));
+end SqliteOpen;
+
+procedure SqliteClose(mut borrow db: SqliteDb) is
+begin
+    if db.is_open and (db.handle <> nil) then
+        RawSqliteCloseV2(db.handle);
+    end if;
+    db.handle := nil;
+    db.is_open := false;
+    db.tx_depth := 0;
+end SqliteClose;
+
+function BindSqliteParams(stmt: Pointer; borrow params: array of DbValue) return CInt is
+var
+    i, n: Int32;
+    rc: CInt;
+    v: DbValue;
+    bool_int: Int64;
+begin
+    n := Int32(Length(borrow params));
+    i := 0;
+    while i < n do
+        v := params[i];
+        rc := SQLITE_OK_CODE;
+        if v.kind = DbValKind.DbNull then
+            rc := RawSqliteBindNull(stmt, CInt(i + 1));
+        else if v.kind = DbValKind.DbInt then
+            rc := RawSqliteBindInt64(stmt, CInt(i + 1), v.int_val);
+        else if v.kind = DbValKind.DbFloat then
+            rc := RawSqliteBindDouble(stmt, CInt(i + 1), v.float_val);
+        else if v.kind = DbValKind.DbBool then
+            if v.bool_val then
+                bool_int := 1;
+            else
+                bool_int := 0;
+            end if;
+            rc := RawSqliteBindInt64(stmt, CInt(i + 1), bool_int);
+        else
+            rc := RawSqliteBindText(stmt, CInt(i + 1), StringAsCStr(v.text_val), CInt(Length(borrow v.text_val)), ISize(-1));
+        end if;
+        if rc <> SQLITE_OK_CODE then
+            return rc;
+        end if;
+        i := i + 1;
+    end while;
+    return SQLITE_OK_CODE;
+end BindSqliteParams;
+
+function ReadSqliteColumnValue(stmt: Pointer; col: CInt) return DbValue is
+var
+    ct: CInt;
+    cs: CStr;
+begin
+    ct := RawSqliteColumnType(stmt, col);
+    if ct = SQLITE_TYPE_NULL then
+        return ValNull();
+    else if ct = SQLITE_TYPE_INT then
+        return ValInt(RawSqliteColumnInt64(stmt, col));
+    else if ct = SQLITE_TYPE_FLOAT then
+        return ValFloat(RawSqliteColumnDouble(stmt, col));
+    end if;
+    cs := RawSqliteColumnText(stmt, col);
+    if cs = nil then
+        return ValText("");
+    end if;
+    return ValText(borrow CStrToString(cs));
+end ReadSqliteColumnValue;
+
+function SqliteRunStatement(borrow db: SqliteDb; borrow sql: String; borrow params: array of DbValue) return Result<DbQueryResult, String> is
+var
+    stmt: Pointer;
+    rc: CInt;
+    col_cnt, col_i: Int32;
+    cols: array of String;
+    rows: array of DbRow;
+    cells: array of DbCell;
+    cname_cs: CStr;
+    cname, err_s: String;
+begin
+    if (not db.is_open) or (db.handle = nil) then
+        return Err("SQLite database is closed");
+    end if;
+
+    stmt := nil;
+    unsafe
+        rc := RawSqlitePrepareV2(db.handle, StringAsCStr(sql), CInt(Length(borrow sql)), @stmt, nil);
+    end unsafe;
+    if (rc <> SQLITE_OK_CODE) or (stmt = nil) then
+        err_s := SqliteLastError(db.handle);
+        if stmt <> nil then
+            RawSqliteFinalize(stmt);
+        end if;
+        return Err(err_s);
+    end if;
+
+    rc := BindSqliteParams(stmt, borrow params);
+    if rc <> SQLITE_OK_CODE then
+        err_s := SqliteLastError(db.handle);
+        RawSqliteFinalize(stmt);
+        return Err(err_s);
+    end if;
+
+    col_cnt := Int32(RawSqliteColumnCount(stmt));
+    cols := EmptyStrings();
+    col_i := 0;
+    while col_i < col_cnt do
+        cname_cs := RawSqliteColumnName(stmt, CInt(col_i));
+        if cname_cs <> nil then
+            cname := CStrToString(cname_cs);
+        else
+            cname := "col_" + IntToStr(col_i);
+        end if;
+        cols.Push(cname);
+        col_i := col_i + 1;
+    end while;
+
+    rows := EmptyRows();
+    while true do
+        rc := RawSqliteStep(stmt);
+        if rc = SQLITE_ROW_CODE then
+            SetLength(cells, 0);
+            col_i := 0;
+            while col_i < col_cnt do
+                cells.Push(DbCell(col_name: cols[col_i], val: ReadSqliteColumnValue(stmt, CInt(col_i))));
+                col_i := col_i + 1;
+            end while;
+            rows.Push(DbRow(cells: cells));
+        else if rc = SQLITE_DONE_CODE then
+            break;
+        else
+            err_s := SqliteLastError(db.handle);
+            RawSqliteFinalize(stmt);
+            return Err(err_s);
+        end if;
+    end while;
+
+    RawSqliteFinalize(stmt);
+    return Ok(DbQueryResult(
+        columns: cols,
+        rows: rows,
+        affected_rows: Int64(RawSqliteChanges(db.handle)),
+        last_insert_id: RawSqliteLastInsertRowid(db.handle)
+    ));
+end SqliteRunStatement;
+
+function SqliteExec(borrow db: SqliteDb; borrow sql: String; borrow params: array of DbValue) return Result<DbQueryResult, String> is
+begin
+    return SqliteRunStatement(borrow db, borrow sql, borrow params);
+end SqliteExec;
+
+function SqliteQuery(borrow db: SqliteDb; borrow sql: String; borrow params: array of DbValue) return Result<DbQueryResult, String> is
+begin
+    return SqliteRunStatement(borrow db, borrow sql, borrow params);
+end SqliteQuery;
+
+function SqliteExecCmd(borrow db: SqliteDb; borrow cmd: SqlCommand) return Result<DbQueryResult, String> is
+begin
+    return SqliteRunStatement(borrow db, borrow cmd.sql, borrow cmd.params);
+end SqliteExecCmd;
+
+function SqliteQueryCmd(borrow db: SqliteDb; borrow cmd: SqlCommand) return Result<DbQueryResult, String> is
+begin
+    return SqliteRunStatement(borrow db, borrow cmd.sql, borrow cmd.params);
+end SqliteQueryCmd;
+
+function SqliteBegin(mut borrow db: SqliteDb) return Result<Bool, String> is
+var
+    sql: String;
+    r: Result<DbQueryResult, String>;
+begin
+    if db.tx_depth = 0 then
+        sql := "BEGIN IMMEDIATE";
+    else
+        sql := "SAVEPOINT zephyr_sp_" + IntToStr(db.tx_depth);
+    end if;
+    r := SqliteExec(borrow db, borrow sql, borrow EmptyParams());
+    if r.is_err then
+        return Err(r.error);
+    end if;
+    db.tx_depth := db.tx_depth + 1;
+    return Ok(true);
+end SqliteBegin;
+
+function SqliteCommit(mut borrow db: SqliteDb) return Result<Bool, String> is
+var
+    sql: String;
+    r: Result<DbQueryResult, String>;
+begin
+    if db.tx_depth <= 0 then
+        return Err("No active SQLite transaction");
+    end if;
+    if db.tx_depth = 1 then
+        sql := "COMMIT";
+    else
+        sql := "RELEASE SAVEPOINT zephyr_sp_" + IntToStr(db.tx_depth - 1);
+    end if;
+    r := SqliteExec(borrow db, borrow sql, borrow EmptyParams());
+    if r.is_err then
+        return Err(r.error);
+    end if;
+    db.tx_depth := db.tx_depth - 1;
+    return Ok(true);
+end SqliteCommit;
+
+function SqliteRollback(mut borrow db: SqliteDb) return Result<Bool, String> is
+var
+    sql: String;
+    r: Result<DbQueryResult, String>;
+begin
+    if db.tx_depth <= 0 then
+        return Err("No active SQLite transaction");
+    end if;
+    if db.tx_depth = 1 then
+        sql := "ROLLBACK";
+    else
+        sql := "ROLLBACK TO SAVEPOINT zephyr_sp_" + IntToStr(db.tx_depth - 1);
+    end if;
+    r := SqliteExec(borrow db, borrow sql, borrow EmptyParams());
+    if r.is_err then
+        return Err(r.error);
+    end if;
+    db.tx_depth := db.tx_depth - 1;
+    return Ok(true);
+end SqliteRollback;
+
+function NewSqlitePool(borrow path: String; max_conns: Int32) return SqlitePool is
+var
+    idle_arr: array of SqliteDb;
+    mc: Int32;
+begin
+    SetLength(idle_arr, 0);
+    mc := max_conns;
+    if mc <= 0 then
+        mc := 4;
+    end if;
+    return SqlitePool(
+        lock: Sync.NewMutex(),
+        path: path,
+        max_conns: mc,
+        idle: idle_arr,
+        total_created: 0
+    );
+end NewSqlitePool;
+
+function SqlitePoolAcquire(mut borrow pool: SqlitePool) return Result<SqliteDb, String> is
+var
+    n: Int32;
+    db: SqliteDb;
+    opened: Result<SqliteDb, String>;
+begin
+    Sync.MutexLock(mut borrow pool.lock);
+    n := Int32(Length(pool.idle));
+    if n > 0 then
+        db := pool.idle[n - 1];
+        SetLength(pool.idle, n - 1);
+        Sync.MutexUnlock(mut borrow pool.lock);
+        return Ok(db);
+    end if;
+    pool.total_created := pool.total_created + 1;
+    Sync.MutexUnlock(mut borrow pool.lock);
+
+    opened := SqliteOpen(borrow pool.path);
+    if opened.is_err then
+        Sync.MutexLock(mut borrow pool.lock);
+        if pool.total_created > 0 then
+            pool.total_created := pool.total_created - 1;
+        end if;
+        Sync.MutexUnlock(mut borrow pool.lock);
+        return Err(opened.error);
+    end if;
+    return Ok(opened.value);
+end SqlitePoolAcquire;
+
+procedure SqlitePoolRelease(mut borrow pool: SqlitePool; mut borrow db: SqliteDb) is
+var
+    rb_res: Result<Bool, String>;
+    should_keep: Bool;
+begin
+    if (not db.is_open) or (db.handle = nil) then
+        return;
+    end if;
+    while db.tx_depth > 0 do
+        rb_res := SqliteRollback(mut borrow db);
+        if rb_res.is_err then
+            break;
+        end if;
+    end while;
+
+    Sync.MutexLock(mut borrow pool.lock);
+    should_keep := Int32(Length(pool.idle)) < pool.max_conns;
+    if should_keep then
+        pool.idle.Push(db);
+    end if;
+    Sync.MutexUnlock(mut borrow pool.lock);
+
+    if not should_keep then
+        SqliteClose(mut borrow db);
+    end if;
+end SqlitePoolRelease;
+
+procedure SqlitePoolDestroy(mut borrow pool: SqlitePool) is
+var
+    i, n: Int32;
+begin
+    Sync.MutexLock(mut borrow pool.lock);
+    n := Int32(Length(pool.idle));
+    i := 0;
+    while i < n do
+        SqliteClose(mut borrow pool.idle[i]);
+        i := i + 1;
+    end while;
+    SetLength(pool.idle, 0);
+    Sync.MutexUnlock(mut borrow pool.lock);
+    Sync.MutexDestroy(mut borrow pool.lock);
+end SqlitePoolDestroy;
+
+end ZephyrSqlite.

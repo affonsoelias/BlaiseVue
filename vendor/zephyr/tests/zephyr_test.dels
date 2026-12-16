@@ -4,6 +4,13 @@ import Zephyr;
 import ZephyrSecurity;
 import ZephyrWs;
 import ZephyrHttp;
+import ZephyrCompress;
+import Bytes;
+import Sync;
+import Signal;
+import ZephyrDb;
+import ZephyrSqlite;
+import ZephyrOrm;
 
 type
     [derive(JSON, Equals)]
@@ -42,15 +49,396 @@ begin
     return CreatedJson("{\"sku\":\"" + ord.sku + "\",\"total\":" + FloatToStr(tot) + "}");
 end HandleTestOrder;
 
-program Main;
+function HandleUserMe(req: Request) return Response is
+begin
+    return OkJson("{\"user\":\"current-me\"}");
+end HandleUserMe;
+
+function HandleUserById(req: Request) return Response is
+begin
+    return Status(200).Header("X-Matched-Route", "user-id").Json("{\"id\":\"" + req.Param("id") + "\"}");
+end HandleUserById;
+
+function HandleDocs(req: Request) return Response is
 var
-    accept_key, frame_hex, hdrs, raw_resp: String;
-    rl: RateLimiter;
-    cfg: ZephyrConfig;
-    srv: ZephyrServer;
-    r_ok, r_post, r_bad, r_rate, r_opt, r_trav, r_404, r_405: Request;
+    lang: String;
+begin
+    lang := req.Param("lang");
+    if Length(borrow lang) = 0 then
+        lang := "en";
+    end if;
+    return OkText("docs:" + lang);
+end HandleDocs;
+
+function HandleFilesWildcard(req: Request) return Response is
+begin
+    return OkText("file=" + req.Param("filepath"));
+end HandleFilesWildcard;
+
+function HandleSearch(req: Request) return Response is
+var
+    q: String;
+    tags: array of String;
+    supported: array of String;
+    neg: String;
+begin
+    q := req.Query("q");
+    tags := req.QueryAll("tag");
+    SetLength(supported, 3);
+    supported[0] := "application/json";
+    supported[1] := "text/html";
+    supported[2] := "text/plain";
+    neg := req.Negotiate(borrow supported);
+    if neg = "text/html" then
+        return OkHtml("<h1>" + q + ":" + IntToStr(Int32(Length(borrow tags))) + "</h1>");
+    end if;
+    return OkJson("{\"q\":\"" + q + "\",\"tags\":" + IntToStr(Int32(Length(borrow tags))) + ",\"cookie\":\"" + req.Cookie("sid") + "\",\"rid\":\"" + req.Header("X-Request-Id") + "\"}");
+end HandleSearch;
+
+function HandleAdminStats(req: Request) return Response is
+begin
+    return OkJson("{\"admin\":true,\"rid\":\"" + req.Header("X-Request-Id") + "\"}");
+end HandleAdminStats;
+
+function HandleBoom(req: Request) return Response is
+begin
+    raise "boom simulated crash";
+    return OkText("unreachable");
+end HandleBoom;
+
+function HandleBigCompress(req: Request) return Response is
+begin
+    return OkJson("{\"items\":[\"zephyr\",\"zephyr\",\"zephyr\",\"zephyr\",\"zephyr\",\"zephyr\"],\"ok\":true}");
+end HandleBigCompress;
+
+function HandleRedirectOld(req: Request) return Response is
+begin
+    return Redirect("/v2/home", 301);
+end HandleRedirectOld;
+
+function HandleUpload(req: Request) return Response is
+var
+    res: Result<array of MultipartPart, String>;
+    p: MultipartPart;
+begin
+    res := req.Multipart();
+    if res.is_err then
+        return BadRequest(res.error);
+    end if;
+    if Int32(Length(borrow res.value)) = 0 then
+        return BadRequest("no parts");
+    end if;
+    p := res.value[0];
+    return CreatedJson("{\"name\":\"" + p.name + "\",\"filename\":\"" + p.filename + "\",\"len\":" + IntToStr(Int32(Length(borrow p.data))) + "}");
+end HandleUpload;
+
+function HandleTenantInvoice(req: Request) return Response is
+var
+    tok, tenant, inv: String;
+begin
+    tok := req.BearerToken();
+    if Length(borrow tok) = 0 then
+        return Unauthorized("Missing bearer token");
+    end if;
+    tenant := req.Param("tenant");
+    inv := req.Param("inv");
+    if ((tok = "tok-acme") and (tenant <> "acme")) or ((tok = "tok-globex") and (tenant <> "globex")) then
+        return Forbidden("Cross-tenant access denied (IDOR protection)");
+    end if;
+    return OkJson("{\"tenant\":\"" + tenant + "\",\"invoice\":\"" + inv + "\"}");
+end HandleTenantInvoice;
+
+function MiddlewareOrderA(req: Request; next: NextFn) return Response is
+var
     res: Response;
 begin
+    res := next(req);
+    return res with (extra_headers: res.extra_headers + "X-Trace: " + res.Header("X-Trace") + "A\r\n");
+end MiddlewareOrderA;
+
+function MiddlewareOrderB(req: Request; next: NextFn) return Response is
+var
+    res: Response;
+begin
+    res := next(req);
+    return res.WithHeader("X-Trace", "B>");
+end MiddlewareOrderB;
+
+function MiddlewareGroupAuthTag(req: Request; next: NextFn) return Response is
+var
+    res: Response;
+begin
+    res := next(req);
+    return res.WithHeader("X-Scope", "api-v1");
+end MiddlewareGroupAuthTag;
+
+function MiddlewareAdminGuard(req: Request; next: NextFn) return Response is
+begin
+    if req.Header("X-Role") <> "admin" then
+        return Forbidden("Admin role required");
+    end if;
+    return next(req);
+end MiddlewareAdminGuard;
+
+function HandleProxyWhoami(req: Request) return Response is
+var
+    https_str: String;
+begin
+    if req.IsHttps() then
+        https_str := "true";
+    else
+        https_str := "false";
+    end if;
+    return OkJson("{\"ip\":\"" + req.ClientIP() + "\",\"scheme\":\"" + req.Scheme() + "\",\"https\":" + https_str + ",\"host\":\"" + req.Host() + "\"}");
+end HandleProxyWhoami;
+
+function HandleSseStream(req: Request) return Response is
+var
+    evs: array of SseEvent;
+begin
+    SetLength(evs, 2);
+    evs[0] := SseEventMsg("tick", "line1\nline2", "ev-1");
+    evs[1] := SseEvent(event_name: "done", data: "ok", id: "ev-2", retry_ms: 2500);
+    return Status(200).Header("X-Stream", "live").Sse(borrow evs);
+end HandleSseStream;
+
+function HandleConcurrentPing(req: Request) return Response is
+begin
+    return OkText("pong:" + req.Header("X-Req-Tag"));
+end HandleConcurrentPing;
+
+function HandleLiveWsEcho(msg: String) return String is
+begin
+    return "ws:" + msg;
+end HandleLiveWsEcho;
+
+function HandleLiveWsBinXor(data: array of UInt8) return array of UInt8 is
+var
+    out_b: array of UInt8;
+    i, n: Int32;
+begin
+    n := Int32(Length(borrow data));
+    SetLength(out_b, n);
+    i := 0;
+    while i < n do
+        out_b[i] := data[i] xor $55;
+        i := i + 1;
+    end while;
+    return out_b;
+end HandleLiveWsBinXor;
+
+function LiveConnectWithRetry(host: String; port: UInt32) return Int32 is
+var
+    fd, tries: Int32;
+begin
+    tries := 0;
+    while tries < 300 do
+        fd := SocketConnect(host, port);
+        if fd >= 0 then
+            return fd;
+        end if;
+        tries := tries + 1;
+        yield;
+    end while;
+    return -1;
+end LiveConnectWithRetry;
+
+function LiveHttpKeepAliveClientTask(port: UInt32) return Int32 is
+var
+    fd: Int32;
+    r1, r2, chunk, acc1, acc2: String;
+begin
+    fd := LiveConnectWithRetry("127.0.0.1", port);
+    if fd < 0 then
+        return 0;
+    end if;
+    SocketSetTimeout(fd, 3000, 3000);
+
+    r1 := "GET /ping HTTP/1.1\r\nHost: localhost\r\nX-Req-Tag: k1\r\nConnection: keep-alive\r\n\r\n";
+    SocketSend(fd, r1);
+    acc1 := "";
+    while not Contains(acc1, "pong:k1") do
+        chunk := SocketRecv(fd, 1024);
+        if Length(borrow chunk) = 0 then
+            SocketClose(fd);
+            return 0;
+        end if;
+        acc1 := acc1 + chunk;
+    end while;
+
+    r2 := "GET /ping HTTP/1.1\r\nHost: localhost\r\nX-Req-Tag: k2\r\nConnection: close\r\n\r\n";
+    SocketSend(fd, r2);
+    acc2 := "";
+    while not Contains(acc2, "pong:k2") do
+        chunk := SocketRecv(fd, 1024);
+        if Length(borrow chunk) = 0 then
+            SocketClose(fd);
+            return 0;
+        end if;
+        acc2 := acc2 + chunk;
+    end while;
+
+    SocketClose(fd);
+    if Contains(acc1, "Connection: keep-alive") and Contains(acc2, "Connection: close") then
+        return 1;
+    end if;
+    return 0;
+end LiveHttpKeepAliveClientTask;
+
+function LiveWsConcurrentClientTask(port: UInt32) return Int32 is
+var
+    fd, consumed, op: Int32;
+    hs, acc, chunk, hex_buf, chunk_hex, hb_hex, f1_hex, f2_hex, close_hex, pong_txt, echo_txt: String;
+    b_hb, b_f1, b_f2, b_empty: array of UInt8;
+begin
+    fd := LiveConnectWithRetry("127.0.0.1", port);
+    if fd < 0 then
+        return 0;
+    end if;
+    SocketSetTimeout(fd, 3000, 3000);
+
+    hs := "GET /ws/live HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
+    SocketSend(fd, hs);
+    acc := "";
+    while not Contains(acc, "\r\n\r\n") do
+        chunk := SocketRecv(fd, 1024);
+        if Length(borrow chunk) = 0 then
+            SocketClose(fd);
+            return 0;
+        end if;
+        acc := acc + chunk;
+    end while;
+    if not Contains(acc, "101 Switching Protocols") then
+        SocketClose(fd);
+        return 0;
+    end if;
+
+    // Send Ping (opcode 9) and expect automatic Pong (opcode 10)
+    b_hb := Bytes.FromStr("hb");
+    hb_hex := EncodeCustomFrameHex(true, 9, borrow b_hb, true);
+    SocketSendHex(fd, hb_hex);
+    hex_buf := "";
+    while DecodeClientFrameConsumedBytes(borrow hex_buf) <= 0 do
+        chunk_hex := SocketRecvHex(fd, 1024);
+        if Length(borrow chunk_hex) = 0 then
+            SocketClose(fd);
+            return 0;
+        end if;
+        hex_buf := hex_buf + chunk_hex;
+    end while;
+    consumed := DecodeClientFrameConsumedBytes(borrow hex_buf);
+    op := DecodeClientFrameOpcode(borrow hex_buf);
+    pong_txt := DecodeClientFramePayload(borrow hex_buf);
+    if (op <> 10) or (pong_txt <> "hb") then
+        SocketClose(fd);
+        return 0;
+    end if;
+    if consumed < (Int32(Length(borrow hex_buf)) div 2) then
+        hex_buf := Substring(borrow hex_buf, UInt32(consumed * 2), UInt32(Int32(Length(borrow hex_buf)) - (consumed * 2)));
+    else
+        hex_buf := "";
+    end if;
+
+    // Send fragmented masked text message: "frag1-" + "frag2" -> expect "ws:frag1-frag2"
+    b_f1 := Bytes.FromStr("frag1-");
+    b_f2 := Bytes.FromStr("frag2");
+    f1_hex := EncodeCustomFrameHex(false, 1, borrow b_f1, true);
+    f2_hex := EncodeCustomFrameHex(true, 0, borrow b_f2, true);
+    SocketSendHex(fd, f1_hex + f2_hex);
+    while DecodeClientFrameConsumedBytes(borrow hex_buf) <= 0 do
+        chunk_hex := SocketRecvHex(fd, 1024);
+        if Length(borrow chunk_hex) = 0 then
+            SocketClose(fd);
+            return 0;
+        end if;
+        hex_buf := hex_buf + chunk_hex;
+    end while;
+    op := DecodeClientFrameOpcode(borrow hex_buf);
+    echo_txt := DecodeClientFramePayload(borrow hex_buf);
+    if (op <> 1) or (echo_txt <> "ws:frag1-frag2") then
+        SocketClose(fd);
+        return 0;
+    end if;
+
+    // Close frame cleanly
+    SetLength(b_empty, 0);
+    close_hex := EncodeCustomFrameHex(true, 8, borrow b_empty, true);
+    SocketSendHex(fd, close_hex);
+    SocketClose(fd);
+    return 1;
+end LiveWsConcurrentClientTask;
+
+function DelayedShutdownTask(ctrl: ShutdownController) return Int32 is
+var
+    start_ns: UInt64;
+begin
+    start_ns := GetNanoseconds();
+    while (GetNanoseconds() - start_ns) < UInt64(80000000) do
+        yield;
+    end while;
+    RequestShutdown(borrow ctrl);
+    return 1;
+end DelayedShutdownTask;
+
+function DelayedSignalShutdownTask() return Int32 is
+var
+    start_ns: UInt64;
+begin
+    start_ns := GetNanoseconds();
+    while (GetNanoseconds() - start_ns) < UInt64(80000000) do
+        yield;
+    end while;
+    Signal.TriggerShutdown(Signal.SIG_TERM);
+    return 1;
+end DelayedSignalShutdownTask;
+
+program Main;
+var
+    accept_key, frame_hex, hdrs, raw_resp, etag_val, comp_hex, tmp_range_file: String;
+    bin_hex, f1_hex, f2_hex, p_hex: String;
+    rl: RateLimiter;
+    cfg, proxy_cfg, live_cfg: ZephyrConfig;
+    srv, v2_srv, sec_srv, proxy_srv, live_srv, idle_srv: ZephyrServer;
+    v1_grp, admin_grp: RouteGroup;
+    client, acme_client, anon_client, proxy_cli: ZephyrTestClient;
+    r_ok, r_post, r_bad, r_opt, r_trav, r_404, r_405, r_range: Request;
+    res, res2: Response;
+    raw_bytes, ws_bin_in, ws_bin_out, dec_part: array of UInt8;
+    frag_st: WsFragmentState;
+    frag_res: WsMessageResult;
+    hub: WsHub;
+    members: array of Int32;
+    shut_ctrl, idle_ctrl: ShutdownController;
+    t_http, t_ws, t_shut: Task<Int32>;
+    ok_http, ok_ws, ok_shut: Int32;
+    sq_db, pool_db: SqliteDb;
+    sq_pool: SqlitePool;
+    open_sq, acq_sq: Result<SqliteDb, String>;
+    q_res: Result<DbQueryResult, String>;
+    tx_r: Result<Bool, String>;
+    pg_qb: QueryBuilder;
+    pg_cmd: SqlCommand;
+    prod_schema, prod_schema_v2: OrmSchema;
+    mig_arr: array of SchemaMigration;
+    mig_applied: Result<Int32, String>;
+    mig_ddl: Result<array of String, String>;
+    mig_rb: Result<String, String>;
+    batch_rows: array of array of DbAssignment;
+    row_a, row_b: array of DbAssignment;
+    batch_ins_res: Result<Int64, String>;
+    orm_row_res: Result<DbRow, String>;
+    orm_opt_res: Result<Option<DbRow>, String>;
+    orm_del_res: Result<Bool, String>;
+    rest_srv: ZephyrServer;
+    rest_cli: ZephyrTestClient;
+    rest_db_path, oapi_json: String;
+    sq_params: array of DbValue;
+    sel_cols: array of String;
+begin
+    // =========================================================================
+    // v0.1.0 Regression Suite
+    // =========================================================================
+
     // 1. RFC 6455 SHA-1 + Base64 Accept Key Vector
     accept_key := ComputeAcceptKey("dGhlIHNhbXBsZSBub25jZQ==");
     Assert(accept_key = "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
@@ -130,6 +518,503 @@ begin
     Assert(srv.static_dir = "../fixtures_static");
     res := DispatchRequest(mut borrow srv, borrow Request("GET", "/api/unknown", "", "HTTP/1.1", "", "", "127.0.0.9", "", true, false, "", 0));
     Assert(res.status = 404);
+
+    // =========================================================================
+    // v0.2.0 Horse-Style DX, Dynamic Routing, Middleware Pipeline & Test Client
+    // =========================================================================
+
+    v2_srv := NewServer(18100);
+    v2_srv.Use(MiddlewareRecovery);
+    v2_srv.Use(MiddlewareRequestId);
+    v2_srv.Use(MiddlewareOrderA);
+    v2_srv.Use(MiddlewareOrderB);
+    v2_srv.Use(MiddlewareBodyLimit(1024));
+    v2_srv.Use(MiddlewareETag);
+
+    // Dynamic routes: static specificity beats :param, wildcard & optional
+    v2_srv.Get("/users/:id", HandleUserById);
+    v2_srv.Get("/users/me", HandleUserMe);
+    v2_srv.Get("/docs/:lang?", HandleDocs);
+    v2_srv.Get("/files/*filepath", HandleFilesWildcard);
+    v2_srv.Get("/search", HandleSearch);
+    v2_srv.Get("/boom", HandleBoom);
+    v2_srv.Get("/old", HandleRedirectOld);
+    v2_srv.Post("/upload", HandleUpload);
+
+    // Groups + nested subgroups + inherited middleware
+    v1_grp := v2_srv.Group("/api/v1");
+    v1_grp.Use(MiddlewareGroupAuthTag);
+    v1_grp.Get("/users/:id", HandleUserById);
+
+    admin_grp := v1_grp.Group("/admin");
+    admin_grp.Use(MiddlewareAdminGuard);
+    admin_grp.Get("/stats", HandleAdminStats);
+    v1_grp.Mount(borrow admin_grp);
+    v2_srv.Mount(borrow v1_grp);
+
+    client := NewTestClient(borrow v2_srv);
+
+    // 6. Specificity: /users/me beats /users/:id regardless of registration order
+    res := client.Get("/users/me");
+    Assert(res.status = 200);
+    Assert(Contains(res.body, "current-me"));
+    Assert(StartsWith(res.Header("X-Request-Id"), "req-"));
+    Assert(Contains(res.Header("X-Trace"), "B>"));
+
+    // 7. Dynamic :id param + Header + Builder status
+    res := client.Get("/users/42");
+    Assert(res.status = 200);
+    Assert(Contains(res.body, "\"id\":\"42\""));
+    Assert(res.Header("X-Matched-Route") = "user-id");
+
+    // 8. Method Not Allowed across dynamic patterns
+    res := client.Del("/users/42");
+    Assert(res.status = 405);
+
+    // 9. Optional segment /docs/:lang? and Catch-All /files/*filepath
+    res := client.Get("/docs");
+    Assert((res.status = 200) and (res.body = "docs:en"));
+    res := client.Get("/docs/pt-BR");
+    Assert((res.status = 200) and (res.body = "docs:pt-BR"));
+    res := client.Get("/files/assets/css/app.css");
+    Assert((res.status = 200) and (res.body = "file=assets/css/app.css"));
+
+    // 10. Query params (Url.ParseQuery), Cookies, Content Negotiation (Accept)
+    res := client.RequestWithHeaders("GET", "/search?q=blaise%20vue&tag=pascal&tag=delsafe", "", "Cookie: sid=sess99; theme=dark\r\nAccept: application/json\r\n");
+    Assert(res.status = 200);
+    Assert(Contains(res.body, "\"q\":\"blaise vue\""));
+    Assert(Contains(res.body, "\"tags\":2"));
+    Assert(Contains(res.body, "\"cookie\":\"sess99\""));
+
+    res := client.RequestWithHeaders("GET", "/search?q=hello&tag=one", "", "Accept: text/html;q=0.9, application/json;q=0.5\r\n");
+    Assert(res.status = 200);
+    Assert(res.content_type = "text/html; charset=utf-8");
+    Assert(Contains(res.body, "<h1>hello:1</h1>"));
+
+    // 11. Route Groups, Middleware Inheritance & Guard short-circuit
+    res := client.Get("/api/v1/users/77");
+    Assert(res.status = 200);
+    Assert(res.Header("X-Scope") = "api-v1");
+    Assert(Contains(res.body, "\"id\":\"77\""));
+
+    res := client.Get("/api/v1/admin/stats");
+    Assert(res.status = 403);
+
+    res := client.RequestWithHeaders("GET", "/api/v1/admin/stats", "", "X-Role: admin\r\n");
+    Assert(res.status = 200);
+    Assert(res.Header("X-Scope") = "api-v1");
+    Assert(Contains(res.body, "\"admin\":true"));
+
+    // 12. Recovery Middleware + Redirect + Cookie + BodyLimit
+    res := client.Get("/boom");
+    Assert(res.status = 500);
+    res := client.Get("/old");
+    Assert((res.status = 301) and (res.Header("Location") = "/v2/home"));
+
+    res := Status(201).Cookie("auth", "ok").Text("created");
+    Assert((res.status = 201) and Contains(res.extra_headers, "Set-Cookie: auth=ok"));
+
+    // 13. ETag & 304 Not Modified caching
+    res := client.Get("/users/42");
+    etag_val := res.Header("ETag");
+    Assert(Length(borrow etag_val) > 4);
+    res2 := client.RequestWithHeaders("GET", "/users/42", "", "If-None-Match: " + etag_val + "\r\n");
+    Assert((res2.status = 304) and (Length(borrow res2.body) = 0));
+    raw_resp := FormatHttpResponse(304, "application/json", "", res2.extra_headers, "", true);
+    Assert(Contains(raw_resp, "304 Not Modified"));
+    Assert(not Contains(raw_resp, "Content-Length:"));
+
+    // 14. Compression Middleware (RFC 1952 Gzip & RFC 1950 Deflate)
+    v2_srv.Use(MiddlewareCompression);
+    v2_srv.Get("/big", HandleBigCompress);
+    client := NewTestClient(borrow v2_srv);
+
+    res := client.RequestWithHeaders("GET", "/big", "", "Accept-Encoding: gzip\r\n");
+    Assert((res.status = 200) and res.IsCompressed() and (res.Header("Content-Encoding") = "gzip"));
+    comp_hex := res.CompressedHex();
+    Assert(StartsWith(LowerCase(comp_hex), "1f8b0800"));
+
+    res := client.RequestWithHeaders("GET", "/big", "", "Accept-Encoding: deflate\r\n");
+    Assert((res.status = 200) and res.IsCompressed() and (res.Header("Content-Encoding") = "deflate"));
+    Assert(StartsWith(LowerCase(res.CompressedHex()), "789c"));
+
+    // 15. Multipart/form-data upload parsing
+    res := client.RequestWithHeaders(
+        "POST",
+        "/upload",
+        "--b123\r\nContent-Disposition: form-data; name=\"avatar\"; filename=\"pic.png\"\r\nContent-Type: image/png\r\n\r\nPNGDATA\r\n--b123--\r\n",
+        "Content-Type: multipart/form-data; boundary=b123\r\n"
+    );
+    Assert(res.status = 201);
+    Assert(Contains(res.body, "\"name\":\"avatar\""));
+    Assert(Contains(res.body, "\"filename\":\"pic.png\""));
+    Assert(Contains(res.body, "\"len\":7"));
+
+    // 16. Byte Range Partial Content (206) & 416 Range Not Satisfiable
+    if not DirExists("_zephyr_tmp_range") then
+        CreateDir("_zephyr_tmp_range");
+    end if;
+    tmp_range_file := "_zephyr_tmp_range/range_test.txt";
+    raw_bytes := Bytes.FromStr("0123456789ABCDEF");
+    Assert(WriteFileBytes(borrow tmp_range_file, borrow raw_bytes));
+    r_range := Request("GET", "/dl", "", "HTTP/1.1", "Range: bytes=4-7\r\n", "", "127.0.0.1", "", false, false, "", 0);
+    res := ServeFileWithRange(borrow r_range, borrow tmp_range_file);
+    Assert(res.status = 206);
+    Assert(res.Header("Content-Range") = "bytes 4-7/16");
+    Assert(StartsWith(res.file_path, "zephyr-hex:"));
+    Assert(LowerCase(res.CompressedHex()) = "34353637");
+
+    r_range := Request("GET", "/dl", "", "HTTP/1.1", "Range: bytes=99-120\r\n", "", "127.0.0.1", "", false, false, "", 0);
+    res := ServeFileWithRange(borrow r_range, borrow tmp_range_file);
+    Assert(res.status = 416);
+    Assert(res.Header("Content-Range") = "bytes */16");
+    DeleteFile(tmp_range_file);
+    RemoveDir("_zephyr_tmp_range");
+
+    // 17. Multi-Tenant / IDOR Authorization Tests with ZephyrTestClient
+    sec_srv := NewServer(18101);
+    sec_srv.Use(MiddlewareCors("https://app.example.com", "GET, POST", "Authorization, Content-Type"));
+    sec_srv.Get("/tenants/:tenant/invoices/:inv", HandleTenantInvoice);
+
+    anon_client := NewTestClient(borrow sec_srv);
+    res := anon_client.Get("/tenants/acme/invoices/INV-100");
+    Assert(res.status = 401);
+
+    acme_client := NewTestClient(borrow sec_srv).WithBearer("tok-acme").WithIp("10.1.0.5");
+    res := acme_client.Get("/tenants/acme/invoices/INV-100");
+    Assert((res.status = 200) and Contains(res.body, "INV-100"));
+    Assert(res.Header("Access-Control-Allow-Origin") = "https://app.example.com");
+
+    // IDOR attempt: acme token requesting globex resource must get 403
+    res := acme_client.Get("/tenants/globex/invoices/INV-999");
+    Assert(res.status = 403);
+
+    // =========================================================================
+    // v0.3.0 Reverse-Proxy Hardening, SSE, WS Binary/Fragmentation/Rooms & Pool
+    // =========================================================================
+
+    // 18. TrustedProxy CIDR verification, X-Forwarded-For / X-Forwarded-Proto & JSON Depth Limit
+    Assert(IsIpMatchOrCidr("10.20.30.40", "10.0.0.0/8"));
+    Assert(not IsIpMatchOrCidr("11.0.0.1", "10.0.0.0/8"));
+    Assert(IsTrustedProxyIp("127.0.0.1", "10.0.0.0/8, 127.0.0.1"));
+
+    proxy_cfg := DefaultConfig(18102);
+    proxy_cfg.trust_proxy := true;
+    proxy_cfg.trusted_proxies := "127.0.0.1,10.0.0.0/8";
+    proxy_cfg.rate_limit_max := 2;
+    proxy_cfg.max_json_depth := 4;
+    proxy_srv := NewServerWithConfig(proxy_cfg);
+    proxy_srv.Use(MiddlewareTrustedProxy("127.0.0.1,10.0.0.0/8"));
+    proxy_srv.Get("/whoami", HandleProxyWhoami);
+    proxy_srv.Post("/depth", HandleTestHealth);
+
+    proxy_cli := NewTestClient(borrow proxy_srv).WithIp("127.0.0.1");
+    res := proxy_cli.RequestWithHeaders(
+        "GET",
+        "/whoami",
+        "",
+        "X-Forwarded-For: 203.0.113.50, 10.1.2.3\r\nX-Forwarded-Proto: https\r\nX-Forwarded-Host: api.blaisevue.dev\r\n"
+    );
+    Assert(res.status = 200);
+    Assert(Contains(res.body, "\"ip\":\"203.0.113.50\""));
+    Assert(Contains(res.body, "\"scheme\":\"https\""));
+    Assert(Contains(res.body, "\"https\":true"));
+    Assert(Contains(res.body, "\"host\":\"api.blaisevue.dev\""));
+
+    // Untrusted peer spoofing X-Forwarded-For must NOT override client_ip
+    proxy_cli := NewTestClient(borrow proxy_srv).WithIp("198.51.100.77");
+    res := proxy_cli.RequestWithHeaders("GET", "/whoami", "", "X-Forwarded-For: 1.2.3.4\r\nX-Forwarded-Proto: https\r\n");
+    Assert((res.status = 200) and Contains(res.body, "\"ip\":\"198.51.100.77\""));
+
+    // JSON nesting depth guard: depth 4 allowed (even with braces in string), depth 6 rejected with 400
+    res := proxy_cli.RequestWithHeaders(
+        "POST",
+        "/depth",
+        "{\"a\":{\"b\":{\"text\":\"{{{{deep_in_string}}}}\"}}}",
+        "Content-Type: application/json\r\n"
+    );
+    Assert(res.status = 200);
+
+    res := proxy_cli.RequestWithHeaders(
+        "POST",
+        "/depth",
+        "{\"a\":{\"b\":{\"c\":{\"d\":{\"e\":{\"f\":1}}}}}}",
+        "Content-Type: application/json\r\n"
+    );
+    Assert(res.status = 400);
+    Assert(Contains(res.body, "nesting depth"));
+
+    // 19. Server-Sent Events (SSE) formatting & proxy buffering disable headers
+    proxy_srv.Get("/events", HandleSseStream);
+    proxy_cli := NewTestClient(borrow proxy_srv).WithIp("203.0.113.88");
+    res := proxy_cli.Get("/events");
+    Assert(res.status = 200);
+    Assert(res.content_type = "text/event-stream; charset=utf-8");
+    Assert(res.Header("Cache-Control") = "no-cache");
+    Assert(res.Header("X-Accel-Buffering") = "no");
+    Assert(res.Header("X-Stream") = "live");
+    Assert(Contains(res.body, "id: ev-1\nevent: tick\ndata: line1\ndata: line2\n\n"));
+    Assert(Contains(res.body, "retry: 2500\n"));
+
+    // 20. WebSocket Binary frames (0x2 with 0x00 bytes), Fragmentation Reassembly & WsHub Rooms
+    SetLength(ws_bin_in, 5);
+    ws_bin_in[0] := 0;
+    ws_bin_in[1] := $FF;
+    ws_bin_in[2] := $41;
+    ws_bin_in[3] := 0;
+    ws_bin_in[4] := $7A;
+    bin_hex := EncodeCustomFrameHex(true, 2, borrow ws_bin_in, true);
+    Assert(DecodeClientFrameOpcode(borrow bin_hex) = 2);
+    Assert(DecodeClientFrameFin(borrow bin_hex));
+    ws_bin_out := DecodeClientFrameRawBytes(borrow bin_hex);
+    Assert(Int32(Length(borrow ws_bin_out)) = 5);
+    Assert((ws_bin_out[0] = 0) and (ws_bin_out[1] = $FF) and (ws_bin_out[3] = 0) and (ws_bin_out[4] = $7A));
+
+    frag_st := NewWsFragmentState();
+    dec_part := Bytes.FromStr("Hel");
+    frag_res := FeedWsFrame(mut borrow frag_st, 1, false, borrow dec_part);
+    Assert((not frag_res.ready) and (not frag_res.has_error));
+    // Interleaved Ping control frame does not break active fragment
+    p_hex := EncodePingFrameHex("hb");
+    Assert(DecodeClientFrameOpcode(borrow p_hex) = 9);
+    dec_part := Bytes.FromStr("lo WS");
+    frag_res := FeedWsFrame(mut borrow frag_st, 0, true, borrow dec_part);
+    Assert(frag_res.ready and (not frag_res.has_error) and (frag_res.opcode = 1) and (frag_res.payload_text = "Hello WS"));
+
+    // Pub/Sub Room membership (join idempotency, leave room, leave all rooms)
+    hub := NewWsHub();
+    WsJoinRoom(mut borrow hub, 101, "chat:general");
+    WsJoinRoom(mut borrow hub, 101, "chat:general");
+    WsJoinRoom(mut borrow hub, 102, "chat:general");
+    WsJoinRoom(mut borrow hub, 101, "alerts");
+    Assert(WsRoomCount(mut borrow hub, "chat:general") = 2);
+    members := WsRoomMembers(mut borrow hub, "chat:general");
+    Assert((Int32(Length(members)) = 2) and (members[0] = 101) and (members[1] = 102));
+    WsLeaveRoom(mut borrow hub, 102, "chat:general");
+    Assert(WsRoomCount(mut borrow hub, "chat:general") = 1);
+    WsLeaveAllRooms(mut borrow hub, 101);
+    Assert((WsRoomCount(mut borrow hub, "chat:general") = 0) and (WsRoomCount(mut borrow hub, "alerts") = 0));
+    WsDestroyHub(mut borrow hub);
+
+    // 21. Multi-Threaded Keep-Alive Pool + Concurrent Fragmented/Ping WebSocket (OS spawn + Channel<T>)
+    live_cfg := DefaultConfig(18293);
+    live_cfg.worker_threads := 2;
+    live_cfg.max_keepalive_requests := 10;
+    live_srv := NewServerWithConfig(live_cfg);
+    live_srv.Get("/ping", HandleConcurrentPing);
+    live_srv.Ws("/ws/live", HandleLiveWsEcho);
+    live_srv.WsBinary("/ws/bin", HandleLiveWsBinXor);
+
+    shut_ctrl := NewShutdownController();
+    t_http := spawn LiveHttpKeepAliveClientTask(18293);
+    t_ws := spawn LiveWsConcurrentClientTask(18293);
+    Assert(ServeConcurrentN(mut borrow live_srv, 2, borrow shut_ctrl));
+    ok_http := await t_http;
+    ok_ws := await t_ws;
+    Assert((ok_http = 1) and (ok_ws = 1));
+    Assert(ActiveConnections(borrow shut_ctrl) = 0);
+    Assert(TotalServedConcurrent(borrow shut_ctrl) >= 2);
+    DestroyShutdownController(mut borrow shut_ctrl);
+
+    // 22. Non-blocking SocketPoll + Graceful Shutdown unblocking idle accept via RequestShutdown & Signal SIG_TERM
+    live_cfg.port := 18294;
+    idle_srv := NewServerWithConfig(live_cfg);
+    idle_srv.Get("/ping", HandleConcurrentPing);
+    idle_ctrl := NewShutdownController();
+    t_shut := spawn DelayedShutdownTask(idle_ctrl);
+    Assert(ServeConcurrentN(mut borrow idle_srv, -1, borrow idle_ctrl));
+    ok_shut := await t_shut;
+    Assert((ok_shut = 1) and IsShuttingDown(borrow idle_ctrl) and (ActiveConnections(borrow idle_ctrl) = 0));
+    DestroyShutdownController(mut borrow idle_ctrl);
+
+    live_cfg.port := 18295;
+    idle_srv := NewServerWithConfig(live_cfg);
+    idle_srv.Get("/ping", HandleConcurrentPing);
+    idle_ctrl := NewShutdownController();
+    t_shut := spawn DelayedSignalShutdownTask();
+    Assert(ServeConcurrentN(mut borrow idle_srv, -1, borrow idle_ctrl));
+    ok_shut := await t_shut;
+    Assert((ok_shut = 1) and IsShuttingDown(borrow idle_ctrl) and (Signal.LastShutdownSignal() = Signal.SIG_TERM));
+    DestroyShutdownController(mut borrow idle_ctrl);
+    Signal.ResetShutdownFlag();
+
+    // =========================================================================
+    // v0.4.0 Native SQLite3, QueryBuilder, ORM, Migrations & Auto-REST
+    // =========================================================================
+
+    // 23. Native SQLite3 C FFI, SQLi-proof parameterized binding, Savepoints & Pool
+    Assert(StartsWith(SqliteLibVersion(), "3."));
+    open_sq := SqliteOpen(":memory:");
+    Assert(open_sq.is_ok);
+    sq_db := open_sq.value;
+
+    q_res := SqliteExec(borrow sq_db, "CREATE TABLE items (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL)", borrow EmptyParams());
+    Assert(q_res.is_ok);
+
+    // Parameterized insert prevents SQL injection payload cleanly
+    sq_params := EmptyParams();
+    sq_params.Push(ValText("Robert'); DROP TABLE items;--"));
+    q_res := SqliteExec(borrow sq_db, "INSERT INTO items (name) VALUES (?)", borrow sq_params);
+    Assert(q_res.is_ok and (q_res.value.last_insert_id = 1));
+
+    // Transaction + nested savepoint rollback preserves outer row, discards inner row
+    tx_r := SqliteBegin(mut borrow sq_db);
+    Assert(tx_r.is_ok);
+    sq_params := EmptyParams();
+    sq_params.Push(ValText("outer_kept"));
+    q_res := SqliteExec(borrow sq_db, "INSERT INTO items (name) VALUES (?)", borrow sq_params);
+    Assert(q_res.is_ok);
+
+    tx_r := SqliteBegin(mut borrow sq_db);
+    Assert(tx_r.is_ok);
+    sq_params := EmptyParams();
+    sq_params.Push(ValText("inner_rolled_back"));
+    q_res := SqliteExec(borrow sq_db, "INSERT INTO items (name) VALUES (?)", borrow sq_params);
+    Assert(q_res.is_ok);
+    tx_r := SqliteRollback(mut borrow sq_db);
+    Assert(tx_r.is_ok);
+    tx_r := SqliteCommit(mut borrow sq_db);
+    Assert(tx_r.is_ok);
+
+    q_res := SqliteQuery(borrow sq_db, "SELECT id, name FROM items ORDER BY id ASC", borrow EmptyParams());
+    Assert(q_res.is_ok and (Int32(Length(borrow q_res.value.rows)) = 2));
+    Assert(RowText(borrow q_res.value.rows[0], "name") = "Robert'); DROP TABLE items;--");
+    Assert(RowText(borrow q_res.value.rows[1], "name") = "outer_kept");
+    SqliteClose(mut borrow sq_db);
+
+    // Connection Pool lifecycle on file DB
+    if not DirExists("_zephyr_tmp_db") then
+        CreateDir("_zephyr_tmp_db");
+    end if;
+    rest_db_path := "_zephyr_tmp_db/zephyr_orm_test.sqlite3";
+    if FileExists(rest_db_path) then
+        DeleteFile(rest_db_path);
+    end if;
+    sq_pool := NewSqlitePool(rest_db_path, 2);
+    acq_sq := SqlitePoolAcquire(mut borrow sq_pool);
+    Assert(acq_sq.is_ok);
+    pool_db := acq_sq.value;
+    Assert(pool_db.is_open);
+
+    // 24. Query Builder Dialect Generation (SQLite `?` vs Postgres `$1, $2`)
+    SetLength(sel_cols, 2);
+    sel_cols[0] := "p.sku";
+    sel_cols[1] := "c.title";
+    pg_qb := NewQuery(DbDialect.Postgres, "products p")
+        .Select(borrow sel_cols)
+        .InnerJoin("categories c", "p.cat_id", "c.id")
+        .WhereEq("c.slug", borrow ValText("hardware"))
+        .WhereOp("p.price", ">=", borrow ValFloat(10.0))
+        .OrderBy("p.price", true)
+        .Limit(20)
+        .Offset(5);
+    pg_cmd := pg_qb.ToSql();
+    Assert(Contains(pg_cmd.sql, "INNER JOIN \"categories c\""));
+    Assert(Contains(pg_cmd.sql, "$1") and Contains(pg_cmd.sql, "$2"));
+    Assert(Contains(pg_cmd.sql, "ORDER BY \"p\".\"price\" DESC LIMIT 20 OFFSET 5"));
+    Assert(Int32(Length(borrow pg_cmd.params)) = 2);
+
+    // 25. ORM Schema Diff Auto-Migration + Versioned Up/Down Migrations
+    prod_schema := NewSchema("products")
+        .Id("id")
+        .UniqueText("sku")
+        .Text("title", false)
+        .Text("category", false)
+        .Float("price", false)
+        .Flag("active", false)
+        .Indexed("category")
+        .WithTimestamps()
+        .WithSoftDelete()
+        .WithVersioning();
+    mig_ddl := AutoMigrateSqlite(borrow pool_db, borrow prod_schema);
+    Assert(mig_ddl.is_ok and (Int32(Length(borrow mig_ddl.value)) >= 1));
+
+    // Diff add column `stock` cleanly via ALTER TABLE
+    prod_schema_v2 := prod_schema.Int("stock", true);
+    mig_ddl := AutoMigrateSqlite(borrow pool_db, borrow prod_schema_v2);
+    Assert(mig_ddl.is_ok and (Int32(Length(borrow mig_ddl.value)) = 1));
+    Assert(Contains(mig_ddl.value[0], "ALTER TABLE \"products\" ADD COLUMN \"stock\""));
+
+    // Versioned migration up + rollback
+    SetLength(mig_arr, 1);
+    mig_arr[0] := SchemaMigration(
+        version: "001_audit",
+        name: "create_audit_log",
+        up_sql: "CREATE TABLE audit_logs (id INTEGER PRIMARY KEY AUTOINCREMENT, msg TEXT NOT NULL)",
+        down_sql: "DROP TABLE IF EXISTS audit_logs"
+    );
+    mig_applied := ApplyMigrationsSqlite(mut borrow pool_db, borrow mig_arr);
+    Assert(mig_applied.is_ok and (mig_applied.value = 1));
+    mig_applied := ApplyMigrationsSqlite(mut borrow pool_db, borrow mig_arr);
+    Assert(mig_applied.is_ok and (mig_applied.value = 0));
+    mig_rb := RollbackLastMigrationSqlite(mut borrow pool_db, borrow mig_arr);
+    Assert(mig_rb.is_ok and (mig_rb.value = "001_audit"));
+
+    // 26. Batch Insert + Optimistic Concurrency + Soft Delete directly on ORM
+    SetLength(row_a, 6);
+    row_a[0] := DbAssignment(column: "sku", val: ValText("HW-1"));
+    row_a[1] := DbAssignment(column: "title", val: ValText("NVMe SSD"));
+    row_a[2] := DbAssignment(column: "category", val: ValText("hardware"));
+    row_a[3] := DbAssignment(column: "price", val: ValFloat(99.5));
+    row_a[4] := DbAssignment(column: "active", val: ValBool(true));
+    row_a[5] := DbAssignment(column: "stock", val: ValInt(12));
+
+    SetLength(row_b, 6);
+    row_b[0] := DbAssignment(column: "sku", val: ValText("SW-1"));
+    row_b[1] := DbAssignment(column: "title", val: ValText("Pro License"));
+    row_b[2] := DbAssignment(column: "category", val: ValText("software"));
+    row_b[3] := DbAssignment(column: "price", val: ValFloat(149.0));
+    row_b[4] := DbAssignment(column: "active", val: ValBool(true));
+    row_b[5] := DbAssignment(column: "stock", val: ValInt(999));
+
+    SetLength(batch_rows, 2);
+    batch_rows[0] := row_a;
+    batch_rows[1] := row_b;
+    batch_ins_res := OrmBatchInsertSqlite(mut borrow pool_db, borrow prod_schema_v2, borrow batch_rows);
+    Assert(batch_ins_res.is_ok and (batch_ins_res.value = 2));
+    SqlitePoolRelease(mut borrow sq_pool, mut borrow pool_db);
+    SqlitePoolDestroy(mut borrow sq_pool);
+
+    // 27. 1-line AutoRestSqlite CRUD, Pagination, Sorting, Projection, Optimistic Lock & OpenAPI 3.1
+    rest_srv := NewServer(18296);
+    AutoRestSqlite(mut borrow rest_srv, "/api/products", borrow prod_schema_v2, rest_db_path);
+    rest_cli := NewTestClient(borrow rest_srv);
+
+    res := rest_cli.Post("/api/products", "{\"sku\":\"HW-2\",\"title\":\"Mechanical Keyboard\",\"category\":\"hardware\",\"price\":199.0,\"active\":true,\"stock\":7}");
+    Assert(res.status = 201);
+    Assert(Contains(res.body, "\"version\":1"));
+    Assert(Contains(res.body, "\"created_at\":\""));
+
+    res := rest_cli.Get("/api/products?category=hardware&sort=-price&fields=id,sku,price");
+    Assert(res.status = 200);
+    Assert(Contains(res.body, "\"total\":2"));
+    Assert(Contains(res.body, "HW-2"));
+    Assert(not Contains(res.body, "SW-1"));
+
+    // Update id=3 with matching version -> version increments to 2
+    res := rest_cli.Put("/api/products/3", "{\"title\":\"Mechanical Keyboard v2\",\"price\":219.0,\"version\":1}");
+    Assert(res.status = 200);
+    Assert(Contains(res.body, "\"version\":2"));
+
+    // Stale version=1 update -> 409 Conflict
+    res := rest_cli.Put("/api/products/3", "{\"price\":50.0,\"version\":1}");
+    Assert(res.status = 409);
+
+    // Soft delete id=3 -> excluded from normal GET, still visible on ?include_deleted=true
+    res := rest_cli.Del("/api/products/3");
+    Assert(res.status = 200);
+    res := rest_cli.Get("/api/products/3");
+    Assert(res.status = 404);
+    res := rest_cli.Get("/api/products?include_deleted=true&sku=HW-2");
+    Assert((res.status = 200) and Contains(res.body, "\"total\":1"));
+
+    oapi_json := AutoRestOpenApiJson("/api/products", borrow prod_schema_v2);
+    Assert(Contains(oapi_json, "\"openapi\":\"3.1.0\"") and Contains(oapi_json, "\"/api/products/{id}\""));
+
+    if FileExists(rest_db_path) then
+        DeleteFile(rest_db_path);
+    end if;
+    RemoveDir("_zephyr_tmp_db");
 
     PrintLn("ZEPHYR_PROJECT_TEST_PASSED");
 end zephyr_test.

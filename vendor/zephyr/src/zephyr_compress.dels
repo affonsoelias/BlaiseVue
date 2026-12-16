@@ -1,0 +1,230 @@
+module ZephyrCompress;
+
+import Bytes;
+
+interface
+
+function Crc32Bytes(borrow data: array of UInt8) return UInt32;
+function Adler32Bytes(borrow data: array of UInt8) return UInt32;
+function GzipCompressBytes(borrow data: array of UInt8) return array of UInt8;
+function DeflateCompressBytes(borrow data: array of UInt8) return array of UInt8;
+function GzipCompressHex(borrow text: String) return String;
+function DeflateCompressHex(borrow text: String) return String;
+
+implementation
+
+type
+    BitWriter = record
+        buf: Bytes.ByteBuf;
+        acc: UInt32;
+        bits: Int32;
+    end record;
+
+procedure WriteBit(mut borrow bw: BitWriter; b: UInt32) is
+begin
+    bw.acc := bw.acc or ((b and 1) shl bw.bits);
+    bw.bits := bw.bits + 1;
+    if bw.bits = 8 then
+        Bytes.PutByte(mut borrow bw.buf, UInt8(bw.acc and $FF));
+        bw.acc := 0;
+        bw.bits := 0;
+    end if;
+end WriteBit;
+
+procedure WriteBitsLSB(mut borrow bw: BitWriter; val: UInt32; count: Int32) is
+var
+    i: Int32;
+begin
+    i := 0;
+    while i < count do
+        WriteBit(mut borrow bw, val shr i);
+        i := i + 1;
+    end while;
+end WriteBitsLSB;
+
+procedure WriteBitsMSB(mut borrow bw: BitWriter; val: UInt32; count: Int32) is
+var
+    i: Int32;
+begin
+    i := count - 1;
+    while i >= 0 do
+        WriteBit(mut borrow bw, val shr i);
+        i := i - 1;
+    end while;
+end WriteBitsMSB;
+
+procedure FlushBits(mut borrow bw: BitWriter) is
+begin
+    if bw.bits > 0 then
+        Bytes.PutByte(mut borrow bw.buf, UInt8(bw.acc and $FF));
+        bw.acc := 0;
+        bw.bits := 0;
+    end if;
+end FlushBits;
+
+function Crc32Bytes(borrow data: array of UInt8) return UInt32 is
+var
+    crc, b: UInt32;
+    i, j, n: Int32;
+begin
+    crc := $FFFFFFFF;
+    n := Int32(Length(borrow data));
+    i := 0;
+    while i < n do
+        b := UInt32(data[i]);
+        crc := crc xor b;
+        j := 0;
+        while j < 8 do
+            if (crc and 1) <> 0 then
+                crc := (crc shr 1) xor $EDB88320;
+            else
+                crc := crc shr 1;
+            end if;
+            j := j + 1;
+        end while;
+        i := i + 1;
+    end while;
+    return crc xor $FFFFFFFF;
+end Crc32Bytes;
+
+function Adler32Bytes(borrow data: array of UInt8) return UInt32 is
+var
+    s1, s2: UInt32;
+    i, n: Int32;
+begin
+    s1 := 1;
+    s2 := 0;
+    n := Int32(Length(borrow data));
+    i := 0;
+    while i < n do
+        s1 := (s1 + UInt32(data[i])) mod 65521;
+        s2 := (s2 + s1) mod 65521;
+        i := i + 1;
+    end while;
+    return (s2 shl 16) or s1;
+end Adler32Bytes;
+
+procedure WriteFixedLiteral(mut borrow bw: BitWriter; byte_val: UInt8) is
+var
+    v: UInt32;
+begin
+    v := UInt32(byte_val);
+    if v <= 143 then
+        WriteBitsMSB(mut borrow bw, 48 + v, 8);
+    else
+        WriteBitsMSB(mut borrow bw, 400 + (v - 144), 9);
+    end if;
+end WriteFixedLiteral;
+
+procedure DeflateStreamInto(mut borrow bw: BitWriter; borrow data: array of UInt8) is
+var
+    i, n, d, best_dist, best_len, k, max_k: Int32;
+begin
+    n := Int32(Length(borrow data));
+    // BFINAL = 1 (1 bit), BTYPE = 01 fixed Huffman (2 bits LSB-first)
+    WriteBitsLSB(mut borrow bw, 1, 1);
+    WriteBitsLSB(mut borrow bw, 1, 2);
+
+    i := 0;
+    while i < n do
+        best_dist := 0;
+        best_len := 0;
+
+        // Look back distances 1..4 for repeated patterns (length 3..10, 0 extra bits)
+        if i >= 1 then
+            d := 1;
+            while (d <= 4) and (d <= i) do
+                max_k := n - i;
+                if max_k > 10 then
+                    max_k := 10;
+                end if;
+                k := 0;
+                while (k < max_k) and (data[i + k] = data[i - d + k]) do
+                    k := k + 1;
+                end while;
+                if (k >= 3) and (k > best_len) then
+                    best_len := k;
+                    best_dist := d;
+                end if;
+                d := d + 1;
+            end while;
+        end if;
+
+        if best_len >= 3 then
+            // Length symbols 257..264 (lengths 3..10) encode as 7-bit MSB-first codes 1..8
+            WriteBitsMSB(mut borrow bw, UInt32(1 + (best_len - 3)), 7);
+            // Distance codes 0..3 (distances 1..4) encode as 5-bit MSB-first codes
+            WriteBitsMSB(mut borrow bw, UInt32(best_dist - 1), 5);
+            i := i + best_len;
+        else
+            WriteFixedLiteral(mut borrow bw, data[i]);
+            i := i + 1;
+        end if;
+    end while;
+
+    // End of block (256): 7 bits of 0
+    WriteBitsMSB(mut borrow bw, 0, 7);
+    FlushBits(mut borrow bw);
+end DeflateStreamInto;
+
+function GzipCompressBytes(borrow data: array of UInt8) return array of UInt8 is
+var
+    bw: BitWriter;
+    crc: UInt32;
+    isize: UInt32;
+begin
+    bw := BitWriter(buf: Bytes.NewBuf(), acc: 0, bits: 0);
+    // RFC 1952 Gzip header (10 bytes)
+    Bytes.PutByte(mut borrow bw.buf, $1F);
+    Bytes.PutByte(mut borrow bw.buf, $8B);
+    Bytes.PutByte(mut borrow bw.buf, $08);
+    Bytes.PutByte(mut borrow bw.buf, $00);
+    Bytes.PutU32LE(mut borrow bw.buf, 0);
+    Bytes.PutByte(mut borrow bw.buf, $00);
+    Bytes.PutByte(mut borrow bw.buf, $FF);
+
+    DeflateStreamInto(mut borrow bw, borrow data);
+
+    crc := Crc32Bytes(borrow data);
+    isize := UInt32(Length(borrow data));
+    Bytes.PutU32LE(mut borrow bw.buf, crc);
+    Bytes.PutU32LE(mut borrow bw.buf, isize);
+    return bw.buf.data;
+end GzipCompressBytes;
+
+function DeflateCompressBytes(borrow data: array of UInt8) return array of UInt8 is
+var
+    bw: BitWriter;
+    adler: UInt32;
+begin
+    bw := BitWriter(buf: Bytes.NewBuf(), acc: 0, bits: 0);
+    // RFC 1950 zlib header: CMF=0x78, FLG=0x9C
+    Bytes.PutByte(mut borrow bw.buf, $78);
+    Bytes.PutByte(mut borrow bw.buf, $9C);
+
+    DeflateStreamInto(mut borrow bw, borrow data);
+
+    adler := Adler32Bytes(borrow data);
+    Bytes.PutU32BE(mut borrow bw.buf, adler);
+    return bw.buf.data;
+end DeflateCompressBytes;
+
+function GzipCompressHex(borrow text: String) return String is
+var
+    raw_bytes, gz_bytes: array of UInt8;
+begin
+    raw_bytes := Bytes.FromStr(borrow text);
+    gz_bytes := GzipCompressBytes(borrow raw_bytes);
+    return Bytes.HexEncode(borrow gz_bytes);
+end GzipCompressHex;
+
+function DeflateCompressHex(borrow text: String) return String is
+var
+    raw_bytes, df_bytes: array of UInt8;
+begin
+    raw_bytes := Bytes.FromStr(borrow text);
+    df_bytes := DeflateCompressBytes(borrow raw_bytes);
+    return Bytes.HexEncode(borrow df_bytes);
+end DeflateCompressHex;
+
+end ZephyrCompress.
