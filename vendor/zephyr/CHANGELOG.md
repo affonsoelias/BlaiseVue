@@ -11,6 +11,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Created [ROADMAP.md](ROADMAP.md) defining the `v0.1.0` -> `v1.0.0` evolution plan combining Horse-style routing/DX ergonomics with full mORMot 2 enterprise capabilities (ORM/Multi-DB, Interface SOA/RPC, RBAC/JWT/Crypto, Caching/Jobs/DDD, `TSynLog`-style observability, and clustering).
 - Added [CHANGELOG.md](CHANGELOG.md) to track Zephyr backend releases.
 
+## [0.6.0] - 2026-12-16
+
+### Added
+- **Audited Cryptography Wrapper (`src/zephyr_crypto.dels`, OpenSSL `libcrypto` FFI):** implemented `ZephyrCrypto` strictly on top of OpenSSL `4.1.1` (`extern c "libcrypto"`), providing `RAND_bytes` CSPRNG (`CryptoRandomBytes`, `CryptoRandomHex`, `CryptoRandomTokenUrlSafe`), `CRYPTO_memcmp` constant-time equality (`CryptoConstantTimeEqual`, `CryptoConstantTimeEqualStr`), `Argon2id` & `PBKDF2-HMAC-SHA256` password hashing (`CryptoArgon2idHash`, `CryptoPbkdf2Hash`, `CryptoVerifyPassword`), `HMAC-SHA256`/`512`, `AES-256-GCM` & `ChaCha20-Poly1305` authenticated encryption (`CryptoAeadEncrypt`/`Decrypt`, `CryptoSealAesGcm`/`OpenAesGcm`, `CryptoSealChaCha20`/`OpenChaCha20`), `Ed25519` signatures, `RSA-2048` (`RS256`), and `ECDSA P-256` (`ES256`) PEM/JWK keygen and verification.
+- **Enterprise JWT, Refresh Rotation, External IdP JWKS & OIDC (`src/zephyr_auth.dels`):** added `ZephyrJwtSign*` / `ZephyrJwtVerify*` (`HS256`, `RS256`, `ES256`, `EdDSA`) with strict `alg=none` rejection and `exp`/`nbf` validation; `SessionManager` (`IssueTokenPair`, `RotateRefreshToken` with reuse-detection family revocation, `RevokeRefreshToken`, `RevokeAccessJti`, `RevokeUserSessions`); `JwksCache` (`LoadJwksJson`, `FetchAndCacheJwks` via OpenSSL `libssl` TLS client, `VerifyExternalJwtWithJwks`); and OIDC PKCE `S256` helpers (`OidcGoogleConfig`, `OidcSupabaseConfig`, `OidcAuth0Config`, `OidcKeycloakConfig`, `BuildOidcAuthorizeUrl`, `VerifyOidcCallbackState`, `ExchangeOidcCodeJsonBody`).
+- **Scoped API Keys, Secure Cookies, Granular RBAC, Anti-CSRF, Lockout & Audit Chain (`src/zephyr_auth.dels`):** added `ApiKeyStore` (`CreateApiKey`, `AuthenticateApiKey`, `RevokeApiKey`), `BuildSessionCookieHeader` (`HttpOnly`, `SameSite`, `Secure`), `RbacPolicy` / `AuthGroup` / `AuthUser` with wildcard permissions, `MiddlewareRequireJwt`, `MiddlewareRequirePermission`, `MiddlewareRequireRole`, `MiddlewareRequireApiKey`, `AuthorizeSoaCall`, `AuthorizeRestEntityOp`, `FilterAllowedFieldsCsv`, `GenerateCsrfToken` / `MiddlewareCsrfGuard`, `RecordFailedLogin` / `IsAccountLocked` / `ResetAccountLockout`, and HMAC-chained tamper-evident `AppendSecurityAudit` / `VerifySecurityAuditChain`.
+
+## [0.5.0] - 2026-12-16
+
+### Added
+- **Interface-Based SOA, Shared Contracts & RPC Dispatcher (`src/zephyr_soa.dels`):** added `SoaRegistry`, `SoaServiceDef`, `SoaMethodDef`, `SoaDtoDef`, `SoaCallbackDef`, `SoaCallContext`, `SoaCallResult`, and contract-validated parameter builders (`SoaParamStr`, `SoaParamStrLen`, `SoaParamInt`, `SoaParamIntRange`, `SoaParamFloat`, `SoaParamBool`, `SoaParamDto`).
+- **JSON-RPC 2.0, BlaiseVue `BVRpc` & Service REST Dispatch (`MountSoaRegistry`, `DispatchSoaHttpRequest`):** exposes `POST /api/rpc`, `POST /api/rpc/:service/:method` (matching `core/BVRpc.pas` including `X-BlaiseVue-Pack: 1` minification via `SoaMinifyJson`), and per-service REST endpoints (`WithRestPrefix`), mapping malformed payloads to HTTP `400`, contract/validation failures to HTTP `422` (`-32602`), unknown services/methods to HTTP `404` (`-32601`), and missing auth on `AddAuthMethod` to HTTP `401`.
+- **Compact Binary Framing Protocol (`ZRPC v1`):** added `ZrpcEncodeFrame`, `ZrpcDecodeFrame`, `DispatchBinaryRpc`, and HTTP `application/x-zephyr-rpc` (`zrpc-hex:`) wire transport with magic header `"ZRPC"` and FNV-1a32 integrity checksums.
+- **Bidirectional WebSocket SOA & Interface Callbacks (`SoaWsHub`, `MountSoaWebSocket`):** supports `rpc_call` -> `rpc_response`, `soa_subscribe`/`soa_unsubscribe`, binary WS RPC (`DispatchSoaWsBinary`), and server-pushed typed callbacks (`SoaEmitCallback`) backed by `ZephyrWs` rooms.
+- **Multi-Target Proxy & Contract Codegen:** added `GenerateSharedContractCode`, `GenerateBlaiseVueClientCode` (`TBVRemoteProxy` + `*Async`), `GenerateDelSafeClientCode` (`[derive(JSON)]`), `GenerateDelphiClientCode`, and `GenerateFreePascalClientCode`.
+- **Unified OpenAPI 3.1 & Swagger UI (`src/zephyr_open_api.dels`):** added `BuildOpenApi31Json`, `BuildSwaggerUiHtml`, `MountOpenApiDocs`, and `MountSoaOpenApiDocs` serving `GET /openapi.json` / `/api/openapi.json` and interactive Swagger UI at `GET /docs` / `/api/docs`.
+
 ## [0.4.0] - 2026-12-15
 
 ### Added

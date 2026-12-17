@@ -82,24 +82,24 @@ srv.ListenAndServe();
 - Idempotent schema diffing (`AutoMigrateSqlite`, `AutoMigratePostgres`) and versioned up/down migrations (`ApplyMigrationsSqlite`, `ApplyMigrationsPostgres`, `RollbackLastMigrationSqlite`; `bv zephyr migrate` CLI wrapper deferred to `v0.4.x`).
 - 1-line mORMot-style Auto-REST resource exposure (`AutoRestSqlite`, `AutoRestPostgres`) with filtering, sorting, pagination, field projection, optimistic lock checks, soft deletes, and OpenAPI 3.1 schema generation (`AutoRestOpenApiJson`).
 
-### `v0.5.0` — Interface-Based SOA, RPC & Shared Contracts *(mORMot SOA Pillar)*
-- Declare backend service interfaces in shared DelSafe/Object Pascal contracts compiled once for both server (`vendor/zephyr`) and BlaiseVue frontend (`common/contracts`).
-- Automatic JSON-RPC / REST dispatcher exposing typed service methods over HTTP with automatic parameter/return JSON marshaling (`[derive(JSON)]`) and `contract require/ensure` validation -> HTTP `400`/`422`.
-- Optional compact binary framing protocol for ultra-low-latency internal service-to-service RPC.
-- Bidirectional real-time WebSocket interface callbacks (server pushes typed events directly to subscribed BlaiseVue clients, mirroring mORMot WebSocket SOA).
-- Automatic client proxy codegen for BlaiseVue (`BVRpc`/`BVClient`), DelSafe, Delphi, and Free Pascal.
-- Auto-generated OpenAPI 3.1 JSON spec (`/openapi.json`) and built-in Swagger UI (`/docs`).
+### `v0.5.0` — Interface-Based SOA, RPC & Shared Contracts *(Delivered — mORMot SOA Pillar)*
+- Declare backend service interfaces, DTO contracts, and callbacks in shared DelSafe contracts (`src/zephyr_soa.dels`: `SoaRegistry`, `SoaServiceDef`, `SoaDtoDef`, `SoaParamStrLen`/`SoaParamIntRange`/`SoaParamDto`).
+- Automatic JSON-RPC 2.0 / BlaiseVue `BVRpc` / REST dispatcher (`MountSoaRegistry`: `/api/rpc`, `/api/rpc/:service/:method`, service REST prefixes, `X-BlaiseVue-Pack: 1`) exposing typed service methods over HTTP with `[derive(JSON)]` marshaling and `contract require` / parameter validation -> HTTP `400`/`422` (`-32602`).
+- Compact binary framing wire protocol (`ZRPC v1`: `ZrpcEncodeFrame`/`ZrpcDecodeFrame`/`DispatchBinaryRpc` with FNV-1a32 integrity checksum + HTTP `application/x-zephyr-rpc` transport).
+- Bidirectional real-time WebSocket SOA & interface callbacks (`SoaWsHub`, `MountSoaWebSocket`, `DispatchSoaWsText`, `DispatchSoaWsBinary`, `SoaEmitCallback` room push).
+- Automatic client proxy & shared contract codegen (`GenerateSharedContractCode`, `GenerateBlaiseVueClientCode`, `GenerateDelSafeClientCode`, `GenerateDelphiClientCode`, `GenerateFreePascalClientCode`).
+- Auto-generated OpenAPI 3.1 JSON spec (`/openapi.json`, `/api/openapi.json`) and built-in Swagger UI (`/docs`, `/api/docs`) unifying SOA endpoints and Auto-REST schemas (`src/zephyr_open_api.dels`: `BuildOpenApi31Json`, `MountOpenApiDocs`).
 
-### `v0.6.0` — Enterprise Authentication, RBAC & Cryptography *(mORMot Auth Pillar)*
-- **"Don't Roll Your Own Crypto" Policy:** `ZephyrCrypto` MUST NEVER implement cryptographic algorithms, constant-time primitives, or CSPRNGs from scratch — instead, it MUST wrap battle-tested, independently audited C libraries (`libsodium` and/or `OpenSSL`) via DelSafe native C FFI (`extern c` + `--sys-lib` / `pkg-config`).
-- Pluggable authentication middleware & session manager:
-  - **JWT** (`HS256`, `RS256`, `EdDSA`) with short-lived access tokens and refresh-token rotation/revocation.
-  - **External IdP / JWKS Validation** (`RS256`, `ES256`, `EdDSA` with cached JWKS endpoints for Supabase Auth, Auth0, Keycloak, and Google) to enable seamless incremental migration from BaaS auth to Zephyr APIs.
-  - **OAuth2 / OpenID Connect (OIDC)** social & corporate SSO integration.
-  - Scoped **API Keys** and session cookies (`HttpOnly`, `SameSite`, `Secure`).
-- mORMot-style **Granular RBAC** (`AuthUser`, `AuthGroup`, role/permission guards) assignable per route, Auto-REST entity, SOA service interface, or field projection.
-- Audited cryptography wrapper (`ZephyrCrypto` binding `libsodium` / `OpenSSL`): password hashing (`Argon2id` / `PBKDF2`), authenticated encryption (`AES-256-GCM` / `ChaCha20-Poly1305`), `HMAC-SHA256/512`, `Ed25519` signatures, and constant-time CSPRNG tokens.
-- Anti-CSRF protection, account lockout policies, and tamper-evident security audit log events.
+### `v0.6.0` — Enterprise Authentication, RBAC & Cryptography *(Delivered — mORMot Auth Pillar)*
+- **"Don't Roll Your Own Crypto" Policy (Enforced):** `src/zephyr_crypto.dels` wraps OpenSSL `4.1.1` (`extern c "libcrypto"` + `extern c "libssl"` via `pkg-config` / MSYS2) with zero custom crypto primitives.
+- Pluggable authentication middleware & session manager (`src/zephyr_auth.dels`):
+  - **JWT** (`HS256`, `RS256`, `ES256`, `EdDSA`) with strict `alg=none` rejection, `exp`/`nbf` checks, short-lived access tokens, and refresh-token rotation with reuse-detection family revocation (`SessionManager`).
+  - **External IdP / JWKS Validation** (`RS256`, `ES256`, `EdDSA` via `JwksCache` / `VerifyExternalJwtWithJwks` with OpenSSL `libssl` TLS fetcher for Supabase Auth, Auth0, Keycloak, and Google).
+  - **OAuth2 / OpenID Connect (OIDC)** PKCE `S256` & constant-time state integration (`OidcGoogleConfig`, `OidcSupabaseConfig`, `OidcAuth0Config`, `OidcKeycloakConfig`).
+  - Scoped **API Keys** (`ApiKeyStore` hashed via SHA-256) and session cookies (`BuildSessionCookieHeader` with `HttpOnly`, `SameSite`, `Secure`).
+- mORMot-style **Granular RBAC** (`AuthUser`, `AuthGroup`, `RbacPolicy`) assignable per route (`MiddlewareRequireJwt`/`Permission`/`Role`/`ApiKey`), Auto-REST entity (`AuthorizeRestEntityOp`), SOA service interface (`AuthorizeSoaCall`), and field projection (`FilterAllowedFieldsCsv`).
+- Audited cryptography wrapper (`ZephyrCrypto`): password hashing (`Argon2id` via `EVP_KDF_derive` + `PBKDF2-HMAC-SHA256`), authenticated encryption (`AES-256-GCM`, `ChaCha20-Poly1305`), `HMAC-SHA256/512`, `Ed25519`/`RSA-2048`/`ECDSA P-256` signatures, and `RAND_bytes` CSPRNG + `CRYPTO_memcmp` constant-time equality.
+- Anti-CSRF protection (`GenerateCsrfToken`, `VerifyCsrfToken`, `MiddlewareCsrfGuard`), account lockout policies (`RecordFailedLogin`, `IsAccountLocked`, `ResetAccountLockout`), and HMAC-chained tamper-evident security audit log (`AppendSecurityAudit`, `VerifySecurityAuditChain`).
 
 ### `v0.7.0` — Caching, Messaging, Background Jobs, DDD & Reporting *(mORMot Enterprise Pillar)*
 - **High-Speed Cache (`ZephyrCache`):** lock-striped / thread-safe in-memory LRU + TTL cache with tag invalidation and pluggable Redis / Valkey adapter.

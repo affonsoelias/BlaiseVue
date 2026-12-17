@@ -1,0 +1,1854 @@
+module ZephyrAuth;
+
+import Zephyr;
+import ZephyrCrypto;
+import ZephyrSoa;
+import Bytes;
+import Url;
+import DateTime as StdDT;
+
+interface
+
+type
+    JwtClaims = record
+        sub: String;
+        iss: String;
+        aud: String;
+        exp: Int64;
+        iat: Int64;
+        nbf: Int64;
+        jti: String;
+        roles_csv: String;
+        perms_csv: String;
+        tenant: String;
+        raw_json: String;
+    end record;
+
+    AuthGroup = record
+        name: String;
+        permissions: array of String;
+    end record;
+
+    AuthUser = record
+        user_id: String;
+        username: String;
+        tenant_id: String;
+        roles: array of String;
+        direct_permissions: array of String;
+        allowed_fields: array of String;
+    end record;
+
+    RefreshRecord = record
+        token_hash: String;
+        family_id: String;
+        user_id: String;
+        username: String;
+        tenant_id: String;
+        roles_csv: String;
+        perms_csv: String;
+        exp_epoch: Int64;
+        used: Bool;
+        revoked: Bool;
+    end record;
+
+    TokenPair = record
+        access_token: String;
+        refresh_token: String;
+        token_type: String;
+        expires_in: Int64;
+        family_id: String;
+        access_jti: String;
+    end record;
+
+    SessionManager = record
+        refresh_records: array of RefreshRecord;
+        revoked_jtis: array of String;
+    end record;
+
+    JwkEntry = record
+        kty: String;
+        kid: String;
+        alg: String;
+        crv: String;
+        n: String;
+        e: String;
+        x: String;
+        y: String;
+    end record;
+
+    JwksCache = record
+        jwks_url: String;
+        ttl_seconds: Int64;
+        fetched_at_epoch: Int64;
+        keys: array of JwkEntry;
+    end record;
+
+    OidcProviderConfig = record
+        provider_name: String;
+        auth_endpoint: String;
+        token_endpoint: String;
+        jwks_uri: String;
+        client_id: String;
+        client_secret: String;
+        redirect_uri: String;
+        scopes: String;
+    end record;
+
+    ApiKeyRecord = record
+        key_id: String;
+        prefix: String;
+        secret_hash: String;
+        owner_id: String;
+        label: String;
+        scopes_csv: String;
+        tenant: String;
+        exp_epoch: Int64;
+        revoked: Bool;
+    end record;
+
+    CreatedApiKey = record
+        plaintext_key: String;
+        record_info: ApiKeyRecord;
+    end record;
+
+    ApiKeyStore = record
+        keys: array of ApiKeyRecord;
+    end record;
+
+    LockoutEntry = record
+        username: String;
+        failed_attempts: Int32;
+        locked_until_epoch: Int64;
+    end record;
+
+    SecurityAuditEvent = record
+        seq: Int64;
+        timestamp_epoch: Int64;
+        actor: String;
+        action: String;
+        resource: String;
+        outcome: String;
+        prev_hash: String;
+        entry_hash: String;
+    end record;
+
+    RbacPolicy = record
+        groups: array of AuthGroup;
+        users: array of AuthUser;
+        lockouts: array of LockoutEntry;
+        failed_attempt_limit: Int32;
+        lockout_seconds: Int64;
+        audit_events: array of SecurityAuditEvent;
+    end record;
+
+function ZephyrJwtBuildClaimsJson(borrow sub, iss, aud, roles_csv, perms_csv, tenant, jti: String; iat_epoch, exp_epoch: Int64) return String;
+function ZephyrJwtSignHS256(borrow claims_json, secret: String) return Result<String, String>;
+function ZephyrJwtVerifyHS256(borrow token, secret: String; now_epoch: Int64) return Result<JwtClaims, String>;
+function ZephyrJwtSignEdDSA(borrow claims_json, priv_b64u, kid: String) return Result<String, String>;
+function ZephyrJwtVerifyEdDSA(borrow token, pub_b64u: String; now_epoch: Int64) return Result<JwtClaims, String>;
+function ZephyrJwtSignRS256(borrow claims_json, priv_pem, kid: String) return Result<String, String>;
+function ZephyrJwtVerifyRS256(borrow token, pub_pem: String; now_epoch: Int64) return Result<JwtClaims, String>;
+function ZephyrJwtSignES256(borrow claims_json, priv_pem, kid: String) return Result<String, String>;
+function ZephyrJwtVerifyES256(borrow token, pub_pem: String; now_epoch: Int64) return Result<JwtClaims, String>;
+
+function NewSessionManager() return SessionManager;
+function IssueTokenPair(mut borrow mgr: SessionManager; borrow user: AuthUser; borrow hs256_secret, iss, aud: String; access_ttl_sec, refresh_ttl_sec, now_epoch: Int64) return Result<TokenPair, String>;
+function RotateRefreshToken(mut borrow mgr: SessionManager; borrow refresh_token, hs256_secret, iss, aud: String; access_ttl_sec, refresh_ttl_sec, now_epoch: Int64) return Result<TokenPair, String>;
+procedure RevokeRefreshToken(mut borrow mgr: SessionManager; borrow refresh_token: String);
+procedure RevokeAccessJti(mut borrow mgr: SessionManager; borrow jti: String);
+function IsAccessJtiRevoked(borrow mgr: SessionManager; borrow jti: String) return Bool;
+procedure RevokeUserSessions(mut borrow mgr: SessionManager; borrow user_id: String);
+
+function NewJwksCache(borrow jwks_url: String; ttl_seconds: Int64) return JwksCache;
+function LoadJwksJson(mut borrow cache: JwksCache; borrow jwks_json: String; now_epoch: Int64) return Result<Int32, String>;
+function FetchAndCacheJwks(mut borrow cache: JwksCache; now_epoch: Int64) return Result<Int32, String>;
+function VerifyExternalJwtWithJwks(mut borrow cache: JwksCache; borrow token, expected_iss, expected_aud: String; now_epoch: Int64) return Result<JwtClaims, String>;
+
+function OidcGoogleConfig(borrow client_id, client_secret, redirect_uri: String) return OidcProviderConfig;
+function OidcSupabaseConfig(borrow project_ref, client_id, client_secret, redirect_uri: String) return OidcProviderConfig;
+function OidcAuth0Config(borrow domain, client_id, client_secret, redirect_uri: String) return OidcProviderConfig;
+function OidcKeycloakConfig(borrow base_url, realm, client_id, client_secret, redirect_uri: String) return OidcProviderConfig;
+function BuildOidcAuthorizeUrl(borrow cfg: OidcProviderConfig; borrow state, nonce, pkce_verifier: String) return Result<String, String>;
+function VerifyOidcCallbackState(borrow expected_state, actual_state: String) return Bool;
+function ExchangeOidcCodeJsonBody(borrow cfg: OidcProviderConfig; borrow code, pkce_verifier: String) return String;
+
+function NewApiKeyStore() return ApiKeyStore;
+function CreateApiKey(mut borrow store: ApiKeyStore; borrow owner_id, label, scopes_csv, tenant: String; exp_epoch: Int64) return Result<CreatedApiKey, String>;
+function AuthenticateApiKey(borrow store: ApiKeyStore; borrow raw_key, required_scope: String; now_epoch: Int64) return Result<ApiKeyRecord, String>;
+procedure RevokeApiKey(mut borrow store: ApiKeyStore; borrow key_id: String);
+
+function BuildSessionCookieHeader(borrow name, value: String; max_age_sec: Int32; secure: Bool; borrow same_site: String) return String;
+function ExtractBearerOrCookieToken(borrow req: Request; borrow cookie_name: String) return String;
+
+function NewAuthGroup(borrow name, perms_csv: String) return AuthGroup;
+function NewAuthUser(borrow user_id, username, tenant_id, roles_csv, direct_perms_csv, allowed_fields_csv: String) return AuthUser;
+function NewRbacPolicy(failed_limit: Int32; lockout_seconds: Int64) return RbacPolicy;
+procedure PolicyAddGroup(mut borrow policy: RbacPolicy; borrow grp: AuthGroup);
+procedure PolicyAddUser(mut borrow policy: RbacPolicy; borrow user: AuthUser);
+function UserHasRole(borrow user: AuthUser; borrow role_name: String) return Bool;
+function UserHasPermission(borrow policy: RbacPolicy; borrow user: AuthUser; borrow perm: String) return Bool;
+function PolicyFindUser(borrow policy: RbacPolicy; borrow user_id: String) return Option<AuthUser>;
+function AuthorizeRequestJwt(borrow policy: RbacPolicy; borrow req: Request; borrow hs256_secret, cookie_name: String; now_epoch: Int64) return Result<AuthUser, Response>;
+function AuthorizeRequestPermission(borrow policy: RbacPolicy; borrow req: Request; borrow hs256_secret, cookie_name: String; now_epoch: Int64; borrow required_perm: String) return Result<AuthUser, Response>;
+function MiddlewareRequireJwt(borrow hs256_secret: String; now_epoch: Int64) return MiddlewareFunc;
+function MiddlewareRequirePermission(borrow policy: RbacPolicy; borrow hs256_secret: String; now_epoch: Int64; borrow required_perm: String) return MiddlewareFunc;
+function MiddlewareRequireRole(borrow policy: RbacPolicy; borrow hs256_secret: String; now_epoch: Int64; borrow required_role: String) return MiddlewareFunc;
+function MiddlewareRequireApiKey(borrow store: ApiKeyStore; now_epoch: Int64; borrow required_scope: String) return MiddlewareFunc;
+function AuthorizeSoaCall(borrow policy: RbacPolicy; borrow user: AuthUser; borrow service_name, method_name: String) return SoaCallResult;
+function AuthorizeRestEntityOp(borrow policy: RbacPolicy; borrow user: AuthUser; borrow entity_name, op_name: String) return Bool;
+function FilterAllowedFieldsCsv(borrow policy: RbacPolicy; borrow user: AuthUser; borrow entity_name, requested_fields_csv: String) return String;
+
+function GenerateCsrfToken(borrow session_id, csrf_secret: String) return Result<String, String>;
+function VerifyCsrfToken(borrow token, session_id, csrf_secret: String) return Bool;
+function MiddlewareCsrfGuard(borrow csrf_secret, session_cookie_name: String) return MiddlewareFunc;
+
+procedure RecordFailedLogin(mut borrow policy: RbacPolicy; borrow username: String; now_epoch: Int64);
+function IsAccountLocked(borrow policy: RbacPolicy; borrow username: String; now_epoch: Int64) return Bool;
+procedure ResetAccountLockout(mut borrow policy: RbacPolicy; borrow username: String);
+
+procedure AppendSecurityAudit(mut borrow policy: RbacPolicy; borrow actor, action, resource, outcome, audit_hmac_key: String; timestamp_epoch: Int64);
+function VerifySecurityAuditChain(borrow policy: RbacPolicy; borrow audit_hmac_key: String) return Bool;
+
+implementation
+
+const
+    ZAUTH_SSL_CTRL_SET_TLSEXT_HOSTNAME: CInt = 55;
+    ZAUTH_SSL_VERIFY_PEER: CInt = 1;
+
+@link_name("TLS_client_method")
+extern c "libssl" function ZAuthTlsClientMethod() return Pointer;
+
+@link_name("SSL_CTX_new")
+extern c "libssl" function ZAuthSslCtxNew(meth: Pointer) return Pointer;
+
+@link_name("SSL_CTX_free")
+extern c "libssl" procedure ZAuthSslCtxFree(ctx: Pointer);
+
+@link_name("SSL_CTX_set_default_verify_paths")
+extern c "libssl" function ZAuthSslCtxSetDefaultVerifyPaths(ctx: Pointer) return CInt;
+
+@link_name("SSL_CTX_set_verify")
+extern c "libssl" procedure ZAuthSslCtxSetVerify(ctx: Pointer; mode: CInt; cb: Pointer);
+
+@link_name("SSL_new")
+extern c "libssl" function ZAuthSslNew(ctx: Pointer) return Pointer;
+
+@link_name("SSL_free")
+extern c "libssl" procedure ZAuthSslFree(ssl: Pointer);
+
+@link_name("SSL_set_fd")
+extern c "libssl" function ZAuthSslSetFd(ssl: Pointer; fd: CInt) return CInt;
+
+@link_name("SSL_set1_host")
+extern c "libssl" function ZAuthSslSet1Host(ssl: Pointer; host: CStr) return CInt;
+
+@link_name("SSL_ctrl")
+extern c "libssl" function ZAuthSslCtrl(ssl: Pointer; cmd: CInt; larg: CLong; parg: CStr) return CLong;
+
+@link_name("SSL_connect")
+extern c "libssl" function ZAuthSslConnect(ssl: Pointer) return CInt;
+
+@link_name("SSL_write")
+extern c "libssl" function ZAuthSslWrite(ssl, buf: Pointer; num: CInt) return CInt;
+
+@link_name("SSL_read")
+extern c "libssl" function ZAuthSslRead(ssl, buf: Pointer; num: CInt) return CInt;
+
+@link_name("SSL_shutdown")
+extern c "libssl" function ZAuthSslShutdown(ssl: Pointer) return CInt;
+
+function ZAuthIndexOf(borrow needle, haystack: String) return Int32 is
+var
+    nh, nn, i: Int32;
+begin
+    nh := Int32(Length(borrow haystack));
+    nn := Int32(Length(borrow needle));
+    if (nn = 0) or (nn > nh) then
+        return -1;
+    end if;
+    i := 0;
+    while (i + nn) <= nh do
+        if Substring(borrow haystack, UInt32(i), UInt32(nn)) = needle then
+            return i;
+        end if;
+        i := i + 1;
+    end while;
+    return -1;
+end ZAuthIndexOf;
+
+function ZAuthCurlGetJson(borrow raw_url: String) return Result<String, String> is
+var
+    up_r: Result<Url.ParsedUrl, Url.UrlError>;
+    u: Url.ParsedUrl;
+    port, fd, i, n_read, hdr_end, crlf_pos, sp1, code_i: Int32;
+    use_tls: Bool;
+    req_path, req_s, raw_resp, status_line, chunk_s, body_s: String;
+    req_b, read_buf: array of UInt8;
+    ctx, ssl: Pointer;
+    n_wr, n_rd: CInt;
+    code_opt: Option<Int32>;
+begin
+    up_r := Url.Parse(borrow raw_url);
+    if up_r.is_err then
+        return Err("Invalid JWKS URL");
+    end if;
+    u := up_r.value;
+    use_tls := LowerCase(u.scheme) = "https";
+    if (not use_tls) and (LowerCase(u.scheme) <> "http") then
+        return Err("Unsupported JWKS URL scheme: " + u.scheme);
+    end if;
+    port := Url.EffectivePort(borrow u);
+    if port <= 0 then
+        if use_tls then port := 443; else port := 80; end if;
+    end if;
+
+    req_path := u.path;
+    if Length(borrow req_path) = 0 then req_path := "/"; end if;
+    if Length(borrow u.query) > 0 then req_path := req_path + "?" + u.query; end if;
+
+    fd := SocketConnect(u.host, UInt32(port));
+    if fd < 0 then
+        return Err("Failed to connect to JWKS host: " + u.host);
+    end if;
+    SocketSetTimeout(fd, 5000, 5000);
+
+    req_s := "GET " + req_path + " HTTP/1.1\r\nHost: " + u.host + "\r\nAccept: application/json\r\nConnection: close\r\n\r\n";
+    raw_resp := "";
+
+    if use_tls then
+        ctx := ZAuthSslCtxNew(ZAuthTlsClientMethod());
+        if ctx = nil then
+            SocketClose(fd);
+            return Err("OpenSSL SSL_CTX_new failed");
+        end if;
+        _ := ZAuthSslCtxSetDefaultVerifyPaths(ctx);
+        ZAuthSslCtxSetVerify(ctx, ZAUTH_SSL_VERIFY_PEER, nil);
+        ssl := ZAuthSslNew(ctx);
+        if ssl = nil then
+            ZAuthSslCtxFree(ctx);
+            SocketClose(fd);
+            return Err("OpenSSL SSL_new failed");
+        end if;
+        _ := ZAuthSslSetFd(ssl, CInt(fd));
+        _ := ZAuthSslSet1Host(ssl, CStr(u.host));
+        _ := ZAuthSslCtrl(ssl, ZAUTH_SSL_CTRL_SET_TLSEXT_HOSTNAME, CLong(0), CStr(u.host));
+        if ZAuthSslConnect(ssl) <> CInt(1) then
+            ZAuthSslFree(ssl);
+            ZAuthSslCtxFree(ctx);
+            SocketClose(fd);
+            return Err("OpenSSL TLS handshake failed for " + u.host);
+        end if;
+        req_b := Bytes.FromStr(borrow req_s);
+        n_wr := ZAuthSslWrite(ssl, @req_b[0], CInt(Length(borrow req_b)));
+        if n_wr <= CInt(0) then
+            _ := ZAuthSslShutdown(ssl);
+            ZAuthSslFree(ssl);
+            ZAuthSslCtxFree(ctx);
+            SocketClose(fd);
+            return Err("OpenSSL TLS write failed");
+        end if;
+        SetLength(read_buf, 4096);
+        while true do
+            n_rd := ZAuthSslRead(ssl, @read_buf[0], CInt(4096));
+            if n_rd <= CInt(0) then
+                break;
+            end if;
+            n_read := Int32(n_rd);
+            if n_read < 4096 then
+                SetLength(read_buf, n_read);
+                raw_resp := raw_resp + Bytes.ToStr(borrow read_buf);
+                SetLength(read_buf, 4096);
+            else
+                raw_resp := raw_resp + Bytes.ToStr(borrow read_buf);
+            end if;
+        end while;
+        _ := ZAuthSslShutdown(ssl);
+        ZAuthSslFree(ssl);
+        ZAuthSslCtxFree(ctx);
+        SocketClose(fd);
+    else
+        SocketSend(fd, req_s);
+        i := 0;
+        while i < 2000 do
+            chunk_s := SocketRecv(fd, 4096);
+            if Length(borrow chunk_s) = 0 then
+                break;
+            end if;
+            raw_resp := raw_resp + chunk_s;
+            i := i + 1;
+        end while;
+        SocketClose(fd);
+    end if;
+
+    hdr_end := ZAuthIndexOf("\r\n\r\n", raw_resp);
+    if hdr_end < 0 then
+        return Err("Malformed HTTP response from JWKS endpoint");
+    end if;
+    crlf_pos := ZAuthIndexOf("\r\n", raw_resp);
+    if crlf_pos < 0 then
+        return Err("Missing HTTP status line from JWKS endpoint");
+    end if;
+    status_line := Substring(borrow raw_resp, 0, UInt32(crlf_pos));
+    sp1 := ZAuthIndexOf(" ", status_line);
+    code_i := 0;
+    if sp1 >= 0 then
+        code_opt := TryStrToInt(Substring(borrow status_line, UInt32(sp1 + 1), 3));
+        if code_opt.is_some then code_i := code_opt.value; end if;
+    end if;
+    if code_i <> 200 then
+        return Err("JWKS endpoint returned HTTP " + IntToStr(Int64(code_i)));
+    end if;
+    body_s := Substring(borrow raw_resp, UInt32(hdr_end + 4), UInt32(Int32(Length(borrow raw_resp)) - (hdr_end + 4)));
+    return Ok(body_s);
+end ZAuthCurlGetJson;
+
+function SplitCsvNonEmpty(borrow csv: String) return array of String is
+var
+    parts, out_a: array of String;
+    i, n: Int32;
+    item: String;
+begin
+    SetLength(out_a, 0);
+    if Length(borrow Trim(csv)) = 0 then
+        return out_a;
+    end if;
+    parts := Split(csv, ",");
+    n := Int32(Length(parts));
+    i := 0;
+    while i < n do
+        item := Trim(parts[i]);
+        if Length(borrow item) > 0 then
+            out_a.Push(item);
+        end if;
+        i := i + 1;
+    end while;
+    return out_a;
+end SplitCsvNonEmpty;
+
+function JoinCsv(borrow items: array of String) return String is
+var
+    out_s: String;
+    i, n: Int32;
+begin
+    out_s := "";
+    n := Int32(Length(borrow items));
+    i := 0;
+    while i < n do
+        if i > 0 then out_s := out_s + ","; end if;
+        out_s := out_s + items[i];
+        i := i + 1;
+    end while;
+    return out_s;
+end JoinCsv;
+
+function EffectiveNowEpoch(now_epoch: Int64) return Int64 is
+begin
+    if now_epoch > Int64(0) then
+        return now_epoch;
+    end if;
+    return StdDT.UnixSecondsNow();
+end EffectiveNowEpoch;
+
+// ---------------------------------------------------------------------------
+// JWT Engine (HS256, EdDSA, RS256, ES256)
+// ---------------------------------------------------------------------------
+
+function ZephyrJwtBuildClaimsJson(borrow sub, iss, aud, roles_csv, perms_csv, tenant, jti: String; iat_epoch, exp_epoch: Int64) return String is
+begin
+    return "{\"sub\":\"" + SoaJsonEscape(borrow sub) +
+           "\",\"iss\":\"" + SoaJsonEscape(borrow iss) +
+           "\",\"aud\":\"" + SoaJsonEscape(borrow aud) +
+           "\",\"roles\":\"" + SoaJsonEscape(borrow roles_csv) +
+           "\",\"perms\":\"" + SoaJsonEscape(borrow perms_csv) +
+           "\",\"tenant\":\"" + SoaJsonEscape(borrow tenant) +
+           "\",\"jti\":\"" + SoaJsonEscape(borrow jti) +
+           "\",\"iat\":" + IntToStr(iat_epoch) +
+           ",\"exp\":" + IntToStr(exp_epoch) + "}";
+end ZephyrJwtBuildClaimsJson;
+
+function BuildJwtHeader(borrow alg, kid: String) return String is
+begin
+    if Length(borrow Trim(kid)) > 0 then
+        return "{\"alg\":\"" + SoaJsonEscape(borrow alg) + "\",\"typ\":\"JWT\",\"kid\":\"" + SoaJsonEscape(borrow kid) + "\"}";
+    end if;
+    return "{\"alg\":\"" + SoaJsonEscape(borrow alg) + "\",\"typ\":\"JWT\"}";
+end BuildJwtHeader;
+
+function EncodeJwtSigningInput(borrow hdr_json, claims_json: String) return String is
+var
+    hb, cb: array of UInt8;
+begin
+    hb := Bytes.FromStr(borrow hdr_json);
+    cb := Bytes.FromStr(borrow claims_json);
+    return Base64UrlEncodeBytes(borrow hb) + "." + Base64UrlEncodeBytes(borrow cb);
+end EncodeJwtSigningInput;
+
+function ParseJwtParts(borrow token: String; borrow expected_alg: String; mut borrow out_hdr_json, out_payload_json, out_signing_input: String; mut borrow out_sig: array of UInt8) return Result<String, String> is
+var
+    parts: array of String;
+    hdr_r, pay_r, sig_r: Result<array of UInt8, String>;
+    is_s: Bool;
+    alg_v: String;
+begin
+    parts := Split(token, ".");
+    if Int32(Length(parts)) <> 3 then
+        return Err("Malformed JWT: expected 3 segments");
+    end if;
+    hdr_r := Base64UrlDecodeBytes(borrow parts[0]);
+    pay_r := Base64UrlDecodeBytes(borrow parts[1]);
+    sig_r := Base64UrlDecodeBytes(borrow parts[2]);
+    if hdr_r.is_err or pay_r.is_err or sig_r.is_err then
+        return Err("Malformed JWT base64url segment");
+    end if;
+    out_hdr_json := Bytes.ToStr(borrow hdr_r.value);
+    out_payload_json := Bytes.ToStr(borrow pay_r.value);
+    out_signing_input := parts[0] + "." + parts[1];
+    out_sig := sig_r.value;
+
+    is_s := false;
+    alg_v := "";
+    if not SoaFindObjectField(borrow out_hdr_json, "alg", mut borrow is_s, mut borrow alg_v) or (not is_s) then
+        return Err("JWT missing alg header");
+    end if;
+    if LowerCase(Trim(alg_v)) = "none" then
+        return Err("Insecure JWT alg=none rejected");
+    end if;
+    if (Length(borrow expected_alg) > 0) and (alg_v <> expected_alg) then
+        return Err("JWT alg mismatch: expected " + expected_alg + ", got " + alg_v);
+    end if;
+    return Ok(alg_v);
+end ParseJwtParts;
+
+function ExtractJwtClaims(borrow payload_json: String; now_epoch: Int64) return Result<JwtClaims, String> is
+var
+    is_s: Bool;
+    v: String;
+    oi: Option<Int32>;
+    claims: JwtClaims;
+    cur_now: Int64;
+begin
+    if not StartsWith(Trim(payload_json), "{") then
+        return Err("Malformed JWT claims JSON");
+    end if;
+    claims := JwtClaims(
+        sub: "", iss: "", aud: "", exp: 0, iat: 0, nbf: 0,
+        jti: "", roles_csv: "", perms_csv: "", tenant: "", raw_json: payload_json
+    );
+    is_s := false; v := "";
+    if SoaFindObjectField(borrow payload_json, "sub", mut borrow is_s, mut borrow v) and is_s then claims.sub := v; end if;
+    is_s := false; v := "";
+    if SoaFindObjectField(borrow payload_json, "iss", mut borrow is_s, mut borrow v) and is_s then claims.iss := v; end if;
+    is_s := false; v := "";
+    if SoaFindObjectField(borrow payload_json, "aud", mut borrow is_s, mut borrow v) and is_s then claims.aud := v; end if;
+    is_s := false; v := "";
+    if SoaFindObjectField(borrow payload_json, "jti", mut borrow is_s, mut borrow v) and is_s then claims.jti := v; end if;
+    is_s := false; v := "";
+    if SoaFindObjectField(borrow payload_json, "roles", mut borrow is_s, mut borrow v) and is_s then claims.roles_csv := v; end if;
+    is_s := false; v := "";
+    if SoaFindObjectField(borrow payload_json, "perms", mut borrow is_s, mut borrow v) and is_s then claims.perms_csv := v; end if;
+    is_s := false; v := "";
+    if SoaFindObjectField(borrow payload_json, "tenant", mut borrow is_s, mut borrow v) and is_s then claims.tenant := v; end if;
+
+    v := SoaGetRawFieldExact(borrow payload_json, "exp");
+    if Length(borrow v) > 0 then
+        oi := TryStrToInt(v);
+        if oi.is_some then claims.exp := Int64(oi.value); end if;
+    end if;
+    v := SoaGetRawFieldExact(borrow payload_json, "iat");
+    if Length(borrow v) > 0 then
+        oi := TryStrToInt(v);
+        if oi.is_some then claims.iat := Int64(oi.value); end if;
+    end if;
+    v := SoaGetRawFieldExact(borrow payload_json, "nbf");
+    if Length(borrow v) > 0 then
+        oi := TryStrToInt(v);
+        if oi.is_some then claims.nbf := Int64(oi.value); end if;
+    end if;
+
+    cur_now := EffectiveNowEpoch(now_epoch);
+    if (claims.exp > Int64(0)) and (cur_now >= claims.exp) then
+        return Err("JWT expired");
+    end if;
+    if (claims.nbf > Int64(0)) and (cur_now < claims.nbf) then
+        return Err("JWT not yet valid (nbf)");
+    end if;
+    return Ok(claims);
+end ExtractJwtClaims;
+
+function ZephyrJwtSignHS256(borrow claims_json, secret: String) return Result<String, String> is
+var
+    signing_in: String;
+    k_b, m_b: array of UInt8;
+    mac_r: Result<array of UInt8, String>;
+begin
+    if Length(borrow secret) < 16 then
+        return Err("HS256 secret too short (minimum 16 chars)");
+    end if;
+    signing_in := EncodeJwtSigningInput(borrow BuildJwtHeader("HS256", ""), borrow claims_json);
+    k_b := Bytes.FromStr(borrow secret);
+    m_b := Bytes.FromStr(borrow signing_in);
+    mac_r := CryptoHmacSha256(borrow k_b, borrow m_b);
+    if mac_r.is_err then return Err(mac_r.error); end if;
+    return Ok(signing_in + "." + Base64UrlEncodeBytes(borrow mac_r.value));
+end ZephyrJwtSignHS256;
+
+function ZephyrJwtVerifyHS256(borrow token, secret: String; now_epoch: Int64) return Result<JwtClaims, String> is
+var
+    hdr_j, pay_j, sign_in: String;
+    sig_b, k_b, m_b: array of UInt8;
+    alg_r: Result<String, String>;
+    mac_r: Result<array of UInt8, String>;
+begin
+    SetLength(sig_b, 0);
+    hdr_j := ""; pay_j := ""; sign_in := "";
+    alg_r := ParseJwtParts(borrow token, "HS256", mut borrow hdr_j, mut borrow pay_j, mut borrow sign_in, mut borrow sig_b);
+    if alg_r.is_err then return Err(alg_r.error); end if;
+
+    k_b := Bytes.FromStr(borrow secret);
+    m_b := Bytes.FromStr(borrow sign_in);
+    mac_r := CryptoHmacSha256(borrow k_b, borrow m_b);
+    if mac_r.is_err then return Err(mac_r.error); end if;
+    if not CryptoConstantTimeEqual(borrow mac_r.value, borrow sig_b) then
+        return Err("Invalid JWT HS256 signature");
+    end if;
+    return ExtractJwtClaims(borrow pay_j, now_epoch);
+end ZephyrJwtVerifyHS256;
+
+function ZephyrJwtSignEdDSA(borrow claims_json, priv_b64u, kid: String) return Result<String, String> is
+var
+    signing_in: String;
+    m_b: array of UInt8;
+    sig_r: Result<array of UInt8, String>;
+begin
+    signing_in := EncodeJwtSigningInput(borrow BuildJwtHeader("EdDSA", borrow kid), borrow claims_json);
+    m_b := Bytes.FromStr(borrow signing_in);
+    sig_r := CryptoEd25519Sign(borrow priv_b64u, borrow m_b);
+    if sig_r.is_err then return Err(sig_r.error); end if;
+    return Ok(signing_in + "." + Base64UrlEncodeBytes(borrow sig_r.value));
+end ZephyrJwtSignEdDSA;
+
+function ZephyrJwtVerifyEdDSA(borrow token, pub_b64u: String; now_epoch: Int64) return Result<JwtClaims, String> is
+var
+    hdr_j, pay_j, sign_in: String;
+    sig_b, m_b: array of UInt8;
+    alg_r: Result<String, String>;
+begin
+    SetLength(sig_b, 0);
+    hdr_j := ""; pay_j := ""; sign_in := "";
+    alg_r := ParseJwtParts(borrow token, "EdDSA", mut borrow hdr_j, mut borrow pay_j, mut borrow sign_in, mut borrow sig_b);
+    if alg_r.is_err then return Err(alg_r.error); end if;
+    m_b := Bytes.FromStr(borrow sign_in);
+    if not CryptoEd25519Verify(borrow pub_b64u, borrow m_b, borrow sig_b) then
+        return Err("Invalid JWT EdDSA signature");
+    end if;
+    return ExtractJwtClaims(borrow pay_j, now_epoch);
+end ZephyrJwtVerifyEdDSA;
+
+function ZephyrJwtSignRS256(borrow claims_json, priv_pem, kid: String) return Result<String, String> is
+var
+    signing_in: String;
+    m_b: array of UInt8;
+    sig_r: Result<array of UInt8, String>;
+begin
+    signing_in := EncodeJwtSigningInput(borrow BuildJwtHeader("RS256", borrow kid), borrow claims_json);
+    m_b := Bytes.FromStr(borrow signing_in);
+    sig_r := CryptoRsaSignSha256(borrow priv_pem, borrow m_b);
+    if sig_r.is_err then return Err(sig_r.error); end if;
+    return Ok(signing_in + "." + Base64UrlEncodeBytes(borrow sig_r.value));
+end ZephyrJwtSignRS256;
+
+function ZephyrJwtVerifyRS256(borrow token, pub_pem: String; now_epoch: Int64) return Result<JwtClaims, String> is
+var
+    hdr_j, pay_j, sign_in: String;
+    sig_b, m_b: array of UInt8;
+    alg_r: Result<String, String>;
+begin
+    SetLength(sig_b, 0);
+    hdr_j := ""; pay_j := ""; sign_in := "";
+    alg_r := ParseJwtParts(borrow token, "RS256", mut borrow hdr_j, mut borrow pay_j, mut borrow sign_in, mut borrow sig_b);
+    if alg_r.is_err then return Err(alg_r.error); end if;
+    m_b := Bytes.FromStr(borrow sign_in);
+    if not CryptoRsaVerifySha256(borrow pub_pem, borrow m_b, borrow sig_b) then
+        return Err("Invalid JWT RS256 signature");
+    end if;
+    return ExtractJwtClaims(borrow pay_j, now_epoch);
+end ZephyrJwtVerifyRS256;
+
+function ZephyrJwtSignES256(borrow claims_json, priv_pem, kid: String) return Result<String, String> is
+var
+    signing_in: String;
+    m_b: array of UInt8;
+    sig_r: Result<array of UInt8, String>;
+begin
+    signing_in := EncodeJwtSigningInput(borrow BuildJwtHeader("ES256", borrow kid), borrow claims_json);
+    m_b := Bytes.FromStr(borrow signing_in);
+    sig_r := CryptoEcP256SignSha256Raw(borrow priv_pem, borrow m_b);
+    if sig_r.is_err then return Err(sig_r.error); end if;
+    return Ok(signing_in + "." + Base64UrlEncodeBytes(borrow sig_r.value));
+end ZephyrJwtSignES256;
+
+function ZephyrJwtVerifyES256(borrow token, pub_pem: String; now_epoch: Int64) return Result<JwtClaims, String> is
+var
+    hdr_j, pay_j, sign_in: String;
+    sig_b, m_b: array of UInt8;
+    alg_r: Result<String, String>;
+begin
+    SetLength(sig_b, 0);
+    hdr_j := ""; pay_j := ""; sign_in := "";
+    alg_r := ParseJwtParts(borrow token, "ES256", mut borrow hdr_j, mut borrow pay_j, mut borrow sign_in, mut borrow sig_b);
+    if alg_r.is_err then return Err(alg_r.error); end if;
+    m_b := Bytes.FromStr(borrow sign_in);
+    if not CryptoEcP256VerifySha256Raw(borrow pub_pem, borrow m_b, borrow sig_b) then
+        return Err("Invalid JWT ES256 signature");
+    end if;
+    return ExtractJwtClaims(borrow pay_j, now_epoch);
+end ZephyrJwtVerifyES256;
+
+// ---------------------------------------------------------------------------
+// Session Manager: Refresh-Token Rotation & Reuse Revocation
+// ---------------------------------------------------------------------------
+
+function NewSessionManager() return SessionManager is
+var
+    recs: array of RefreshRecord;
+    jtis: array of String;
+begin
+    SetLength(recs, 0);
+    SetLength(jtis, 0);
+    return SessionManager(refresh_records: recs, revoked_jtis: jtis);
+end NewSessionManager;
+
+function IssuePairWithFamily(
+    mut borrow mgr: SessionManager;
+    borrow user_id, username, tenant_id, roles_csv, perms_csv, family_id, hs256_secret, iss, aud: String;
+    access_ttl_sec, refresh_ttl_sec, now_epoch: Int64
+) return Result<TokenPair, String> is
+var
+    jti_r, ref_r, r_hash: Result<String, String>;
+    cur_now: Int64;
+    claims_json: String;
+    jwt_r: Result<String, String>;
+begin
+    cur_now := EffectiveNowEpoch(now_epoch);
+    jti_r := CryptoRandomTokenUrlSafe(16);
+    ref_r := CryptoRandomTokenUrlSafe(32);
+    if jti_r.is_err then return Err(jti_r.error); end if;
+    if ref_r.is_err then return Err(ref_r.error); end if;
+
+    r_hash := CryptoSha256Hex(borrow ref_r.value);
+    if r_hash.is_err then return Err(r_hash.error); end if;
+
+    claims_json := ZephyrJwtBuildClaimsJson(
+        borrow user_id, borrow iss, borrow aud,
+        borrow roles_csv, borrow perms_csv, borrow tenant_id,
+        borrow jti_r.value, cur_now, cur_now + access_ttl_sec
+    );
+    jwt_r := ZephyrJwtSignHS256(borrow claims_json, borrow hs256_secret);
+    if jwt_r.is_err then return Err(jwt_r.error); end if;
+
+    mgr.refresh_records.Push(RefreshRecord(
+        token_hash: r_hash.value,
+        family_id: family_id,
+        user_id: user_id,
+        username: username,
+        tenant_id: tenant_id,
+        roles_csv: roles_csv,
+        perms_csv: perms_csv,
+        exp_epoch: cur_now + refresh_ttl_sec,
+        used: false,
+        revoked: false
+    ));
+
+    return Ok(TokenPair(
+        access_token: jwt_r.value,
+        refresh_token: ref_r.value,
+        token_type: "Bearer",
+        expires_in: access_ttl_sec,
+        family_id: family_id,
+        access_jti: jti_r.value
+    ));
+end IssuePairWithFamily;
+
+function IssueTokenPair(mut borrow mgr: SessionManager; borrow user: AuthUser; borrow hs256_secret, iss, aud: String; access_ttl_sec, refresh_ttl_sec, now_epoch: Int64) return Result<TokenPair, String> is
+var
+    fam_r: Result<String, String>;
+begin
+    fam_r := CryptoRandomTokenUrlSafe(12);
+    if fam_r.is_err then return Err(fam_r.error); end if;
+    return IssuePairWithFamily(
+        mut borrow mgr,
+        borrow user.user_id, borrow user.username, borrow user.tenant_id,
+        borrow JoinCsv(borrow user.roles), borrow JoinCsv(borrow user.direct_permissions),
+        borrow fam_r.value, borrow hs256_secret, borrow iss, borrow aud,
+        access_ttl_sec, refresh_ttl_sec, now_epoch
+    );
+end IssueTokenPair;
+
+procedure RevokeFamily(mut borrow mgr: SessionManager; borrow family_id: String) is
+var
+    i, n: Int32;
+begin
+    n := Int32(Length(borrow mgr.refresh_records));
+    i := 0;
+    while i < n do
+        if mgr.refresh_records[i].family_id = family_id then
+            mgr.refresh_records[i].revoked := true;
+        end if;
+        i := i + 1;
+    end while;
+end RevokeFamily;
+
+function RotateRefreshToken(mut borrow mgr: SessionManager; borrow refresh_token, hs256_secret, iss, aud: String; access_ttl_sec, refresh_ttl_sec, now_epoch: Int64) return Result<TokenPair, String> is
+var
+    h_r: Result<String, String>;
+    i, n, found_idx: Int32;
+    cur_now: Int64;
+    rec: RefreshRecord;
+begin
+    h_r := CryptoSha256Hex(borrow refresh_token);
+    if h_r.is_err then return Err(h_r.error); end if;
+
+    found_idx := -1;
+    n := Int32(Length(borrow mgr.refresh_records));
+    i := 0;
+    while i < n do
+        if CryptoConstantTimeEqualStr(borrow mgr.refresh_records[i].token_hash, borrow h_r.value) then
+            found_idx := i;
+            break;
+        end if;
+        i := i + 1;
+    end while;
+    if found_idx < 0 then
+        return Err("Unknown refresh token");
+    end if;
+
+    rec := mgr.refresh_records[found_idx];
+    if rec.revoked then
+        return Err("Refresh token revoked");
+    end if;
+    if rec.used then
+        // Refresh-token reuse detected -> revoke entire token family
+        RevokeFamily(mut borrow mgr, borrow rec.family_id);
+        return Err("Refresh token reuse detected; session family revoked");
+    end if;
+    cur_now := EffectiveNowEpoch(now_epoch);
+    if cur_now >= rec.exp_epoch then
+        return Err("Refresh token expired");
+    end if;
+
+    mgr.refresh_records[found_idx].used := true;
+    return IssuePairWithFamily(
+        mut borrow mgr,
+        borrow rec.user_id, borrow rec.username, borrow rec.tenant_id,
+        borrow rec.roles_csv, borrow rec.perms_csv,
+        borrow rec.family_id, borrow hs256_secret, borrow iss, borrow aud,
+        access_ttl_sec, refresh_ttl_sec, cur_now
+    );
+end RotateRefreshToken;
+
+procedure RevokeRefreshToken(mut borrow mgr: SessionManager; borrow refresh_token: String) is
+var
+    h_r: Result<String, String>;
+    fam: String;
+    i, n: Int32;
+begin
+    h_r := CryptoSha256Hex(borrow refresh_token);
+    if h_r.is_err then return; end if;
+    n := Int32(Length(borrow mgr.refresh_records));
+    i := 0;
+    while i < n do
+        if CryptoConstantTimeEqualStr(borrow mgr.refresh_records[i].token_hash, borrow h_r.value) then
+            fam := mgr.refresh_records[i].family_id;
+            RevokeFamily(mut borrow mgr, borrow fam);
+            return;
+        end if;
+        i := i + 1;
+    end while;
+end RevokeRefreshToken;
+
+procedure RevokeAccessJti(mut borrow mgr: SessionManager; borrow jti: String) is
+begin
+    if (Length(borrow Trim(jti)) > 0) and (not IsAccessJtiRevoked(borrow mgr, borrow jti)) then
+        mgr.revoked_jtis.Push(jti);
+    end if;
+end RevokeAccessJti;
+
+function IsAccessJtiRevoked(borrow mgr: SessionManager; borrow jti: String) return Bool is
+var
+    i, n: Int32;
+begin
+    n := Int32(Length(borrow mgr.revoked_jtis));
+    i := 0;
+    while i < n do
+        if mgr.revoked_jtis[i] = jti then
+            return true;
+        end if;
+        i := i + 1;
+    end while;
+    return false;
+end IsAccessJtiRevoked;
+
+procedure RevokeUserSessions(mut borrow mgr: SessionManager; borrow user_id: String) is
+var
+    i, n: Int32;
+begin
+    n := Int32(Length(borrow mgr.refresh_records));
+    i := 0;
+    while i < n do
+        if mgr.refresh_records[i].user_id = user_id then
+            mgr.refresh_records[i].revoked := true;
+        end if;
+        i := i + 1;
+    end while;
+end RevokeUserSessions;
+
+// ---------------------------------------------------------------------------
+// External IdP / JWKS Validation (RS256, ES256, EdDSA + Cache)
+// ---------------------------------------------------------------------------
+
+function NewJwksCache(borrow jwks_url: String; ttl_seconds: Int64) return JwksCache is
+var
+    empty_k: array of JwkEntry;
+begin
+    SetLength(empty_k, 0);
+    return JwksCache(jwks_url: jwks_url, ttl_seconds: ttl_seconds, fetched_at_epoch: 0, keys: empty_k);
+end NewJwksCache;
+
+function ParseSingleJwk(borrow obj_json: String) return JwkEntry is
+var
+    ent: JwkEntry;
+    is_s: Bool;
+    v: String;
+begin
+    ent := JwkEntry(kty: "", kid: "", alg: "", crv: "", n: "", e: "", x: "", y: "");
+    is_s := false; v := "";
+    if SoaFindObjectField(borrow obj_json, "kty", mut borrow is_s, mut borrow v) and is_s then ent.kty := v; end if;
+    is_s := false; v := "";
+    if SoaFindObjectField(borrow obj_json, "kid", mut borrow is_s, mut borrow v) and is_s then ent.kid := v; end if;
+    is_s := false; v := "";
+    if SoaFindObjectField(borrow obj_json, "alg", mut borrow is_s, mut borrow v) and is_s then ent.alg := v; end if;
+    is_s := false; v := "";
+    if SoaFindObjectField(borrow obj_json, "crv", mut borrow is_s, mut borrow v) and is_s then ent.crv := v; end if;
+    is_s := false; v := "";
+    if SoaFindObjectField(borrow obj_json, "n", mut borrow is_s, mut borrow v) and is_s then ent.n := v; end if;
+    is_s := false; v := "";
+    if SoaFindObjectField(borrow obj_json, "e", mut borrow is_s, mut borrow v) and is_s then ent.e := v; end if;
+    is_s := false; v := "";
+    if SoaFindObjectField(borrow obj_json, "x", mut borrow is_s, mut borrow v) and is_s then ent.x := v; end if;
+    is_s := false; v := "";
+    if SoaFindObjectField(borrow obj_json, "y", mut borrow is_s, mut borrow v) and is_s then ent.y := v; end if;
+    return ent;
+end ParseSingleJwk;
+
+function LoadJwksJson(mut borrow cache: JwksCache; borrow jwks_json: String; now_epoch: Int64) return Result<Int32, String> is
+var
+    keys_arr_raw: String;
+    items_r: Result<array of String, String>;
+    out_k: array of JwkEntry;
+    i, n: Int32;
+begin
+    keys_arr_raw := SoaGetRawFieldExact(borrow jwks_json, "keys");
+    if Length(borrow keys_arr_raw) = 0 then
+        return Err("JWKS JSON missing 'keys' array");
+    end if;
+    items_r := SoaParseJsonArrayItems(borrow keys_arr_raw);
+    if items_r.is_err then
+        return Err("Malformed JWKS keys array: " + items_r.error);
+    end if;
+    SetLength(out_k, 0);
+    n := Int32(Length(borrow items_r.value));
+    i := 0;
+    while i < n do
+        out_k.Push(ParseSingleJwk(borrow items_r.value[i]));
+        i := i + 1;
+    end while;
+    cache.keys := out_k;
+    cache.fetched_at_epoch := EffectiveNowEpoch(now_epoch);
+    return Ok(n);
+end LoadJwksJson;
+
+function FetchAndCacheJwks(mut borrow cache: JwksCache; now_epoch: Int64) return Result<Int32, String> is
+var
+    body_r: Result<String, String>;
+begin
+    if Length(borrow Trim(cache.jwks_url)) = 0 then
+        return Err("JWKS URL is empty");
+    end if;
+    body_r := ZAuthCurlGetJson(borrow cache.jwks_url);
+    if body_r.is_err then
+        return Err(body_r.error);
+    end if;
+    return LoadJwksJson(mut borrow cache, borrow body_r.value, now_epoch);
+end FetchAndCacheJwks;
+
+function JwkMatchesKey(borrow k: JwkEntry; borrow kid, alg: String) return Bool is
+begin
+    if (Length(borrow kid) > 0) and (Length(borrow k.kid) > 0) and (k.kid <> kid) then
+        return false;
+    end if;
+    if (alg = "RS256") and (k.kty = "RSA") then return true; end if;
+    if (alg = "ES256") and (k.kty = "EC") and (k.crv = "P-256") then return true; end if;
+    if (alg = "EdDSA") and (k.kty = "OKP") and (k.crv = "Ed25519") then return true; end if;
+    return false;
+end JwkMatchesKey;
+
+function VerifyWithJwk(borrow jwk: JwkEntry; borrow alg, signing_in: String; borrow sig_b: array of UInt8) return Bool is
+var
+    msg_b: array of UInt8;
+begin
+    msg_b := Bytes.FromStr(borrow signing_in);
+    if alg = "RS256" then
+        return CryptoRsaVerifyJwkSha256(borrow jwk.n, borrow jwk.e, borrow msg_b, borrow sig_b);
+    else if alg = "ES256" then
+        return CryptoEcP256VerifyJwkSha256Raw(borrow jwk.x, borrow jwk.y, borrow msg_b, borrow sig_b);
+    else if alg = "EdDSA" then
+        return CryptoEd25519Verify(borrow jwk.x, borrow msg_b, borrow sig_b);
+    end if;
+    return false;
+end VerifyWithJwk;
+
+function VerifyExternalJwtWithJwks(mut borrow cache: JwksCache; borrow token, expected_iss, expected_aud: String; now_epoch: Int64) return Result<JwtClaims, String> is
+var
+    hdr_j, pay_j, sign_in, alg_v, kid_v: String;
+    sig_b: array of UInt8;
+    alg_r: Result<String, String>;
+    is_s, matched_sig, need_refresh: Bool;
+    cur_now: Int64;
+    i, n: Int32;
+    fetch_r: Result<Int32, String>;
+    claims_r: Result<JwtClaims, String>;
+begin
+    SetLength(sig_b, 0);
+    hdr_j := ""; pay_j := ""; sign_in := "";
+    alg_r := ParseJwtParts(borrow token, "", mut borrow hdr_j, mut borrow pay_j, mut borrow sign_in, mut borrow sig_b);
+    if alg_r.is_err then return Err(alg_r.error); end if;
+    alg_v := alg_r.value;
+    if (alg_v <> "RS256") and (alg_v <> "ES256") and (alg_v <> "EdDSA") then
+        return Err("Unsupported external JWKS JWT algorithm: " + alg_v);
+    end if;
+
+    is_s := false; kid_v := "";
+    if SoaFindObjectField(borrow hdr_j, "kid", mut borrow is_s, mut borrow kid_v) and is_s then
+        kid_v := Trim(kid_v);
+    else
+        kid_v := "";
+    end if;
+
+    cur_now := EffectiveNowEpoch(now_epoch);
+    need_refresh := (Int32(Length(borrow cache.keys)) = 0) or
+                    ((cache.ttl_seconds > Int64(0)) and ((cur_now - cache.fetched_at_epoch) >= cache.ttl_seconds));
+    if need_refresh and (Length(borrow Trim(cache.jwks_url)) > 0) then
+        fetch_r := FetchAndCacheJwks(mut borrow cache, cur_now);
+        if fetch_r.is_err and (Int32(Length(borrow cache.keys)) = 0) then
+            return Err(fetch_r.error);
+        end if;
+    end if;
+
+    matched_sig := false;
+    n := Int32(Length(borrow cache.keys));
+    i := 0;
+    while i < n do
+        if JwkMatchesKey(borrow cache.keys[i], borrow kid_v, borrow alg_v) then
+            if VerifyWithJwk(borrow cache.keys[i], borrow alg_v, borrow sign_in, borrow sig_b) then
+                matched_sig := true;
+                break;
+            end if;
+        end if;
+        i := i + 1;
+    end while;
+
+    if (not matched_sig) and (Length(borrow Trim(cache.jwks_url)) > 0) then
+        // Key rotation fallback: force refresh once
+        fetch_r := FetchAndCacheJwks(mut borrow cache, cur_now);
+        if fetch_r.is_ok then
+            n := Int32(Length(borrow cache.keys));
+            i := 0;
+            while i < n do
+                if JwkMatchesKey(borrow cache.keys[i], borrow kid_v, borrow alg_v) then
+                    if VerifyWithJwk(borrow cache.keys[i], borrow alg_v, borrow sign_in, borrow sig_b) then
+                        matched_sig := true;
+                        break;
+                    end if;
+                end if;
+                i := i + 1;
+            end while;
+        end if;
+    end if;
+
+    if not matched_sig then
+        return Err("External JWT signature verification failed against JWKS");
+    end if;
+
+    claims_r := ExtractJwtClaims(borrow pay_j, cur_now);
+    if claims_r.is_err then return claims_r; end if;
+    if (Length(borrow expected_iss) > 0) and (claims_r.value.iss <> expected_iss) then
+        return Err("JWT issuer mismatch");
+    end if;
+    if (Length(borrow expected_aud) > 0) and (claims_r.value.aud <> expected_aud) then
+        return Err("JWT audience mismatch");
+    end if;
+    return claims_r;
+end VerifyExternalJwtWithJwks;
+
+// ---------------------------------------------------------------------------
+// OAuth2 / OIDC SSO Integration Helpers
+// ---------------------------------------------------------------------------
+
+function OidcGoogleConfig(borrow client_id, client_secret, redirect_uri: String) return OidcProviderConfig is
+begin
+    return OidcProviderConfig(
+        provider_name: "google",
+        auth_endpoint: "https://accounts.google.com/o/oauth2/v2/auth",
+        token_endpoint: "https://oauth2.googleapis.com/token",
+        jwks_uri: "https://www.googleapis.com/oauth2/v3/certs",
+        client_id: client_id,
+        client_secret: client_secret,
+        redirect_uri: redirect_uri,
+        scopes: "openid profile email"
+    );
+end OidcGoogleConfig;
+
+function OidcSupabaseConfig(borrow project_ref, client_id, client_secret, redirect_uri: String) return OidcProviderConfig is
+var
+    base_u: String;
+begin
+    base_u := "https://" + Trim(project_ref) + ".supabase.co/auth/v1";
+    return OidcProviderConfig(
+        provider_name: "supabase",
+        auth_endpoint: base_u + "/authorize",
+        token_endpoint: base_u + "/token",
+        jwks_uri: base_u + "/.well-known/jwks.json",
+        client_id: client_id,
+        client_secret: client_secret,
+        redirect_uri: redirect_uri,
+        scopes: "openid email profile"
+    );
+end OidcSupabaseConfig;
+
+function OidcAuth0Config(borrow domain, client_id, client_secret, redirect_uri: String) return OidcProviderConfig is
+var
+    base_u: String;
+begin
+    base_u := "https://" + Trim(domain);
+    return OidcProviderConfig(
+        provider_name: "auth0",
+        auth_endpoint: base_u + "/authorize",
+        token_endpoint: base_u + "/oauth/token",
+        jwks_uri: base_u + "/.well-known/jwks.json",
+        client_id: client_id,
+        client_secret: client_secret,
+        redirect_uri: redirect_uri,
+        scopes: "openid profile email"
+    );
+end OidcAuth0Config;
+
+function OidcKeycloakConfig(borrow base_url, realm, client_id, client_secret, redirect_uri: String) return OidcProviderConfig is
+var
+    oidc_base: String;
+begin
+    oidc_base := Trim(base_url) + "/realms/" + Trim(realm) + "/protocol/openid-connect";
+    return OidcProviderConfig(
+        provider_name: "keycloak",
+        auth_endpoint: oidc_base + "/auth",
+        token_endpoint: oidc_base + "/token",
+        jwks_uri: oidc_base + "/certs",
+        client_id: client_id,
+        client_secret: client_secret,
+        redirect_uri: redirect_uri,
+        scopes: "openid profile email"
+    );
+end OidcKeycloakConfig;
+
+function BuildOidcAuthorizeUrl(borrow cfg: OidcProviderConfig; borrow state, nonce, pkce_verifier: String) return Result<String, String> is
+var
+    sha_r: Result<array of UInt8, String>;
+    chal, q: String;
+begin
+    sha_r := CryptoSha256(borrow Bytes.FromStr(borrow pkce_verifier));
+    if sha_r.is_err then return Err(sha_r.error); end if;
+    chal := Base64UrlEncodeBytes(borrow sha_r.value);
+    q := cfg.auth_endpoint +
+         "?response_type=code" +
+         "&client_id=" + Url.PercentEncode(borrow cfg.client_id) +
+         "&redirect_uri=" + Url.PercentEncode(borrow cfg.redirect_uri) +
+         "&scope=" + Url.PercentEncode(borrow cfg.scopes) +
+         "&state=" + Url.PercentEncode(borrow state) +
+         "&nonce=" + Url.PercentEncode(borrow nonce) +
+         "&code_challenge=" + Url.PercentEncode(borrow chal) +
+         "&code_challenge_method=S256";
+    return Ok(q);
+end BuildOidcAuthorizeUrl;
+
+function VerifyOidcCallbackState(borrow expected_state, actual_state: String) return Bool is
+begin
+    return (Length(borrow expected_state) > 0) and CryptoConstantTimeEqualStr(borrow expected_state, borrow actual_state);
+end VerifyOidcCallbackState;
+
+function ExchangeOidcCodeJsonBody(borrow cfg: OidcProviderConfig; borrow code, pkce_verifier: String) return String is
+begin
+    return "{\"grant_type\":\"authorization_code\",\"code\":\"" + SoaJsonEscape(borrow code) +
+           "\",\"client_id\":\"" + SoaJsonEscape(borrow cfg.client_id) +
+           "\",\"client_secret\":\"" + SoaJsonEscape(borrow cfg.client_secret) +
+           "\",\"redirect_uri\":\"" + SoaJsonEscape(borrow cfg.redirect_uri) +
+           "\",\"code_verifier\":\"" + SoaJsonEscape(borrow pkce_verifier) + "\"}";
+end ExchangeOidcCodeJsonBody;
+
+// ---------------------------------------------------------------------------
+// Scoped API Keys & HttpOnly/SameSite/Secure Session Cookies
+// ---------------------------------------------------------------------------
+
+function NewApiKeyStore() return ApiKeyStore is
+var
+    empty_k: array of ApiKeyRecord;
+begin
+    SetLength(empty_k, 0);
+    return ApiKeyStore(keys: empty_k);
+end NewApiKeyStore;
+
+function CreateApiKey(mut borrow store: ApiKeyStore; borrow owner_id, label, scopes_csv, tenant: String; exp_epoch: Int64) return Result<CreatedApiKey, String> is
+var
+    kid_r, sec_r, h_r: Result<String, String>;
+    full_key, pref: String;
+    rec: ApiKeyRecord;
+begin
+    kid_r := CryptoRandomHex(4);
+    sec_r := CryptoRandomTokenUrlSafe(24);
+    if kid_r.is_err then return Err(kid_r.error); end if;
+    if sec_r.is_err then return Err(sec_r.error); end if;
+    pref := kid_r.value;
+    full_key := "zph_live_" + pref + "_" + sec_r.value;
+    h_r := CryptoSha256Hex(borrow full_key);
+    if h_r.is_err then return Err(h_r.error); end if;
+
+    rec := ApiKeyRecord(
+        key_id: pref,
+        prefix: "zph_live_" + pref,
+        secret_hash: h_r.value,
+        owner_id: owner_id,
+        label: label,
+        scopes_csv: scopes_csv,
+        tenant: tenant,
+        exp_epoch: exp_epoch,
+        revoked: false
+    );
+    store.keys.Push(rec);
+    return Ok(CreatedApiKey(plaintext_key: full_key, record_info: rec));
+end CreateApiKey;
+
+function PermMatches(borrow granted, required: String) return Bool is
+var
+    g_low, r_low, base_p: String;
+    g_len: Int32;
+begin
+    g_low := LowerCase(Trim(granted));
+    r_low := LowerCase(Trim(required));
+    if g_low = "*" then return true; end if;
+    if g_low = r_low then return true; end if;
+    g_len := Int32(Length(borrow g_low));
+    if (g_len >= 2) and EndsWith(g_low, ":*") then
+        base_p := Substring(borrow g_low, 0, UInt32(g_len - 1));
+        return StartsWith(r_low, base_p);
+    end if;
+    return false;
+end PermMatches;
+
+function CsvGrantsScope(borrow csv, required_scope: String) return Bool is
+var
+    items: array of String;
+    i, n: Int32;
+begin
+    if Length(borrow Trim(required_scope)) = 0 then
+        return true;
+    end if;
+    items := SplitCsvNonEmpty(borrow csv);
+    n := Int32(Length(items));
+    i := 0;
+    while i < n do
+        if PermMatches(borrow items[i], borrow required_scope) then
+            return true;
+        end if;
+        i := i + 1;
+    end while;
+    return false;
+end CsvGrantsScope;
+
+function AuthenticateApiKey(borrow store: ApiKeyStore; borrow raw_key, required_scope: String; now_epoch: Int64) return Result<ApiKeyRecord, String> is
+var
+    h_r: Result<String, String>;
+    i, n, found_idx: Int32;
+    rec: ApiKeyRecord;
+    cur_now: Int64;
+begin
+    h_r := CryptoSha256Hex(borrow Trim(raw_key));
+    if h_r.is_err then return Err(h_r.error); end if;
+    found_idx := -1;
+    n := Int32(Length(borrow store.keys));
+    i := 0;
+    while i < n do
+        if CryptoConstantTimeEqualStr(borrow store.keys[i].secret_hash, borrow h_r.value) then
+            found_idx := i;
+            break;
+        end if;
+        i := i + 1;
+    end while;
+    if found_idx < 0 then
+        return Err("Invalid API key");
+    end if;
+    rec := store.keys[found_idx];
+    if rec.revoked then
+        return Err("API key revoked");
+    end if;
+    cur_now := EffectiveNowEpoch(now_epoch);
+    if (rec.exp_epoch > Int64(0)) and (cur_now >= rec.exp_epoch) then
+        return Err("API key expired");
+    end if;
+    if not CsvGrantsScope(borrow rec.scopes_csv, borrow required_scope) then
+        return Err("API key missing required scope: " + required_scope);
+    end if;
+    return Ok(rec);
+end AuthenticateApiKey;
+
+procedure RevokeApiKey(mut borrow store: ApiKeyStore; borrow key_id: String) is
+var
+    i, n: Int32;
+begin
+    n := Int32(Length(borrow store.keys));
+    i := 0;
+    while i < n do
+        if store.keys[i].key_id = key_id then
+            store.keys[i].revoked := true;
+        end if;
+        i := i + 1;
+    end while;
+end RevokeApiKey;
+
+function BuildSessionCookieHeader(borrow name, value: String; max_age_sec: Int32; secure: Bool; borrow same_site: String) return String is
+var
+    ss, hdr: String;
+begin
+    ss := Trim(same_site);
+    if Length(borrow ss) = 0 then ss := "Lax"; end if;
+    hdr := Trim(name) + "=" + value + "; Path=/; HttpOnly; SameSite=" + ss;
+    if max_age_sec >= 0 then
+        hdr := hdr + "; Max-Age=" + IntToStr(max_age_sec);
+    end if;
+    if secure then
+        hdr := hdr + "; Secure";
+    end if;
+    return hdr;
+end BuildSessionCookieHeader;
+
+function ExtractBearerOrCookieToken(borrow req: Request; borrow cookie_name: String) return String is
+var
+    tok: String;
+begin
+    tok := Trim(req.BearerToken());
+    if Length(borrow tok) > 0 then
+        return tok;
+    end if;
+    if Length(borrow Trim(cookie_name)) > 0 then
+        return Trim(req.Cookie(borrow cookie_name));
+    end if;
+    return "";
+end ExtractBearerOrCookieToken;
+
+// ---------------------------------------------------------------------------
+// Granular mORMot-Style RBAC, Guards, Field Projection, CSRF, Lockout & Audit
+// ---------------------------------------------------------------------------
+
+function NewAuthGroup(borrow name, perms_csv: String) return AuthGroup is
+begin
+    return AuthGroup(name: Trim(name), permissions: SplitCsvNonEmpty(borrow perms_csv));
+end NewAuthGroup;
+
+function NewAuthUser(borrow user_id, username, tenant_id, roles_csv, direct_perms_csv, allowed_fields_csv: String) return AuthUser is
+begin
+    return AuthUser(
+        user_id: Trim(user_id),
+        username: Trim(username),
+        tenant_id: Trim(tenant_id),
+        roles: SplitCsvNonEmpty(borrow roles_csv),
+        direct_permissions: SplitCsvNonEmpty(borrow direct_perms_csv),
+        allowed_fields: SplitCsvNonEmpty(borrow allowed_fields_csv)
+    );
+end NewAuthUser;
+
+function NewRbacPolicy(failed_limit: Int32; lockout_seconds: Int64) return RbacPolicy is
+var
+    g: array of AuthGroup;
+    u: array of AuthUser;
+    l: array of LockoutEntry;
+    a: array of SecurityAuditEvent;
+begin
+    SetLength(g, 0);
+    SetLength(u, 0);
+    SetLength(l, 0);
+    SetLength(a, 0);
+    return RbacPolicy(
+        groups: g,
+        users: u,
+        lockouts: l,
+        failed_attempt_limit: failed_limit,
+        lockout_seconds: lockout_seconds,
+        audit_events: a
+    );
+end NewRbacPolicy;
+
+procedure PolicyAddGroup(mut borrow policy: RbacPolicy; borrow grp: AuthGroup) is
+begin
+    policy.groups.Push(grp);
+end PolicyAddGroup;
+
+procedure PolicyAddUser(mut borrow policy: RbacPolicy; borrow user: AuthUser) is
+begin
+    policy.users.Push(user);
+end PolicyAddUser;
+
+function PolicyFindUser(borrow policy: RbacPolicy; borrow user_id: String) return Option<AuthUser> is
+var
+    i, n: Int32;
+begin
+    n := Int32(Length(borrow policy.users));
+    i := 0;
+    while i < n do
+        if policy.users[i].user_id = user_id then
+            return Some(policy.users[i]);
+        end if;
+        i := i + 1;
+    end while;
+    return None;
+end PolicyFindUser;
+
+function UserHasRole(borrow user: AuthUser; borrow role_name: String) return Bool is
+var
+    i, n: Int32;
+    target: String;
+begin
+    target := LowerCase(Trim(role_name));
+    n := Int32(Length(borrow user.roles));
+    i := 0;
+    while i < n do
+        if LowerCase(user.roles[i]) = target then
+            return true;
+        end if;
+        i := i + 1;
+    end while;
+    return false;
+end UserHasRole;
+
+function UserHasPermission(borrow policy: RbacPolicy; borrow user: AuthUser; borrow perm: String) return Bool is
+var
+    i, j, k, n_dp, n_r, n_g, n_gp: Int32;
+    r_low: String;
+begin
+    n_dp := Int32(Length(borrow user.direct_permissions));
+    i := 0;
+    while i < n_dp do
+        if PermMatches(borrow user.direct_permissions[i], borrow perm) then
+            return true;
+        end if;
+        i := i + 1;
+    end while;
+
+    n_r := Int32(Length(borrow user.roles));
+    n_g := Int32(Length(borrow policy.groups));
+    i := 0;
+    while i < n_r do
+        r_low := LowerCase(user.roles[i]);
+        j := 0;
+        while j < n_g do
+            if LowerCase(policy.groups[j].name) = r_low then
+                n_gp := Int32(Length(borrow policy.groups[j].permissions));
+                k := 0;
+                while k < n_gp do
+                    if PermMatches(borrow policy.groups[j].permissions[k], borrow perm) then
+                        return true;
+                    end if;
+                    k := k + 1;
+                end while;
+            end if;
+            j := j + 1;
+        end while;
+        i := i + 1;
+    end while;
+    return false;
+end UserHasPermission;
+
+function AuthUserFromClaims(borrow policy: RbacPolicy; borrow c: JwtClaims) return AuthUser is
+var
+    found_u: Option<AuthUser>;
+begin
+    found_u := PolicyFindUser(borrow policy, borrow c.sub);
+    if found_u.is_some then
+        return found_u.value;
+    end if;
+    return NewAuthUser(borrow c.sub, borrow c.sub, borrow c.tenant, borrow c.roles_csv, borrow c.perms_csv, "*");
+end AuthUserFromClaims;
+
+function AuthorizeRequestJwt(borrow policy: RbacPolicy; borrow req: Request; borrow hs256_secret, cookie_name: String; now_epoch: Int64) return Result<AuthUser, Response> is
+var
+    tok: String;
+    ver_r: Result<JwtClaims, String>;
+begin
+    tok := ExtractBearerOrCookieToken(borrow req, borrow cookie_name);
+    if Length(borrow tok) = 0 then
+        return Err(Unauthorized("Missing Bearer token or session cookie"));
+    end if;
+    ver_r := ZephyrJwtVerifyHS256(borrow tok, borrow hs256_secret, now_epoch);
+    if ver_r.is_err then
+        return Err(Unauthorized(ver_r.error));
+    end if;
+    return Ok(AuthUserFromClaims(borrow policy, borrow ver_r.value));
+end AuthorizeRequestJwt;
+
+function AuthorizeRequestPermission(borrow policy: RbacPolicy; borrow req: Request; borrow hs256_secret, cookie_name: String; now_epoch: Int64; borrow required_perm: String) return Result<AuthUser, Response> is
+var
+    auth_r: Result<AuthUser, Response>;
+begin
+    auth_r := AuthorizeRequestJwt(borrow policy, borrow req, borrow hs256_secret, borrow cookie_name, now_epoch);
+    if auth_r.is_err then
+        return auth_r;
+    end if;
+    if not UserHasPermission(borrow policy, borrow auth_r.value, borrow required_perm) then
+        return Err(Forbidden("Missing permission: " + required_perm));
+    end if;
+    return auth_r;
+end AuthorizeRequestPermission;
+
+function ApplyJwtMiddleware(borrow hs256_secret: String; now_epoch: Int64; borrow req: Request; next: NextFn) return Response is
+var
+    tok: String;
+    vr: Result<JwtClaims, String>;
+begin
+    tok := ExtractBearerOrCookieToken(borrow req, "bv_session");
+    if Length(borrow tok) = 0 then
+        return Unauthorized("Missing authentication token");
+    end if;
+    vr := ZephyrJwtVerifyHS256(borrow tok, borrow hs256_secret, now_epoch);
+    if vr.is_err then
+        return Unauthorized(vr.error);
+    end if;
+    return next(req);
+end ApplyJwtMiddleware;
+
+function MiddlewareRequireJwt(borrow hs256_secret: String; now_epoch: Int64) return MiddlewareFunc is
+begin
+    return fn(req: Request; next: NextFn) return Response => ApplyJwtMiddleware(borrow hs256_secret, now_epoch, borrow req, next);
+end MiddlewareRequireJwt;
+
+function ApplyPermissionMiddleware(borrow policy: RbacPolicy; borrow hs256_secret: String; now_epoch: Int64; borrow required_perm: String; borrow req: Request; next: NextFn) return Response is
+var
+    ar: Result<AuthUser, Response>;
+begin
+    ar := AuthorizeRequestPermission(borrow policy, borrow req, borrow hs256_secret, "bv_session", now_epoch, borrow required_perm);
+    if ar.is_err then
+        return ar.error;
+    end if;
+    return next(req);
+end ApplyPermissionMiddleware;
+
+function MiddlewareRequirePermission(borrow policy: RbacPolicy; borrow hs256_secret: String; now_epoch: Int64; borrow required_perm: String) return MiddlewareFunc is
+begin
+    return fn(req: Request; next: NextFn) return Response => ApplyPermissionMiddleware(borrow policy, borrow hs256_secret, now_epoch, borrow required_perm, borrow req, next);
+end MiddlewareRequirePermission;
+
+function ApplyRoleMiddleware(borrow policy: RbacPolicy; borrow hs256_secret: String; now_epoch: Int64; borrow required_role: String; borrow req: Request; next: NextFn) return Response is
+var
+    ar: Result<AuthUser, Response>;
+begin
+    ar := AuthorizeRequestJwt(borrow policy, borrow req, borrow hs256_secret, "bv_session", now_epoch);
+    if ar.is_err then
+        return ar.error;
+    end if;
+    if not UserHasRole(borrow ar.value, borrow required_role) then
+        return Forbidden("Missing required role: " + required_role);
+    end if;
+    return next(req);
+end ApplyRoleMiddleware;
+
+function MiddlewareRequireRole(borrow policy: RbacPolicy; borrow hs256_secret: String; now_epoch: Int64; borrow required_role: String) return MiddlewareFunc is
+begin
+    return fn(req: Request; next: NextFn) return Response => ApplyRoleMiddleware(borrow policy, borrow hs256_secret, now_epoch, borrow required_role, borrow req, next);
+end MiddlewareRequireRole;
+
+function ApplyApiKeyMiddleware(borrow store: ApiKeyStore; now_epoch: Int64; borrow required_scope: String; borrow req: Request; next: NextFn) return Response is
+var
+    raw_k: String;
+    ak_r: Result<ApiKeyRecord, String>;
+begin
+    raw_k := Trim(req.Header("X-API-Key"));
+    if Length(borrow raw_k) = 0 then
+        raw_k := Trim(req.BearerToken());
+    end if;
+    if Length(borrow raw_k) = 0 then
+        return Unauthorized("Missing API Key");
+    end if;
+    ak_r := AuthenticateApiKey(borrow store, borrow raw_k, borrow required_scope, now_epoch);
+    if ak_r.is_err then
+        if Contains(ak_r.error, "scope") then
+            return Forbidden(ak_r.error);
+        end if;
+        return Unauthorized(ak_r.error);
+    end if;
+    return next(req);
+end ApplyApiKeyMiddleware;
+
+function MiddlewareRequireApiKey(borrow store: ApiKeyStore; now_epoch: Int64; borrow required_scope: String) return MiddlewareFunc is
+begin
+    return fn(req: Request; next: NextFn) return Response => ApplyApiKeyMiddleware(borrow store, now_epoch, borrow required_scope, borrow req, next);
+end MiddlewareRequireApiKey;
+
+function AuthorizeSoaCall(borrow policy: RbacPolicy; borrow user: AuthUser; borrow service_name, method_name: String) return SoaCallResult is
+var
+    perm_name: String;
+begin
+    perm_name := "soa:" + Trim(service_name) + ":" + Trim(method_name);
+    if not UserHasPermission(borrow policy, borrow user, borrow perm_name) then
+        return SoaErr(403, -32003, "Forbidden: missing SOA permission " + perm_name);
+    end if;
+    return SoaOkBool(true);
+end AuthorizeSoaCall;
+
+function AuthorizeRestEntityOp(borrow policy: RbacPolicy; borrow user: AuthUser; borrow entity_name, op_name: String) return Bool is
+var
+    perm_name: String;
+begin
+    perm_name := "entity:" + Trim(entity_name) + ":" + Trim(op_name);
+    return UserHasPermission(borrow policy, borrow user, borrow perm_name);
+end AuthorizeRestEntityOp;
+
+function FieldAllowed(borrow user: AuthUser; borrow entity_name, field_name: String) return Bool is
+var
+    i, n: Int32;
+    f_low, qualified, rule: String;
+begin
+    n := Int32(Length(borrow user.allowed_fields));
+    if n = 0 then
+        return true;
+    end if;
+    f_low := LowerCase(Trim(field_name));
+    qualified := LowerCase(Trim(entity_name)) + "." + f_low;
+    i := 0;
+    while i < n do
+        rule := LowerCase(Trim(user.allowed_fields[i]));
+        if (rule = "*") or (rule = f_low) or (rule = qualified) or (rule = LowerCase(Trim(entity_name)) + ".*") then
+            return true;
+        end if;
+        i := i + 1;
+    end while;
+    return false;
+end FieldAllowed;
+
+function FilterAllowedFieldsCsv(borrow policy: RbacPolicy; borrow user: AuthUser; borrow entity_name, requested_fields_csv: String) return String is
+var
+    req_list, kept: array of String;
+    i, n: Int32;
+begin
+    if UserHasRole(borrow user, "admin") then
+        return requested_fields_csv;
+    end if;
+    req_list := SplitCsvNonEmpty(borrow requested_fields_csv);
+    SetLength(kept, 0);
+    n := Int32(Length(req_list));
+    i := 0;
+    while i < n do
+        if FieldAllowed(borrow user, borrow entity_name, borrow req_list[i]) then
+            kept.Push(req_list[i]);
+        end if;
+        i := i + 1;
+    end while;
+    if (Int32(Length(kept)) = 0) and (Int32(Length(borrow user.allowed_fields)) > 0) then
+        return JoinCsv(borrow user.allowed_fields);
+    end if;
+    return JoinCsv(borrow kept);
+end FilterAllowedFieldsCsv;
+
+// ---------------------------------------------------------------------------
+// Anti-CSRF, Account Lockout & Tamper-Evident Audit Chain
+// ---------------------------------------------------------------------------
+
+function GenerateCsrfToken(borrow session_id, csrf_secret: String) return Result<String, String> is
+var
+    nonce_r, mac_r: Result<String, String>;
+begin
+    nonce_r := CryptoRandomTokenUrlSafe(16);
+    if nonce_r.is_err then return Err(nonce_r.error); end if;
+    mac_r := CryptoHmacSha256Hex(borrow csrf_secret, session_id + ":" + nonce_r.value);
+    if mac_r.is_err then return Err(mac_r.error); end if;
+    return Ok(nonce_r.value + "." + mac_r.value);
+end GenerateCsrfToken;
+
+function VerifyCsrfToken(borrow token, session_id, csrf_secret: String) return Bool is
+var
+    parts: array of String;
+    mac_r: Result<String, String>;
+begin
+    parts := Split(Trim(token), ".");
+    if Int32(Length(parts)) <> 2 then
+        return false;
+    end if;
+    mac_r := CryptoHmacSha256Hex(borrow csrf_secret, session_id + ":" + parts[0]);
+    if mac_r.is_err then
+        return false;
+    end if;
+    return CryptoConstantTimeEqualStr(borrow mac_r.value, borrow parts[1]);
+end VerifyCsrfToken;
+
+function ApplyCsrfGuardMiddleware(borrow csrf_secret, session_cookie_name: String; borrow req: Request; next: NextFn) return Response is
+var
+    m_up, sess_val, csrf_hdr, csrf_ck: String;
+begin
+    m_up := UpperCase(Trim(req.method));
+    if (m_up = "GET") or (m_up = "HEAD") or (m_up = "OPTIONS") then
+        return next(req);
+    end if;
+    sess_val := Trim(req.Cookie(borrow session_cookie_name));
+    if Length(borrow sess_val) = 0 then
+        return Forbidden("Missing session cookie for CSRF validation");
+    end if;
+    csrf_hdr := Trim(req.Header("X-CSRF-Token"));
+    csrf_ck := Trim(req.Cookie("XSRF-TOKEN"));
+    if (Length(borrow csrf_hdr) = 0) or (not VerifyCsrfToken(borrow csrf_hdr, borrow sess_val, borrow csrf_secret)) then
+        return Forbidden("Invalid CSRF token");
+    end if;
+    if (Length(borrow csrf_ck) > 0) and (not CryptoConstantTimeEqualStr(borrow csrf_hdr, borrow csrf_ck)) then
+        return Forbidden("CSRF double-submit cookie mismatch");
+    end if;
+    return next(req);
+end ApplyCsrfGuardMiddleware;
+
+function MiddlewareCsrfGuard(borrow csrf_secret, session_cookie_name: String) return MiddlewareFunc is
+begin
+    return fn(req: Request; next: NextFn) return Response => ApplyCsrfGuardMiddleware(borrow csrf_secret, borrow session_cookie_name, borrow req, next);
+end MiddlewareCsrfGuard;
+
+function FindLockoutIdx(borrow policy: RbacPolicy; borrow username: String) return Int32 is
+var
+    i, n: Int32;
+    low: String;
+begin
+    low := LowerCase(Trim(username));
+    n := Int32(Length(borrow policy.lockouts));
+    i := 0;
+    while i < n do
+        if LowerCase(policy.lockouts[i].username) = low then
+            return i;
+        end if;
+        i := i + 1;
+    end while;
+    return -1;
+end FindLockoutIdx;
+
+procedure RecordFailedLogin(mut borrow policy: RbacPolicy; borrow username: String; now_epoch: Int64) is
+var
+    idx, fails: Int32;
+    cur_now: Int64;
+begin
+    cur_now := EffectiveNowEpoch(now_epoch);
+    idx := FindLockoutIdx(borrow policy, borrow username);
+    if idx < 0 then
+        fails := 1;
+        if (policy.failed_attempt_limit > 0) and (fails >= policy.failed_attempt_limit) then
+            policy.lockouts.Push(LockoutEntry(username: username, failed_attempts: fails, locked_until_epoch: cur_now + policy.lockout_seconds));
+        else
+            policy.lockouts.Push(LockoutEntry(username: username, failed_attempts: fails, locked_until_epoch: 0));
+        end if;
+        return;
+    end if;
+    fails := policy.lockouts[idx].failed_attempts + 1;
+    policy.lockouts[idx].failed_attempts := fails;
+    if (policy.failed_attempt_limit > 0) and (fails >= policy.failed_attempt_limit) then
+        policy.lockouts[idx].locked_until_epoch := cur_now + policy.lockout_seconds;
+    end if;
+end RecordFailedLogin;
+
+function IsAccountLocked(borrow policy: RbacPolicy; borrow username: String; now_epoch: Int64) return Bool is
+var
+    idx: Int32;
+    cur_now: Int64;
+begin
+    idx := FindLockoutIdx(borrow policy, borrow username);
+    if idx < 0 then return false; end if;
+    cur_now := EffectiveNowEpoch(now_epoch);
+    return (policy.lockouts[idx].locked_until_epoch > Int64(0)) and (cur_now < policy.lockouts[idx].locked_until_epoch);
+end IsAccountLocked;
+
+procedure ResetAccountLockout(mut borrow policy: RbacPolicy; borrow username: String) is
+var
+    idx: Int32;
+begin
+    idx := FindLockoutIdx(borrow policy, borrow username);
+    if idx >= 0 then
+        policy.lockouts[idx].failed_attempts := 0;
+        policy.lockouts[idx].locked_until_epoch := 0;
+    end if;
+end ResetAccountLockout;
+
+function ComputeAuditHash(seq, ts: Int64; borrow actor, action, resource, outcome, prev_hash, hmac_key: String) return String is
+var
+    msg: String;
+    r: Result<String, String>;
+begin
+    msg := IntToStr(seq) + "|" + IntToStr(ts) + "|" + actor + "|" + action + "|" + resource + "|" + outcome + "|" + prev_hash;
+    r := CryptoHmacSha256Hex(borrow hmac_key, borrow msg);
+    if r.is_ok then
+        return r.value;
+    end if;
+    return "";
+end ComputeAuditHash;
+
+procedure AppendSecurityAudit(mut borrow policy: RbacPolicy; borrow actor, action, resource, outcome, audit_hmac_key: String; timestamp_epoch: Int64) is
+var
+    n: Int32;
+    seq_no, cur_ts: Int64;
+    prev_h, ent_h: String;
+begin
+    n := Int32(Length(borrow policy.audit_events));
+    seq_no := Int64(n) + 1;
+    cur_ts := EffectiveNowEpoch(timestamp_epoch);
+    if n = 0 then
+        prev_h := "GENESIS";
+    else
+        prev_h := policy.audit_events[n - 1].entry_hash;
+    end if;
+    ent_h := ComputeAuditHash(seq_no, cur_ts, borrow actor, borrow action, borrow resource, borrow outcome, borrow prev_h, borrow audit_hmac_key);
+    policy.audit_events.Push(SecurityAuditEvent(
+        seq: seq_no,
+        timestamp_epoch: cur_ts,
+        actor: actor,
+        action: action,
+        resource: resource,
+        outcome: outcome,
+        prev_hash: prev_h,
+        entry_hash: ent_h
+    ));
+end AppendSecurityAudit;
+
+function VerifySecurityAuditChain(borrow policy: RbacPolicy; borrow audit_hmac_key: String) return Bool is
+var
+    i, n: Int32;
+    expected_prev, expected_hash: String;
+    ev: SecurityAuditEvent;
+begin
+    n := Int32(Length(borrow policy.audit_events));
+    expected_prev := "GENESIS";
+    i := 0;
+    while i < n do
+        ev := policy.audit_events[i];
+        if ev.seq <> (Int64(i) + 1) then
+            return false;
+        end if;
+        if ev.prev_hash <> expected_prev then
+            return false;
+        end if;
+        expected_hash := ComputeAuditHash(ev.seq, ev.timestamp_epoch, borrow ev.actor, borrow ev.action, borrow ev.resource, borrow ev.outcome, borrow ev.prev_hash, borrow audit_hmac_key);
+        if not CryptoConstantTimeEqualStr(borrow ev.entry_hash, borrow expected_hash) then
+            return false;
+        end if;
+        expected_prev := ev.entry_hash;
+        i := i + 1;
+    end while;
+    return true;
+end VerifySecurityAuditChain;
+
+end ZephyrAuth.

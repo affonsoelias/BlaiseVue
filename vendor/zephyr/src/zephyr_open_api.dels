@@ -1,0 +1,257 @@
+module ZephyrOpenApi;
+
+import Zephyr;
+import ZephyrHttp;
+import ZephyrOrm;
+import ZephyrSoa;
+
+interface
+
+type
+    OpenApiMountResource = record
+        base_path: String;
+        schema: OrmSchema;
+    end record;
+
+function EmptyOpenApiResources() return array of OpenApiMountResource;
+function MakeOpenApiResource(borrow base_path: String; borrow schema: OrmSchema) return OpenApiMountResource;
+
+function BuildOpenApi31Json(borrow reg: SoaRegistry; borrow rest_resources: array of OpenApiMountResource) return String;
+function BuildSoaOpenApi31Json(borrow reg: SoaRegistry) return String;
+function BuildSwaggerUiHtml(borrow title, openapi_url: String) return String;
+procedure MountOpenApiDocs(mut borrow srv: ZephyrServer; borrow reg: SoaRegistry; borrow rest_resources: array of OpenApiMountResource);
+procedure MountSoaOpenApiDocs(mut borrow srv: ZephyrServer; borrow reg: SoaRegistry);
+
+implementation
+
+function EmptyOpenApiResources() return array of OpenApiMountResource is
+var
+    a: array of OpenApiMountResource;
+begin
+    SetLength(a, 0);
+    return a;
+end EmptyOpenApiResources;
+
+function MakeOpenApiResource(borrow base_path: String; borrow schema: OrmSchema) return OpenApiMountResource is
+begin
+    return OpenApiMountResource(base_path: base_path, schema: schema);
+end MakeOpenApiResource;
+
+function MapOpenApiSchemaProp(borrow ftype: String) return String is
+var
+    low: String;
+begin
+    low := LowerCase(Trim(ftype));
+    if (low = "int32") or (low = "int64") or (low = "integer") then
+        return "{\"type\":\"integer\"}";
+    end if;
+    if (low = "float64") or (low = "double") or (low = "float") or (low = "number") then
+        return "{\"type\":\"number\"}";
+    end if;
+    if (low = "bool") or (low = "boolean") then
+        return "{\"type\":\"boolean\"}";
+    end if;
+    if low = "string" then
+        return "{\"type\":\"string\"}";
+    end if;
+    return "{\"$ref\":\"#/components/schemas/" + SoaJsonEscape(borrow ftype) + "\"}";
+end MapOpenApiSchemaProp;
+
+function BuildOpenApi31Json(borrow reg: SoaRegistry; borrow rest_resources: array of OpenApiMountResource) return String is
+var
+    paths_s, schemas_s, callbacks_s, props_s, req_arr_s, params_props, path_key, jtype, rpc_base, rest_p: String;
+    i, j, k, n_svc, n_m, n_p, n_dto, n_fld, n_orm, n_col, n_cb: Int32;
+    svc: SoaServiceDef;
+    m: SoaMethodDef;
+    d: SoaDtoDef;
+    r_res: OpenApiMountResource;
+    need_comma_path, need_comma_schema, need_comma_cb: Bool;
+    ver_s, title_s: String;
+begin
+    title_s := Trim(reg.title);
+    if Length(borrow title_s) = 0 then
+        title_s := "Zephyr SOA & Auto-REST API";
+    end if;
+    ver_s := Trim(reg.api_version);
+    if Length(borrow ver_s) = 0 then
+        ver_s := "0.5.0";
+    end if;
+    rpc_base := Trim(reg.rpc_base_path);
+    if Length(borrow rpc_base) = 0 then
+        rpc_base := "/api/rpc";
+    end if;
+
+    paths_s := "{";
+    paths_s := paths_s + "\"" + SoaJsonEscape(borrow rpc_base) + "\":{\"post\":{\"summary\":\"JSON-RPC 2.0 Dispatcher\",\"tags\":[\"RPC\"],\"requestBody\":{\"required\":true,\"content\":{\"application/json\":{\"schema\":{\"$ref\":\"#/components/schemas/JsonRpcRequest\"}}}},\"responses\":{\"200\":{\"description\":\"RPC result\"},\"400\":{\"description\":\"Malformed request\"},\"422\":{\"description\":\"Contract validation error\"}}}}";
+    need_comma_path := true;
+
+    n_svc := Int32(Length(borrow reg.services));
+    i := 0;
+    while i < n_svc do
+        svc := reg.services[i];
+        n_m := Int32(Length(borrow svc.methods));
+        j := 0;
+        while j < n_m do
+            m := svc.methods[j];
+            params_props := "{";
+            n_p := Int32(Length(borrow m.params));
+            k := 0;
+            while k < n_p do
+                if k > 0 then params_props := params_props + ","; end if;
+                params_props := params_props + "\"" + SoaJsonEscape(borrow m.params[k].param_name) + "\":" + MapOpenApiSchemaProp(borrow m.params[k].param_type);
+                k := k + 1;
+            end while;
+            params_props := params_props + "}";
+
+            path_key := rpc_base + "/" + svc.service_name + "/" + m.method_name;
+            if need_comma_path then paths_s := paths_s + ","; end if;
+            paths_s := paths_s + "\"" + SoaJsonEscape(borrow path_key) + "\":{\"post\":{\"summary\":\"" + SoaJsonEscape(borrow m.summary) + "\",\"tags\":[\"" + SoaJsonEscape(borrow svc.service_name) + "\"],\"operationId\":\"" + SoaJsonEscape(borrow svc.service_name + "_" + m.method_name) + "\",\"requestBody\":{\"required\":true,\"content\":{\"application/json\":{\"schema\":{\"type\":\"object\",\"properties\":" + params_props + "}}}},\"responses\":{\"200\":{\"description\":\"Returns " + SoaJsonEscape(borrow m.return_type) + "\"},\"422\":{\"description\":\"Contract validation failure\"}}}}";
+            need_comma_path := true;
+
+            rest_p := Trim(svc.base_rest_path);
+            if Length(borrow rest_p) > 0 then
+                paths_s := paths_s + ",\"" + SoaJsonEscape(borrow rest_p + "/" + m.method_name) + "\":{\"post\":{\"summary\":\"" + SoaJsonEscape(borrow m.summary) + " (REST)\",\"tags\":[\"" + SoaJsonEscape(borrow svc.service_name) + "\"],\"responses\":{\"200\":{\"description\":\"OK\"},\"422\":{\"description\":\"Validation failure\"}}}}";
+            end if;
+            j := j + 1;
+        end while;
+        i := i + 1;
+    end while;
+
+    n_orm := Int32(Length(borrow rest_resources));
+    i := 0;
+    while i < n_orm do
+        r_res := rest_resources[i];
+        if need_comma_path then paths_s := paths_s + ","; end if;
+        paths_s := paths_s + "\"" + SoaJsonEscape(borrow r_res.base_path) + "\":{\"get\":{\"summary\":\"List " + SoaJsonEscape(borrow r_res.schema.table_name) + "\",\"tags\":[\"Auto-REST\"]},\"post\":{\"summary\":\"Create " + SoaJsonEscape(borrow r_res.schema.table_name) + "\",\"tags\":[\"Auto-REST\"]}}";
+        paths_s := paths_s + ",\"" + SoaJsonEscape(borrow r_res.base_path + "/{id}") + "\":{\"get\":{\"summary\":\"Get " + SoaJsonEscape(borrow r_res.schema.table_name) + "\",\"tags\":[\"Auto-REST\"]},\"put\":{\"summary\":\"Update " + SoaJsonEscape(borrow r_res.schema.table_name) + "\",\"tags\":[\"Auto-REST\"]},\"delete\":{\"summary\":\"Delete " + SoaJsonEscape(borrow r_res.schema.table_name) + "\",\"tags\":[\"Auto-REST\"]}}";
+        need_comma_path := true;
+        i := i + 1;
+    end while;
+    paths_s := paths_s + "}";
+
+    schemas_s := "{\"JsonRpcRequest\":{\"type\":\"object\",\"properties\":{\"jsonrpc\":{\"type\":\"string\"},\"service\":{\"type\":\"string\"},\"method\":{\"type\":\"string\"},\"params\":{\"type\":\"array\"},\"id\":{\"type\":\"integer\"}}},\"JsonRpcResponse\":{\"type\":\"object\",\"properties\":{\"jsonrpc\":{\"type\":\"string\"},\"id\":{\"type\":\"integer\"},\"result\":{},\"error\":{\"type\":\"object\"}}}";
+    need_comma_schema := true;
+
+    n_dto := Int32(Length(borrow reg.dtos));
+    i := 0;
+    while i < n_dto do
+        d := reg.dtos[i];
+        props_s := "{";
+        req_arr_s := "[";
+        n_fld := Int32(Length(borrow d.fields));
+        j := 0;
+        k := 0;
+        while j < n_fld do
+            if j > 0 then props_s := props_s + ","; end if;
+            props_s := props_s + "\"" + SoaJsonEscape(borrow d.fields[j].field_name) + "\":" + MapOpenApiSchemaProp(borrow d.fields[j].field_type);
+            if d.fields[j].required then
+                if k > 0 then req_arr_s := req_arr_s + ","; end if;
+                req_arr_s := req_arr_s + "\"" + SoaJsonEscape(borrow d.fields[j].field_name) + "\"";
+                k := k + 1;
+            end if;
+            j := j + 1;
+        end while;
+        props_s := props_s + "}";
+        req_arr_s := req_arr_s + "]";
+        if need_comma_schema then schemas_s := schemas_s + ","; end if;
+        schemas_s := schemas_s + "\"" + SoaJsonEscape(borrow d.dto_name) + "\":{\"type\":\"object\",\"properties\":" + props_s + ",\"required\":" + req_arr_s + "}";
+        need_comma_schema := true;
+        i := i + 1;
+    end while;
+
+    i := 0;
+    while i < n_orm do
+        r_res := rest_resources[i];
+        props_s := "{";
+        n_col := Int32(Length(borrow r_res.schema.columns));
+        j := 0;
+        while j < n_col do
+            if j > 0 then props_s := props_s + ","; end if;
+            match r_res.schema.columns[j].field_type do
+                OrmFieldType.OrmInt => jtype := "integer";
+                OrmFieldType.OrmFloat => jtype := "number";
+                OrmFieldType.OrmBool => jtype := "boolean";
+                OrmFieldType.OrmText => jtype := "string";
+            end match;
+            props_s := props_s + "\"" + SoaJsonEscape(borrow r_res.schema.columns[j].col_name) + "\":{\"type\":\"" + jtype + "\"}";
+            j := j + 1;
+        end while;
+        props_s := props_s + "}";
+        if need_comma_schema then schemas_s := schemas_s + ","; end if;
+        schemas_s := schemas_s + "\"" + SoaJsonEscape(borrow r_res.schema.table_name) + "\":{\"type\":\"object\",\"properties\":" + props_s + "}";
+        need_comma_schema := true;
+        i := i + 1;
+    end while;
+    schemas_s := schemas_s + "}";
+
+    callbacks_s := "[";
+    need_comma_cb := false;
+    i := 0;
+    while i < n_svc do
+        svc := reg.services[i];
+        n_cb := Int32(Length(borrow svc.callbacks));
+        j := 0;
+        while j < n_cb do
+            if need_comma_cb then callbacks_s := callbacks_s + ","; end if;
+            callbacks_s := callbacks_s + "{\"service\":\"" + SoaJsonEscape(borrow svc.service_name) + "\",\"event\":\"" + SoaJsonEscape(borrow svc.callbacks[j].event_name) + "\",\"payload\":\"" + SoaJsonEscape(borrow svc.callbacks[j].payload_type) + "\"}";
+            need_comma_cb := true;
+            j := j + 1;
+        end while;
+        i := i + 1;
+    end while;
+    callbacks_s := callbacks_s + "]";
+
+    return "{\"openapi\":\"3.1.0\",\"info\":{\"title\":\"" + SoaJsonEscape(borrow title_s) + "\",\"version\":\"" + SoaJsonEscape(borrow ver_s) + "\"},\"paths\":" + paths_s + ",\"components\":{\"schemas\":" + schemas_s + "},\"x-zephyr-callbacks\":" + callbacks_s + "}";
+end BuildOpenApi31Json;
+
+function BuildSoaOpenApi31Json(borrow reg: SoaRegistry) return String is
+var
+    empty_r: array of OpenApiMountResource;
+begin
+    empty_r := EmptyOpenApiResources();
+    return BuildOpenApi31Json(borrow reg, borrow empty_r);
+end BuildSoaOpenApi31Json;
+
+function BuildSwaggerUiHtml(borrow title, openapi_url: String) return String is
+var
+    t_s, u_s: String;
+begin
+    t_s := Trim(title);
+    if Length(borrow t_s) = 0 then t_s := "Zephyr Swagger UI"; end if;
+    u_s := Trim(openapi_url);
+    if Length(borrow u_s) = 0 then u_s := "/openapi.json"; end if;
+    return "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n" +
+           "  <meta charset=\"utf-8\" />\n" +
+           "  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" />\n" +
+           "  <title>" + t_s + " - Swagger UI</title>\n" +
+           "  <link rel=\"stylesheet\" href=\"https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui.css\" />\n" +
+           "  <style>body{margin:0;background:#0f172a;color:#e2e8f0;font-family:system-ui,sans-serif}.zephyr-bar{background:#1e293b;border-bottom:3px solid #10b981;padding:12px 24px;display:flex;justify-content:space-between;align-items:center}.zephyr-bar h1{margin:0;font-size:18px;color:#fff}.zephyr-bar a{color:#34d399;text-decoration:none;font-weight:600}#swagger-ui{background:#fff;min-height:calc(100vh - 54px)}</style>\n" +
+           "</head>\n<body>\n" +
+           "  <div class=\"zephyr-bar\"><h1>" + t_s + "</h1><a href=\"" + u_s + "\">OpenAPI 3.1 Spec</a></div>\n" +
+           "  <div id=\"swagger-ui\"></div>\n" +
+           "  <script src=\"https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui-bundle.js\"></script>\n" +
+           "  <script>if(window.SwaggerUIBundle){SwaggerUIBundle({url:'" + u_s + "',dom_id:'#swagger-ui',deepLinking:true,presets:[SwaggerUIBundle.presets.apis]});}else{fetch('" + u_s + "').then(function(r){return r.text();}).then(function(t){document.getElementById('swagger-ui').innerHTML='<pre style=\"padding:24px;color:#0f172a\">'+t+'</pre>';});}</script>\n" +
+           "</body>\n</html>\n";
+end BuildSwaggerUiHtml;
+
+procedure MountOpenApiDocs(mut borrow srv: ZephyrServer; borrow reg: SoaRegistry; borrow rest_resources: array of OpenApiMountResource) is
+var
+    spec_json, docs_html: String;
+begin
+    spec_json := BuildOpenApi31Json(borrow reg, borrow rest_resources);
+    docs_html := BuildSwaggerUiHtml(borrow reg.title, "/openapi.json");
+    srv.Get("/openapi.json", fn(req: Request) return Response => OkJson(borrow spec_json));
+    srv.Get("/api/openapi.json", fn(req: Request) return Response => OkJson(borrow spec_json));
+    srv.Get("/docs", fn(req: Request) return Response => OkHtml(borrow docs_html));
+    srv.Get("/api/docs", fn(req: Request) return Response => OkHtml(borrow docs_html));
+end MountOpenApiDocs;
+
+procedure MountSoaOpenApiDocs(mut borrow srv: ZephyrServer; borrow reg: SoaRegistry) is
+var
+    empty_r: array of OpenApiMountResource;
+begin
+    empty_r := EmptyOpenApiResources();
+    MountOpenApiDocs(mut borrow srv, borrow reg, borrow empty_r);
+end MountSoaOpenApiDocs;
+
+end ZephyrOpenApi.

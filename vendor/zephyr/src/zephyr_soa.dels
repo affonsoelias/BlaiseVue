@@ -1,0 +1,1965 @@
+module ZephyrSoa;
+
+import Zephyr;
+import ZephyrHttp;
+import ZephyrWs;
+import Bytes;
+import Sync;
+
+interface
+
+const
+    ZRPC_TYPE_REQUEST: Int32 = 1;
+    ZRPC_TYPE_RESPONSE: Int32 = 2;
+    ZRPC_TYPE_ERROR: Int32 = 3;
+    ZRPC_TYPE_CALLBACK: Int32 = 4;
+
+type
+    SoaParamDef = record
+        param_name: String;
+        param_type: String;
+        required: Bool;
+        has_range: Bool;
+        min_val: Float64;
+        max_val: Float64;
+        has_len_bounds: Bool;
+        min_len: Int32;
+        max_len: Int32;
+    end record;
+
+    SoaDtoField = record
+        field_name: String;
+        field_type: String;
+        required: Bool;
+    end record;
+
+    SoaDtoDef = record
+        dto_name: String;
+        fields: array of SoaDtoField;
+    end record;
+
+    SoaCallbackDef = record
+        event_name: String;
+        payload_type: String;
+        description: String;
+    end record;
+
+    SoaCallContext = record
+        service: String;
+        method: String;
+        call_id: String;
+        raw_params_json: String;
+        params_json: array of String;
+        params_are_object: Bool;
+        auth_token: String;
+        client_ip: String;
+        is_binary: Bool;
+        use_pack: Bool;
+    end record;
+
+    SoaCallResult = record
+        ok: Bool;
+        http_status: Int32;
+        error_code: Int32;
+        error_msg: String;
+        result_json: String;
+    end record;
+
+    SoaHandlerFn = function(SoaCallContext) return SoaCallResult;
+
+    SoaMethodDef = record
+        method_name: String;
+        summary: String;
+        params: array of SoaParamDef;
+        return_type: String;
+        handler: SoaHandlerFn;
+        require_auth: Bool;
+    end record;
+
+    SoaServiceDef = record
+        service_name: String;
+        base_rest_path: String;
+        description: String;
+        methods: array of SoaMethodDef;
+        callbacks: array of SoaCallbackDef;
+    end record;
+
+    SoaRegistry = record
+        title: String;
+        api_version: String;
+        rpc_base_path: String;
+        services: array of SoaServiceDef;
+        dtos: array of SoaDtoDef;
+    end record;
+
+    ZrpcFrame = record
+        version: UInt8;
+        flags: UInt8;
+        msg_type: Int32;
+        call_id: UInt32;
+        code: Int32;
+        service: String;
+        method: String;
+        payload: String;
+    end record;
+
+    SoaWsHub = record
+        hub: WsHub;
+        delivered_frames: array of String;
+    end record;
+
+function SoaJsonEscape(borrow s: String) return String;
+function SoaMinifyJson(borrow raw_json: String) return String;
+function SoaBytesToHex(borrow data: array of UInt8) return String;
+function SoaHexToBytes(borrow hex_s: String) return Result<array of UInt8, String>;
+function SoaFindObjectField(borrow raw_json, target_key: String; mut borrow out_is_str: Bool; mut borrow out_raw_val: String) return Bool;
+function SoaGetRawFieldExact(borrow raw_json, target_key: String) return String;
+function SoaParseJsonArrayItems(borrow raw_arr: String) return Result<array of String, String>;
+function SoaParamStr(borrow name: String; req: Bool) return SoaParamDef;
+function SoaParamStrLen(borrow name: String; req: Bool; min_l, max_l: Int32) return SoaParamDef;
+function SoaParamInt(borrow name: String; req: Bool) return SoaParamDef;
+function SoaParamIntRange(borrow name: String; req: Bool; min_v, max_v: Int64) return SoaParamDef;
+function SoaParamFloat(borrow name: String; req: Bool) return SoaParamDef;
+function SoaParamBool(borrow name: String; req: Bool) return SoaParamDef;
+function SoaParamDto(borrow name, dto_name: String; req: Bool) return SoaParamDef;
+
+function NewSoaDto(borrow name: String) return SoaDtoDef;
+function NewSoaService(borrow name: String) return SoaServiceDef;
+function NewSoaRegistry(borrow title, api_version: String) return SoaRegistry;
+
+function SoaOkJson(borrow json_val: String) return SoaCallResult;
+function SoaOkStr(borrow s: String) return SoaCallResult;
+function SoaOkInt(v: Int64) return SoaCallResult;
+function SoaOkFloat(v: Float64) return SoaCallResult;
+function SoaOkBool(v: Bool) return SoaCallResult;
+function SoaErr(http_status, rpc_code: Int32; borrow msg: String) return SoaCallResult;
+function SoaBadRequest(borrow msg: String) return SoaCallResult;
+function SoaValidationErr(borrow msg: String) return SoaCallResult;
+function SoaNotFound(borrow msg: String) return SoaCallResult;
+function SoaUnauthorized(borrow msg: String) return SoaCallResult;
+
+function SoaArgRaw(borrow ctx: SoaCallContext; idx: Int32; borrow param_name: String) return String;
+function SoaArgStr(borrow ctx: SoaCallContext; idx: Int32; borrow param_name: String) return Result<String, String>;
+function SoaArgInt(borrow ctx: SoaCallContext; idx: Int32; borrow param_name: String) return Result<Int64, String>;
+function SoaArgFloat(borrow ctx: SoaCallContext; idx: Int32; borrow param_name: String) return Result<Float64, String>;
+function SoaArgBool(borrow ctx: SoaCallContext; idx: Int32; borrow param_name: String) return Result<Bool, String>;
+
+function ZrpcEncodeFrame(msg_type: Int32; call_id: UInt32; code: Int32; borrow service, method, payload: String) return array of UInt8;
+function ZrpcDecodeFrame(borrow raw: array of UInt8) return Result<ZrpcFrame, String>;
+function DispatchBinaryRpc(borrow reg: SoaRegistry; borrow raw: array of UInt8) return array of UInt8;
+
+function DispatchSoaInvocation(borrow reg: SoaRegistry; borrow service_name, method_name, raw_params_json, call_id, auth_token, client_ip: String; is_binary, use_pack: Bool) return SoaCallResult;
+function DispatchSoaHttpRequest(borrow reg: SoaRegistry; borrow req: Request; borrow override_svc, override_method: String) return Response;
+procedure MountSoaRegistry(mut borrow srv: ZephyrServer; borrow reg: SoaRegistry);
+
+function NewSoaWsHub() return SoaWsHub;
+procedure DestroySoaWsHub(mut borrow s_hub: SoaWsHub);
+function DispatchSoaWsText(borrow reg: SoaRegistry; mut borrow s_hub: SoaWsHub; client_fd: Int32; borrow frame_text: String) return String;
+function DispatchSoaWsBinary(borrow reg: SoaRegistry; borrow frame_bytes: array of UInt8) return array of UInt8;
+function SoaEmitCallback(mut borrow s_hub: SoaWsHub; borrow event_name, payload_json: String) return String;
+procedure MountSoaWebSocket(mut borrow srv: ZephyrServer; borrow ws_path: String; borrow reg: SoaRegistry; mut borrow s_hub: SoaWsHub);
+
+function GenerateSharedContractCode(borrow reg: SoaRegistry) return String;
+function GenerateBlaiseVueClientCode(borrow reg: SoaRegistry) return String;
+function GenerateDelSafeClientCode(borrow reg: SoaRegistry) return String;
+function GenerateDelphiClientCode(borrow reg: SoaRegistry) return String;
+function GenerateFreePascalClientCode(borrow reg: SoaRegistry) return String;
+
+implementation
+
+function SoaJsonEscape(borrow s: String) return String is
+var
+    out_s, ch: String;
+    i, n: Int32;
+begin
+    out_s := "";
+    n := Int32(Length(borrow s));
+    i := 0;
+    while i < n do
+        ch := Substring(borrow s, UInt32(i), 1);
+        if ch = "\\" then
+            out_s := out_s + "\\\\";
+        else if ch = "\"" then
+            out_s := out_s + "\\\"";
+        else if ch = "\n" then
+            out_s := out_s + "\\n";
+        else if ch = "\r" then
+            out_s := out_s + "\\r";
+        else if ch = "\t" then
+            out_s := out_s + "\\t";
+        else
+            out_s := out_s + ch;
+        end if;
+        i := i + 1;
+    end while;
+    return out_s;
+end SoaJsonEscape;
+
+function SoaEmptyParams() return array of SoaParamDef is
+var
+    a: array of SoaParamDef;
+begin
+    SetLength(a, 0);
+    return a;
+end SoaEmptyParams;
+
+function SoaEmptyDtoFields() return array of SoaDtoField is
+var
+    a: array of SoaDtoField;
+begin
+    SetLength(a, 0);
+    return a;
+end SoaEmptyDtoFields;
+
+function SoaEmptyMethods() return array of SoaMethodDef is
+var
+    a: array of SoaMethodDef;
+begin
+    SetLength(a, 0);
+    return a;
+end SoaEmptyMethods;
+
+function SoaEmptyCallbacks() return array of SoaCallbackDef is
+var
+    a: array of SoaCallbackDef;
+begin
+    SetLength(a, 0);
+    return a;
+end SoaEmptyCallbacks;
+
+function SoaEmptyServices() return array of SoaServiceDef is
+var
+    a: array of SoaServiceDef;
+begin
+    SetLength(a, 0);
+    return a;
+end SoaEmptyServices;
+
+function SoaEmptyDtos() return array of SoaDtoDef is
+var
+    a: array of SoaDtoDef;
+begin
+    SetLength(a, 0);
+    return a;
+end SoaEmptyDtos;
+
+function SoaEmptyStrings() return array of String is
+var
+    a: array of String;
+begin
+    SetLength(a, 0);
+    return a;
+end SoaEmptyStrings;
+
+function SoaParamStr(borrow name: String; req: Bool) return SoaParamDef is
+begin
+    return SoaParamDef(
+        param_name: name, param_type: "String", required: req,
+        has_range: false, min_val: 0.0, max_val: 0.0,
+        has_len_bounds: false, min_len: 0, max_len: 0
+    );
+end SoaParamStr;
+
+function SoaParamStrLen(borrow name: String; req: Bool; min_l, max_l: Int32) return SoaParamDef is
+begin
+    return SoaParamDef(
+        param_name: name, param_type: "String", required: req,
+        has_range: false, min_val: 0.0, max_val: 0.0,
+        has_len_bounds: true, min_len: min_l, max_len: max_l
+    );
+end SoaParamStrLen;
+
+function SoaParamInt(borrow name: String; req: Bool) return SoaParamDef is
+begin
+    return SoaParamDef(
+        param_name: name, param_type: "Int64", required: req,
+        has_range: false, min_val: 0.0, max_val: 0.0,
+        has_len_bounds: false, min_len: 0, max_len: 0
+    );
+end SoaParamInt;
+
+function SoaParamIntRange(borrow name: String; req: Bool; min_v, max_v: Int64) return SoaParamDef is
+begin
+    return SoaParamDef(
+        param_name: name, param_type: "Int64", required: req,
+        has_range: true, min_val: Float64(min_v), max_val: Float64(max_v),
+        has_len_bounds: false, min_len: 0, max_len: 0
+    );
+end SoaParamIntRange;
+
+function SoaParamFloat(borrow name: String; req: Bool) return SoaParamDef is
+begin
+    return SoaParamDef(
+        param_name: name, param_type: "Float64", required: req,
+        has_range: false, min_val: 0.0, max_val: 0.0,
+        has_len_bounds: false, min_len: 0, max_len: 0
+    );
+end SoaParamFloat;
+
+function SoaParamBool(borrow name: String; req: Bool) return SoaParamDef is
+begin
+    return SoaParamDef(
+        param_name: name, param_type: "Bool", required: req,
+        has_range: false, min_val: 0.0, max_val: 0.0,
+        has_len_bounds: false, min_len: 0, max_len: 0
+    );
+end SoaParamBool;
+
+function SoaParamDto(borrow name, dto_name: String; req: Bool) return SoaParamDef is
+begin
+    return SoaParamDef(
+        param_name: name, param_type: dto_name, required: req,
+        has_range: false, min_val: 0.0, max_val: 0.0,
+        has_len_bounds: false, min_len: 0, max_len: 0
+    );
+end SoaParamDto;
+
+function NewSoaDto(borrow name: String) return SoaDtoDef is
+begin
+    return SoaDtoDef(dto_name: name, fields: SoaEmptyDtoFields());
+end NewSoaDto;
+
+function NewSoaService(borrow name: String) return SoaServiceDef is
+begin
+    return SoaServiceDef(
+        service_name: name,
+        base_rest_path: "",
+        description: "",
+        methods: SoaEmptyMethods(),
+        callbacks: SoaEmptyCallbacks()
+    );
+end NewSoaService;
+
+function NewSoaRegistry(borrow title, api_version: String) return SoaRegistry is
+begin
+    return SoaRegistry(
+        title: title,
+        api_version: api_version,
+        rpc_base_path: "/api/rpc",
+        services: SoaEmptyServices(),
+        dtos: SoaEmptyDtos()
+    );
+end NewSoaRegistry;
+
+impl SoaDtoDef
+    function Field(borrow self; borrow name, ftype: String; req: Bool) return SoaDtoDef is
+    var
+        next_d: SoaDtoDef;
+    begin
+        next_d := self;
+        next_d.fields.Push(SoaDtoField(field_name: name, field_type: ftype, required: req));
+        return next_d;
+    end Field;
+end impl;
+
+impl SoaServiceDef
+    function WithRestPrefix(borrow self; borrow path: String) return SoaServiceDef is
+    var
+        next_s: SoaServiceDef;
+    begin
+        next_s := self;
+        next_s.base_rest_path := path;
+        return next_s;
+    end WithRestPrefix;
+
+    function WithDescription(borrow self; borrow desc: String) return SoaServiceDef is
+    var
+        next_s: SoaServiceDef;
+    begin
+        next_s := self;
+        next_s.description := desc;
+        return next_s;
+    end WithDescription;
+
+    function AddMethod(borrow self; borrow name, ret_type, summary: String; borrow params: array of SoaParamDef; handler: SoaHandlerFn) return SoaServiceDef is
+    var
+        next_s: SoaServiceDef;
+    begin
+        next_s := self;
+        next_s.methods.Push(SoaMethodDef(
+            method_name: name,
+            summary: summary,
+            params: params,
+            return_type: ret_type,
+            handler: handler,
+            require_auth: false
+        ));
+        return next_s;
+    end AddMethod;
+
+    function AddAuthMethod(borrow self; borrow name, ret_type, summary: String; borrow params: array of SoaParamDef; handler: SoaHandlerFn) return SoaServiceDef is
+    var
+        next_s: SoaServiceDef;
+    begin
+        next_s := self;
+        next_s.methods.Push(SoaMethodDef(
+            method_name: name,
+            summary: summary,
+            params: params,
+            return_type: ret_type,
+            handler: handler,
+            require_auth: true
+        ));
+        return next_s;
+    end AddAuthMethod;
+
+    function AddCallback(borrow self; borrow event_name, payload_type, desc: String) return SoaServiceDef is
+    var
+        next_s: SoaServiceDef;
+    begin
+        next_s := self;
+        next_s.callbacks.Push(SoaCallbackDef(
+            event_name: event_name,
+            payload_type: payload_type,
+            description: desc
+        ));
+        return next_s;
+    end AddCallback;
+end impl;
+
+impl SoaRegistry
+    function WithRpcPath(borrow self; borrow path: String) return SoaRegistry is
+    var
+        next_r: SoaRegistry;
+    begin
+        next_r := self;
+        next_r.rpc_base_path := path;
+        return next_r;
+    end WithRpcPath;
+
+    function RegisterDto(borrow self; borrow dto: SoaDtoDef) return SoaRegistry is
+    var
+        next_r: SoaRegistry;
+    begin
+        next_r := self;
+        next_r.dtos.Push(dto);
+        return next_r;
+    end RegisterDto;
+
+    function RegisterService(borrow self; borrow svc: SoaServiceDef) return SoaRegistry is
+    var
+        next_r: SoaRegistry;
+    begin
+        next_r := self;
+        next_r.services.Push(svc);
+        return next_r;
+    end RegisterService;
+end impl;
+
+function SoaOkJson(borrow json_val: String) return SoaCallResult is
+begin
+    return SoaCallResult(ok: true, http_status: 200, error_code: 0, error_msg: "", result_json: json_val);
+end SoaOkJson;
+
+function SoaOkStr(borrow s: String) return SoaCallResult is
+begin
+    return SoaCallResult(ok: true, http_status: 200, error_code: 0, error_msg: "", result_json: "\"" + SoaJsonEscape(borrow s) + "\"");
+end SoaOkStr;
+
+function SoaOkInt(v: Int64) return SoaCallResult is
+begin
+    return SoaCallResult(ok: true, http_status: 200, error_code: 0, error_msg: "", result_json: IntToStr(v));
+end SoaOkInt;
+
+function SoaOkFloat(v: Float64) return SoaCallResult is
+begin
+    return SoaCallResult(ok: true, http_status: 200, error_code: 0, error_msg: "", result_json: FloatToStr(v));
+end SoaOkFloat;
+
+function SoaOkBool(v: Bool) return SoaCallResult is
+begin
+    if v then
+        return SoaCallResult(ok: true, http_status: 200, error_code: 0, error_msg: "", result_json: "true");
+    end if;
+    return SoaCallResult(ok: true, http_status: 200, error_code: 0, error_msg: "", result_json: "false");
+end SoaOkBool;
+
+function SoaErr(http_status, rpc_code: Int32; borrow msg: String) return SoaCallResult is
+begin
+    return SoaCallResult(ok: false, http_status: http_status, error_code: rpc_code, error_msg: msg, result_json: "null");
+end SoaErr;
+
+function SoaBadRequest(borrow msg: String) return SoaCallResult is
+begin
+    return SoaErr(400, -32600, borrow msg);
+end SoaBadRequest;
+
+function SoaValidationErr(borrow msg: String) return SoaCallResult is
+begin
+    return SoaErr(422, -32602, borrow msg);
+end SoaValidationErr;
+
+function SoaNotFound(borrow msg: String) return SoaCallResult is
+begin
+    return SoaErr(404, -32601, borrow msg);
+end SoaNotFound;
+
+function SoaUnauthorized(borrow msg: String) return SoaCallResult is
+begin
+    return SoaErr(401, -32001, borrow msg);
+end SoaUnauthorized;
+
+// ---------------------------------------------------------------------------
+// Compact Top-Level JSON Helpers (no dependency on std/json or Strings)
+// ---------------------------------------------------------------------------
+
+function SoaSkipWs(borrow s: String; pos: Int32) return Int32 is
+var
+    n, p: Int32;
+    ch: String;
+begin
+    n := Int32(Length(borrow s));
+    p := pos;
+    while p < n do
+        ch := Substring(borrow s, UInt32(p), 1);
+        if (ch <> " ") and (ch <> "\t") and (ch <> "\r") and (ch <> "\n") then
+            return p;
+        end if;
+        p := p + 1;
+    end while;
+    return p;
+end SoaSkipWs;
+
+function SoaScanJsonString(borrow s: String; start_quote_idx: Int32; mut borrow out_unescaped: String) return Int32 is
+var
+    p, n: Int32;
+    ch, buf: String;
+    esc: Bool;
+begin
+    n := Int32(Length(borrow s));
+    p := start_quote_idx + 1;
+    buf := "";
+    esc := false;
+    while p < n do
+        ch := Substring(borrow s, UInt32(p), 1);
+        if esc then
+            if ch = "n" then
+                buf := buf + "\n";
+            else if ch = "r" then
+                buf := buf + "\r";
+            else if ch = "t" then
+                buf := buf + "\t";
+            else
+                buf := buf + ch;
+            end if;
+            esc := false;
+        else if ch = "\\" then
+            esc := true;
+        else if ch = "\"" then
+            out_unescaped := buf;
+            return p + 1;
+        else
+            buf := buf + ch;
+        end if;
+        p := p + 1;
+    end while;
+    out_unescaped := buf;
+    return -1;
+end SoaScanJsonString;
+
+function SoaScanBalancedEnd(borrow s: String; start_p: Int32) return Int32 is
+var
+    p, n, depth: Int32;
+    ch: String;
+    in_str, esc: Bool;
+begin
+    n := Int32(Length(borrow s));
+    p := start_p;
+    depth := 0;
+    in_str := false;
+    esc := false;
+    while p < n do
+        ch := Substring(borrow s, UInt32(p), 1);
+        if in_str then
+            if esc then
+                esc := false;
+            else if ch = "\\" then
+                esc := true;
+            else if ch = "\"" then
+                in_str := false;
+            end if;
+        else
+            if ch = "\"" then
+                in_str := true;
+            else if (ch = "{") or (ch = "[") then
+                depth := depth + 1;
+            else if (ch = "}") or (ch = "]") then
+                if depth = 0 then
+                    return p;
+                end if;
+                depth := depth - 1;
+            else if (ch = ",") and (depth = 0) then
+                return p;
+            end if;
+        end if;
+        p := p + 1;
+    end while;
+    return p;
+end SoaScanBalancedEnd;
+
+function SoaFindObjectField(borrow raw_json, target_key: String; mut borrow out_is_str: Bool; mut borrow out_raw_val: String) return Bool is
+var
+    p, n, start_p, next_p: Int32;
+    ch, key_buf, val_buf: String;
+begin
+    n := Int32(Length(borrow raw_json));
+    p := SoaSkipWs(borrow raw_json, 0);
+    if (p >= n) or (Substring(borrow raw_json, UInt32(p), 1) <> "{") then
+        return false;
+    end if;
+    p := p + 1;
+    while p < n do
+        p := SoaSkipWs(borrow raw_json, p);
+        if p >= n then
+            return false;
+        end if;
+        ch := Substring(borrow raw_json, UInt32(p), 1);
+        if ch = "}" then
+            return false;
+        end if;
+        if ch = "," then
+            p := p + 1;
+            continue;
+        end if;
+        if ch <> "\"" then
+            return false;
+        end if;
+        key_buf := "";
+        next_p := SoaScanJsonString(borrow raw_json, p, mut borrow key_buf);
+        if next_p < 0 then
+            return false;
+        end if;
+        p := SoaSkipWs(borrow raw_json, next_p);
+        if (p >= n) or (Substring(borrow raw_json, UInt32(p), 1) <> ":") then
+            return false;
+        end if;
+        p := SoaSkipWs(borrow raw_json, p + 1);
+        if p >= n then
+            return false;
+        end if;
+        ch := Substring(borrow raw_json, UInt32(p), 1);
+        if ch = "\"" then
+            val_buf := "";
+            next_p := SoaScanJsonString(borrow raw_json, p, mut borrow val_buf);
+            if next_p < 0 then
+                return false;
+            end if;
+            if key_buf = target_key then
+                out_is_str := true;
+                out_raw_val := val_buf;
+                return true;
+            end if;
+            p := next_p;
+        else
+            start_p := p;
+            next_p := SoaScanBalancedEnd(borrow raw_json, p);
+            val_buf := Trim(Substring(borrow raw_json, UInt32(start_p), UInt32(next_p - start_p)));
+            if key_buf = target_key then
+                out_is_str := false;
+                out_raw_val := val_buf;
+                return true;
+            end if;
+            p := next_p;
+        end if;
+    end while;
+    return false;
+end SoaFindObjectField;
+
+function SoaGetRawFieldExact(borrow raw_json, target_key: String) return String is
+var
+    p, n, start_p, next_p: Int32;
+    ch, key_buf, dummy_val: String;
+begin
+    n := Int32(Length(borrow raw_json));
+    p := SoaSkipWs(borrow raw_json, 0);
+    if (p >= n) or (Substring(borrow raw_json, UInt32(p), 1) <> "{") then
+        return "";
+    end if;
+    p := p + 1;
+    while p < n do
+        p := SoaSkipWs(borrow raw_json, p);
+        if p >= n then
+            return "";
+        end if;
+        ch := Substring(borrow raw_json, UInt32(p), 1);
+        if ch = "}" then
+            return "";
+        end if;
+        if ch = "," then
+            p := p + 1;
+            continue;
+        end if;
+        if ch <> "\"" then
+            return "";
+        end if;
+        key_buf := "";
+        next_p := SoaScanJsonString(borrow raw_json, p, mut borrow key_buf);
+        if next_p < 0 then
+            return "";
+        end if;
+        p := SoaSkipWs(borrow raw_json, next_p);
+        if (p >= n) or (Substring(borrow raw_json, UInt32(p), 1) <> ":") then
+            return "";
+        end if;
+        p := SoaSkipWs(borrow raw_json, p + 1);
+        if p >= n then
+            return "";
+        end if;
+        start_p := p;
+        ch := Substring(borrow raw_json, UInt32(p), 1);
+        if ch = "\"" then
+            dummy_val := "";
+            next_p := SoaScanJsonString(borrow raw_json, p, mut borrow dummy_val);
+            if next_p < 0 then
+                return "";
+            end if;
+        else
+            next_p := SoaScanBalancedEnd(borrow raw_json, p);
+        end if;
+        if key_buf = target_key then
+            return Trim(Substring(borrow raw_json, UInt32(start_p), UInt32(next_p - start_p)));
+        end if;
+        p := next_p;
+    end while;
+    return "";
+end SoaGetRawFieldExact;
+
+function SoaParseJsonArrayItems(borrow raw_arr: String) return Result<array of String, String> is
+var
+    out_items: array of String;
+    p, n, start_p, next_p: Int32;
+    ch, dummy: String;
+begin
+    out_items := SoaEmptyStrings();
+    n := Int32(Length(borrow raw_arr));
+    p := SoaSkipWs(borrow raw_arr, 0);
+    if p >= n then
+        return Ok(out_items);
+    end if;
+    if Substring(borrow raw_arr, UInt32(p), 1) <> "[" then
+        return Err("Expected JSON array");
+    end if;
+    p := p + 1;
+    while p < n do
+        p := SoaSkipWs(borrow raw_arr, p);
+        if p >= n then
+            return Err("Unterminated JSON array");
+        end if;
+        ch := Substring(borrow raw_arr, UInt32(p), 1);
+        if ch = "]" then
+            return Ok(out_items);
+        end if;
+        if ch = "," then
+            p := p + 1;
+            continue;
+        end if;
+        start_p := p;
+        if ch = "\"" then
+            dummy := "";
+            next_p := SoaScanJsonString(borrow raw_arr, p, mut borrow dummy);
+            if next_p < 0 then
+                return Err("Unterminated string element in JSON array");
+            end if;
+        else
+            next_p := SoaScanBalancedEnd(borrow raw_arr, p);
+        end if;
+        out_items.Push(Trim(Substring(borrow raw_arr, UInt32(start_p), UInt32(next_p - start_p))));
+        p := next_p;
+    end while;
+    return Err("Unterminated JSON array");
+end SoaParseJsonArrayItems;
+
+function SoaUnquoteJsonString(borrow raw_tok: String) return Result<String, String> is
+var
+    t, out_s: String;
+    next_p: Int32;
+begin
+    t := Trim(raw_tok);
+    if (Length(borrow t) >= 2) and StartsWith(t, "\"") then
+        out_s := "";
+        next_p := SoaScanJsonString(borrow t, 0, mut borrow out_s);
+        if next_p < 0 then
+            return Err("Malformed JSON string literal");
+        end if;
+        return Ok(out_s);
+    end if;
+    return Err("Expected JSON string literal");
+end SoaUnquoteJsonString;
+
+function SoaArgRaw(borrow ctx: SoaCallContext; idx: Int32; borrow param_name: String) return String is
+var
+    tok: String;
+begin
+    if (not ctx.params_are_object) and (idx >= 0) and (idx < Int32(Length(borrow ctx.params_json))) then
+        return Trim(ctx.params_json[idx]);
+    end if;
+    if ctx.params_are_object and (Length(borrow param_name) > 0) then
+        tok := SoaGetRawFieldExact(borrow ctx.raw_params_json, borrow param_name);
+        if Length(borrow tok) > 0 then
+            return tok;
+        end if;
+    end if;
+    if (idx >= 0) and (idx < Int32(Length(borrow ctx.params_json))) then
+        return Trim(ctx.params_json[idx]);
+    end if;
+    return "";
+end SoaArgRaw;
+
+function SoaArgStr(borrow ctx: SoaCallContext; idx: Int32; borrow param_name: String) return Result<String, String> is
+var
+    raw_t: String;
+begin
+    raw_t := SoaArgRaw(borrow ctx, idx, borrow param_name);
+    if Length(borrow raw_t) = 0 then
+        return Err("Missing string parameter: " + param_name);
+    end if;
+    return SoaUnquoteJsonString(borrow raw_t);
+end SoaArgStr;
+
+function SoaArgInt(borrow ctx: SoaCallContext; idx: Int32; borrow param_name: String) return Result<Int64, String> is
+var
+    raw_t, inner_s: String;
+    oi: Option<Int32>;
+begin
+    raw_t := SoaArgRaw(borrow ctx, idx, borrow param_name);
+    if Length(borrow raw_t) = 0 then
+        return Err("Missing integer parameter: " + param_name);
+    end if;
+    if StartsWith(raw_t, "\"") then
+        return Err("Parameter \"" + param_name + "\" must be an integer, got string");
+    end if;
+    inner_s := Trim(raw_t);
+    oi := TryStrToInt(inner_s);
+    if oi.is_none then
+        return Err("Invalid integer parameter \"" + param_name + "\": " + raw_t);
+    end if;
+    return Ok(Int64(oi.value));
+end SoaArgInt;
+
+function SoaArgFloat(borrow ctx: SoaCallContext; idx: Int32; borrow param_name: String) return Result<Float64, String> is
+var
+    raw_t: String;
+    ofv: Option<Float64>;
+begin
+    raw_t := SoaArgRaw(borrow ctx, idx, borrow param_name);
+    if Length(borrow raw_t) = 0 then
+        return Err("Missing number parameter: " + param_name);
+    end if;
+    if StartsWith(raw_t, "\"") then
+        return Err("Parameter \"" + param_name + "\" must be a number, got string");
+    end if;
+    ofv := TryStrToFloat(Trim(raw_t));
+    if ofv.is_none then
+        return Err("Invalid numeric parameter \"" + param_name + "\": " + raw_t);
+    end if;
+    return Ok(ofv.value);
+end SoaArgFloat;
+
+function SoaArgBool(borrow ctx: SoaCallContext; idx: Int32; borrow param_name: String) return Result<Bool, String> is
+var
+    raw_t, low: String;
+begin
+    raw_t := SoaArgRaw(borrow ctx, idx, borrow param_name);
+    if Length(borrow raw_t) = 0 then
+        return Err("Missing boolean parameter: " + param_name);
+    end if;
+    low := LowerCase(Trim(raw_t));
+    if low = "true" then
+        return Ok(true);
+    end if;
+    if low = "false" then
+        return Ok(false);
+    end if;
+    return Err("Invalid boolean parameter \"" + param_name + "\": " + raw_t);
+end SoaArgBool;
+
+function ValidateSoaParams(borrow method_def: SoaMethodDef; borrow ctx: SoaCallContext) return Result<Bool, String> is
+var
+    i, n, slen: Int32;
+    pdef: SoaParamDef;
+    raw_tok: String;
+    s_res: Result<String, String>;
+    i_res: Result<Int64, String>;
+    f_res: Result<Float64, String>;
+    b_res: Result<Bool, String>;
+begin
+    n := Int32(Length(borrow method_def.params));
+    i := 0;
+    while i < n do
+        pdef := method_def.params[i];
+        raw_tok := SoaArgRaw(borrow ctx, i, borrow pdef.param_name);
+        if (Length(borrow raw_tok) = 0) or (LowerCase(raw_tok) = "null") then
+            if pdef.required then
+                return Err("Contract violation: required parameter \"" + pdef.param_name + "\" is missing");
+            end if;
+            i := i + 1;
+            continue;
+        end if;
+
+        if (pdef.param_type = "String") or (pdef.param_type = "string") then
+            s_res := SoaUnquoteJsonString(borrow raw_tok);
+            if s_res.is_err then
+                return Err("Contract violation on \"" + pdef.param_name + "\": expected String");
+            end if;
+            if pdef.has_len_bounds then
+                slen := Int32(Length(borrow s_res.value));
+                if (slen < pdef.min_len) or ((pdef.max_len > 0) and (slen > pdef.max_len)) then
+                    return Err("Contract violation on \"" + pdef.param_name + "\": length " + IntToStr(slen) + " outside [" + IntToStr(pdef.min_len) + ".." + IntToStr(pdef.max_len) + "]");
+                end if;
+            end if;
+        else if (pdef.param_type = "Int32") or (pdef.param_type = "Int64") or (pdef.param_type = "Integer") then
+            i_res := SoaArgInt(borrow ctx, i, borrow pdef.param_name);
+            if i_res.is_err then
+                return Err("Contract violation: " + i_res.error);
+            end if;
+            if pdef.has_range then
+                if (Float64(i_res.value) < pdef.min_val) or (Float64(i_res.value) > pdef.max_val) then
+                    return Err("Contract violation on \"" + pdef.param_name + "\": value " + IntToStr(i_res.value) + " outside allowed range");
+                end if;
+            end if;
+        else if (pdef.param_type = "Float64") or (pdef.param_type = "Double") or (pdef.param_type = "Float") then
+            f_res := SoaArgFloat(borrow ctx, i, borrow pdef.param_name);
+            if f_res.is_err then
+                return Err("Contract violation: " + f_res.error);
+            end if;
+            if pdef.has_range then
+                if (f_res.value < pdef.min_val) or (f_res.value > pdef.max_val) then
+                    return Err("Contract violation on \"" + pdef.param_name + "\": numeric value outside allowed range");
+                end if;
+            end if;
+        else if (pdef.param_type = "Bool") or (pdef.param_type = "Boolean") then
+            b_res := SoaArgBool(borrow ctx, i, borrow pdef.param_name);
+            if b_res.is_err then
+                return Err("Contract violation: " + b_res.error);
+            end if;
+        end if;
+        i := i + 1;
+    end while;
+    return Ok(true);
+end ValidateSoaParams;
+
+function BuildSoaCallContext(borrow service_name, method_name, raw_params_json, call_id, auth_token, client_ip: String; is_binary, use_pack: Bool) return Result<SoaCallContext, String> is
+var
+    trimmed: String;
+    arr_res: Result<array of String, String>;
+    ctx: SoaCallContext;
+begin
+    trimmed := Trim(raw_params_json);
+    ctx := SoaCallContext(
+        service: service_name,
+        method: method_name,
+        call_id: call_id,
+        raw_params_json: trimmed,
+        params_json: SoaEmptyStrings(),
+        params_are_object: false,
+        auth_token: auth_token,
+        client_ip: client_ip,
+        is_binary: is_binary,
+        use_pack: use_pack
+    );
+    if Length(borrow trimmed) = 0 then
+        return Ok(ctx);
+    end if;
+    if StartsWith(trimmed, "[") then
+        arr_res := SoaParseJsonArrayItems(borrow trimmed);
+        if arr_res.is_err then
+            return Err("Malformed params array: " + arr_res.error);
+        end if;
+        ctx.params_json := arr_res.value;
+        ctx.params_are_object := false;
+        return Ok(ctx);
+    end if;
+    if StartsWith(trimmed, "{") then
+        if not EndsWith(trimmed, "}") then
+            return Err("Malformed params JSON object");
+        end if;
+        ctx.params_are_object := true;
+        return Ok(ctx);
+    end if;
+    return Err("Params must be JSON array [...] or object {...}");
+end BuildSoaCallContext;
+
+function SoaMinifyJson(borrow raw_json: String) return String is
+var
+    out_s, ch: String;
+    i, n: Int32;
+    in_str, esc: Bool;
+begin
+    n := Int32(Length(borrow raw_json));
+    out_s := "";
+    in_str := false;
+    esc := false;
+    i := 0;
+    while i < n do
+        ch := Substring(borrow raw_json, UInt32(i), 1);
+        if in_str then
+            out_s := out_s + ch;
+            if esc then
+                esc := false;
+            else if ch = "\\" then
+                esc := true;
+            else if ch = "\"" then
+                in_str := false;
+            end if;
+        else
+            if ch = "\"" then
+                in_str := true;
+                out_s := out_s + ch;
+            else if (ch <> " ") and (ch <> "\t") and (ch <> "\r") and (ch <> "\n") then
+                out_s := out_s + ch;
+            end if;
+        end if;
+        i := i + 1;
+    end while;
+    return out_s;
+end SoaMinifyJson;
+
+function DispatchSoaInvocation(borrow reg: SoaRegistry; borrow service_name, method_name, raw_params_json, call_id, auth_token, client_ip: String; is_binary, use_pack: Bool) return SoaCallResult is
+var
+    i, j, n_svc, n_m: Int32;
+    svc_low, meth_low: String;
+    svc: SoaServiceDef;
+    mdef: SoaMethodDef;
+    ctx_res: Result<SoaCallContext, String>;
+    val_res: Result<Bool, String>;
+    fn_ref: SoaHandlerFn;
+    res_out: SoaCallResult;
+    found_svc: Bool;
+begin
+    svc_low := LowerCase(Trim(service_name));
+    meth_low := LowerCase(Trim(method_name));
+    n_svc := Int32(Length(borrow reg.services));
+    found_svc := false;
+    i := 0;
+    while i < n_svc do
+        svc := reg.services[i];
+        if LowerCase(svc.service_name) = svc_low then
+            found_svc := true;
+            n_m := Int32(Length(borrow svc.methods));
+            j := 0;
+            while j < n_m do
+                mdef := svc.methods[j];
+                if LowerCase(mdef.method_name) = meth_low then
+                    if mdef.require_auth and (Length(borrow Trim(auth_token)) = 0) then
+                        return SoaUnauthorized("Authentication required for " + svc.service_name + "." + mdef.method_name);
+                    end if;
+                    ctx_res := BuildSoaCallContext(borrow svc.service_name, borrow mdef.method_name, borrow raw_params_json, borrow call_id, borrow auth_token, borrow client_ip, is_binary, use_pack);
+                    if ctx_res.is_err then
+                        return SoaBadRequest(ctx_res.error);
+                    end if;
+                    val_res := ValidateSoaParams(borrow mdef, borrow ctx_res.value);
+                    if val_res.is_err then
+                        return SoaValidationErr(val_res.error);
+                    end if;
+                    fn_ref := mdef.handler;
+                    res_out := fn_ref(ctx_res.value);
+                    if use_pack and res_out.ok then
+                        res_out.result_json := SoaMinifyJson(borrow res_out.result_json);
+                    end if;
+                    return res_out;
+                end if;
+                j := j + 1;
+            end while;
+        end if;
+        i := i + 1;
+    end while;
+    if not found_svc then
+        return SoaNotFound("Unknown SOA service: " + service_name);
+    end if;
+    return SoaNotFound("Method not found: " + service_name + "." + method_name);
+end DispatchSoaInvocation;
+
+function FormatJsonRpcEnvelope(borrow call_id: String; borrow r: SoaCallResult) return String is
+var
+    id_tok: String;
+begin
+    id_tok := Trim(call_id);
+    if Length(borrow id_tok) = 0 then
+        id_tok := "1";
+    end if;
+    if r.ok then
+        return "{\"jsonrpc\":\"2.0\",\"id\":" + id_tok + ",\"result\":" + r.result_json + "}";
+    end if;
+    return "{\"jsonrpc\":\"2.0\",\"id\":" + id_tok + ",\"error\":{\"code\":" + IntToStr(r.error_code) + ",\"message\":\"" + SoaJsonEscape(borrow r.error_msg) + "\"}}";
+end FormatJsonRpcEnvelope;
+
+// ---------------------------------------------------------------------------
+// Compact Binary Framing Wire Protocol (ZRPC v1)
+// Layout:
+//   [0..3]   "ZRPC" (0x5A 0x52 0x50 0x43)
+//   [4]      version (1)
+//   [5]      flags (0)
+//   [6]      msg_type (1=REQ, 2=RESP, 3=ERR, 4=CALLBACK)
+//   [7..10]  call_id (UInt32 BE)
+//   [11..14] status/code (Int32 BE)
+//   [15..16] svc_len (UInt16 BE)
+//   [17..18] meth_len (UInt16 BE)
+//   [19..22] payload_len (UInt32 BE)
+//   [23..]   service bytes + method bytes + payload bytes
+//   [end-4..end-1] FNV-1a 32-bit checksum over all preceding bytes (BE)
+// ---------------------------------------------------------------------------
+
+procedure PushUInt16BE(mut borrow buf: array of UInt8; v: Int32) is
+begin
+    buf.Push(UInt8((v shr 8) and 255));
+    buf.Push(UInt8(v and 255));
+end PushUInt16BE;
+
+procedure PushUInt32BE(mut borrow buf: array of UInt8; v: UInt32) is
+begin
+    buf.Push(UInt8((v shr 24) and 255));
+    buf.Push(UInt8((v shr 16) and 255));
+    buf.Push(UInt8((v shr 8) and 255));
+    buf.Push(UInt8(v and 255));
+end PushUInt32BE;
+
+function ReadUInt16BE(borrow buf: array of UInt8; off: Int32) return Int32 is
+begin
+    return (Int32(buf[off]) shl 8) or Int32(buf[off + 1]);
+end ReadUInt16BE;
+
+function ReadUInt32BE(borrow buf: array of UInt8; off: Int32) return UInt32 is
+begin
+    return (UInt32(buf[off]) shl 24) or (UInt32(buf[off + 1]) shl 16) or (UInt32(buf[off + 2]) shl 8) or UInt32(buf[off + 3]);
+end ReadUInt32BE;
+
+function ZrpcFnv1a32(borrow buf: array of UInt8; count: Int32) return UInt32 is
+var
+    h: UInt32;
+    i: Int32;
+begin
+    h := UInt32(2166136261);
+    i := 0;
+    while i < count do
+        h := h xor UInt32(buf[i]);
+        h := WrappingMul(h, UInt32(16777619));
+        i := i + 1;
+    end while;
+    return h;
+end ZrpcFnv1a32;
+
+function ZrpcEncodeFrame(msg_type: Int32; call_id: UInt32; code: Int32; borrow service, method, payload: String) return array of UInt8 is
+var
+    buf, svc_b, meth_b, pay_b: array of UInt8;
+    i, n_svc, n_meth, n_pay: Int32;
+    chk: UInt32;
+begin
+    SetLength(buf, 0);
+    svc_b := Bytes.FromStr(borrow service);
+    meth_b := Bytes.FromStr(borrow method);
+    pay_b := Bytes.FromStr(borrow payload);
+    n_svc := Int32(Length(borrow svc_b));
+    n_meth := Int32(Length(borrow meth_b));
+    n_pay := Int32(Length(borrow pay_b));
+
+    buf.Push(UInt8(90)); // 'Z'
+    buf.Push(UInt8(82)); // 'R'
+    buf.Push(UInt8(80)); // 'P'
+    buf.Push(UInt8(67)); // 'C'
+    buf.Push(UInt8(1));  // version
+    buf.Push(UInt8(0));  // flags
+    buf.Push(UInt8(msg_type and 255));
+    PushUInt32BE(mut borrow buf, call_id);
+    PushUInt32BE(mut borrow buf, UInt32(code));
+    PushUInt16BE(mut borrow buf, n_svc);
+    PushUInt16BE(mut borrow buf, n_meth);
+    PushUInt32BE(mut borrow buf, UInt32(n_pay));
+
+    i := 0;
+    while i < n_svc do
+        buf.Push(svc_b[i]);
+        i := i + 1;
+    end while;
+    i := 0;
+    while i < n_meth do
+        buf.Push(meth_b[i]);
+        i := i + 1;
+    end while;
+    i := 0;
+    while i < n_pay do
+        buf.Push(pay_b[i]);
+        i := i + 1;
+    end while;
+
+    chk := ZrpcFnv1a32(borrow buf, Int32(Length(borrow buf)));
+    PushUInt32BE(mut borrow buf, chk);
+    return buf;
+end ZrpcEncodeFrame;
+
+function ZrpcSliceToStr(borrow raw: array of UInt8; off, len: Int32) return String is
+var
+    sub: array of UInt8;
+    i: Int32;
+begin
+    if len <= 0 then
+        return "";
+    end if;
+    SetLength(sub, len);
+    i := 0;
+    while i < len do
+        sub[i] := raw[off + i];
+        i := i + 1;
+    end while;
+    return Bytes.ToStr(borrow sub);
+end ZrpcSliceToStr;
+
+function ZrpcDecodeFrame(borrow raw: array of UInt8) return Result<ZrpcFrame, String> is
+var
+    total_len, svc_len, meth_len, pay_len, pos: Int32;
+    ver, flg: UInt8;
+    mtype, code_i: Int32;
+    cid, expected_chk, actual_chk: UInt32;
+    svc_s, meth_s, pay_s: String;
+begin
+    total_len := Int32(Length(borrow raw));
+    if total_len < 27 then
+        return Err("ZRPC frame too short");
+    end if;
+    if (raw[0] <> UInt8(90)) or (raw[1] <> UInt8(82)) or (raw[2] <> UInt8(80)) or (raw[3] <> UInt8(67)) then
+        return Err("Invalid ZRPC magic header");
+    end if;
+    ver := raw[4];
+    if ver <> UInt8(1) then
+        return Err("Unsupported ZRPC version");
+    end if;
+    flg := raw[5];
+    mtype := Int32(raw[6]);
+    cid := ReadUInt32BE(borrow raw, 7);
+    code_i := Int32(ReadUInt32BE(borrow raw, 11));
+    svc_len := ReadUInt16BE(borrow raw, 15);
+    meth_len := ReadUInt16BE(borrow raw, 17);
+    pay_len := Int32(ReadUInt32BE(borrow raw, 19));
+
+    if (23 + svc_len + meth_len + pay_len + 4) <> total_len then
+        return Err("ZRPC frame length mismatch");
+    end if;
+
+    expected_chk := ReadUInt32BE(borrow raw, total_len - 4);
+    actual_chk := ZrpcFnv1a32(borrow raw, total_len - 4);
+    if expected_chk <> actual_chk then
+        return Err("ZRPC frame checksum mismatch");
+    end if;
+
+    pos := 23;
+    svc_s := ZrpcSliceToStr(borrow raw, pos, svc_len);
+    pos := pos + svc_len;
+    meth_s := ZrpcSliceToStr(borrow raw, pos, meth_len);
+    pos := pos + meth_len;
+    pay_s := ZrpcSliceToStr(borrow raw, pos, pay_len);
+
+    return Ok(ZrpcFrame(
+        version: ver,
+        flags: flg,
+        msg_type: mtype,
+        call_id: cid,
+        code: code_i,
+        service: svc_s,
+        method: meth_s,
+        payload: pay_s
+    ));
+end ZrpcDecodeFrame;
+
+function DispatchBinaryRpc(borrow reg: SoaRegistry; borrow raw: array of UInt8) return array of UInt8 is
+var
+    dec: Result<ZrpcFrame, String>;
+    f: ZrpcFrame;
+    res: SoaCallResult;
+begin
+    dec := ZrpcDecodeFrame(borrow raw);
+    if dec.is_err then
+        return ZrpcEncodeFrame(ZRPC_TYPE_ERROR, UInt32(0), -32700, "", "", borrow dec.error);
+    end if;
+    f := dec.value;
+    res := DispatchSoaInvocation(borrow reg, borrow f.service, borrow f.method, borrow f.payload, borrow IntToStr(Int64(f.call_id)), "", "", true, true);
+    if res.ok then
+        return ZrpcEncodeFrame(ZRPC_TYPE_RESPONSE, f.call_id, 200, borrow f.service, borrow f.method, borrow res.result_json);
+    end if;
+    return ZrpcEncodeFrame(ZRPC_TYPE_ERROR, f.call_id, res.error_code, borrow f.service, borrow f.method, borrow res.error_msg);
+end DispatchBinaryRpc;
+
+function SoaHexVal(borrow ch: String) return Int32 is
+var
+    low: String;
+begin
+    low := LowerCase(ch);
+    if low = "0" then return 0; end if;
+    if low = "1" then return 1; end if;
+    if low = "2" then return 2; end if;
+    if low = "3" then return 3; end if;
+    if low = "4" then return 4; end if;
+    if low = "5" then return 5; end if;
+    if low = "6" then return 6; end if;
+    if low = "7" then return 7; end if;
+    if low = "8" then return 8; end if;
+    if low = "9" then return 9; end if;
+    if low = "a" then return 10; end if;
+    if low = "b" then return 11; end if;
+    if low = "c" then return 12; end if;
+    if low = "d" then return 13; end if;
+    if low = "e" then return 14; end if;
+    if low = "f" then return 15; end if;
+    return -1;
+end SoaHexVal;
+
+function SoaHexToBytes(borrow hex_s: String) return Result<array of UInt8, String> is
+var
+    out_b: array of UInt8;
+    clean: String;
+    i, n, hi, lo: Int32;
+begin
+    clean := Trim(hex_s);
+    if StartsWith(clean, "zrpc-hex:") then
+        clean := Substring(borrow clean, 9, UInt32(Int32(Length(borrow clean)) - 9));
+    end if;
+    n := Int32(Length(borrow clean));
+    if (n = 0) or ((n mod 2) <> 0) then
+        return Err("Invalid ZRPC hex payload length");
+    end if;
+    SetLength(out_b, 0);
+    i := 0;
+    while i < n do
+        hi := SoaHexVal(borrow Substring(borrow clean, UInt32(i), 1));
+        lo := SoaHexVal(borrow Substring(borrow clean, UInt32(i + 1), 1));
+        if (hi < 0) or (lo < 0) then
+            return Err("Invalid hex byte in ZRPC payload");
+        end if;
+        out_b.Push(UInt8((hi shl 4) or lo));
+        i := i + 2;
+    end while;
+    return Ok(out_b);
+end SoaHexToBytes;
+
+function SoaBytesToHex(borrow data: array of UInt8) return String is
+var
+    i, n, b: Int32;
+    hex_chars, out_s: String;
+begin
+    hex_chars := "0123456789abcdef";
+    out_s := "";
+    n := Int32(Length(borrow data));
+    i := 0;
+    while i < n do
+        b := Int32(data[i]);
+        out_s := out_s + Substring(borrow hex_chars, UInt32((b shr 4) and 15), 1) + Substring(borrow hex_chars, UInt32(b and 15), 1);
+        i := i + 1;
+    end while;
+    return out_s;
+end SoaBytesToHex;
+
+// ---------------------------------------------------------------------------
+// HTTP Dispatcher (JSON-RPC 2.0 + /api/rpc/:service/:method + REST + ZRPC)
+// ---------------------------------------------------------------------------
+
+function DispatchSoaHttpRequest(borrow reg: SoaRegistry; borrow req: Request; borrow override_svc, override_method: String) return Response is
+var
+    ct, pack_hdr, body_trim: String;
+    svc_name, meth_name, call_id_tok, params_tok, auth_tok: String;
+    is_s: Bool;
+    raw_v, raw_dot: String;
+    dot_parts: array of String;
+    r: SoaCallResult;
+    resp: Response;
+    rb: ResponseBuilder;
+    use_pack: Bool;
+    bin_req: Result<array of UInt8, String>;
+    bin_resp: array of UInt8;
+begin
+    ct := LowerCase(req.Header("Content-Type"));
+    pack_hdr := Trim(req.Header("X-BlaiseVue-Pack"));
+    use_pack := (pack_hdr = "1") or (LowerCase(pack_hdr) = "true");
+    auth_tok := req.auth_token;
+    if Length(borrow auth_tok) = 0 then
+        auth_tok := req.Header("Authorization");
+    end if;
+
+    if Contains(ct, "application/x-zephyr-rpc") then
+        bin_req := SoaHexToBytes(borrow req.body);
+        if bin_req.is_err then
+            return BadRequest(bin_req.error);
+        end if;
+        bin_resp := DispatchBinaryRpc(borrow reg, borrow bin_req.value);
+        resp := Response(
+            status: 200,
+            content_type: "application/x-zephyr-rpc",
+            body: "zrpc-hex:" + SoaBytesToHex(borrow bin_resp),
+            extra_headers: "X-Zephyr-Wire: zrpc-v1\r\n",
+            close_connection: false,
+            file_path: ""
+        );
+        return resp;
+    end if;
+
+    body_trim := Trim(req.body);
+    svc_name := Trim(override_svc);
+    meth_name := Trim(override_method);
+    call_id_tok := "1";
+    params_tok := "[]";
+
+    if Length(borrow body_trim) > 0 then
+        if not StartsWith(body_trim, "{") then
+            if StartsWith(body_trim, "[") and (Length(borrow svc_name) > 0) and (Length(borrow meth_name) > 0) then
+                params_tok := body_trim;
+            else
+                return Status(400).Json("{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700,\"message\":\"Parse error: expected JSON object\"}}");
+            end if;
+        else
+            call_id_tok := SoaGetRawFieldExact(borrow body_trim, "id");
+            if Length(borrow call_id_tok) = 0 then
+                call_id_tok := "1";
+            end if;
+
+            is_s := false;
+            raw_v := "";
+            if SoaFindObjectField(borrow body_trim, "service", mut borrow is_s, mut borrow raw_v) and is_s and (Length(borrow svc_name) = 0) then
+                svc_name := Trim(raw_v);
+            end if;
+
+            is_s := false;
+            raw_v := "";
+            if SoaFindObjectField(borrow body_trim, "method", mut borrow is_s, mut borrow raw_v) and is_s and (Length(borrow meth_name) = 0) then
+                raw_dot := Trim(raw_v);
+                if Contains(raw_dot, ".") and (Length(borrow svc_name) = 0) then
+                    dot_parts := Split(raw_dot, ".");
+                    if Int32(Length(dot_parts)) >= 2 then
+                        svc_name := Trim(dot_parts[0]);
+                        meth_name := Trim(dot_parts[1]);
+                    end if;
+                else
+                    meth_name := raw_dot;
+                end if;
+            end if;
+
+            raw_dot := SoaGetRawFieldExact(borrow body_trim, "params");
+            if Length(borrow raw_dot) > 0 then
+                params_tok := raw_dot;
+            else if (Length(borrow svc_name) > 0) and (Length(borrow meth_name) > 0) and (not Contains(body_trim, "\"jsonrpc\"")) then
+                // Pure REST object payload {...} mapped to named parameters
+                params_tok := body_trim;
+            end if;
+        end if;
+    end if;
+
+    if (Length(borrow svc_name) = 0) or (Length(borrow meth_name) = 0) then
+        return Status(400).Json(borrow FormatJsonRpcEnvelope(borrow call_id_tok, borrow SoaBadRequest("Missing service or method in RPC request")));
+    end if;
+
+    r := DispatchSoaInvocation(borrow reg, borrow svc_name, borrow meth_name, borrow params_tok, borrow call_id_tok, borrow auth_tok, borrow req.client_ip, false, use_pack);
+    rb := Status(r.http_status).Header("X-Zephyr-SOA", "0.5.0");
+    if use_pack then
+        rb := rb.Header("X-BlaiseVue-Pack", "1");
+    end if;
+    return rb.Json(borrow FormatJsonRpcEnvelope(borrow call_id_tok, borrow r));
+end DispatchSoaHttpRequest;
+
+procedure MountSoaRegistry(mut borrow srv: ZephyrServer; borrow reg: SoaRegistry) is
+var
+    base_rpc, rest_p: String;
+    i, n: Int32;
+    svc_name: String;
+begin
+    base_rpc := Trim(reg.rpc_base_path);
+    if Length(borrow base_rpc) = 0 then
+        base_rpc := "/api/rpc";
+    end if;
+    srv.Post(base_rpc, fn(req: Request) return Response => DispatchSoaHttpRequest(borrow reg, borrow req, "", ""));
+    srv.Post(base_rpc + "/:service/:method", fn(req: Request) return Response => DispatchSoaHttpRequest(borrow reg, borrow req, borrow req.Param("service"), borrow req.Param("method")));
+
+    n := Int32(Length(borrow reg.services));
+    i := 0;
+    while i < n do
+        rest_p := Trim(reg.services[i].base_rest_path);
+        if Length(borrow rest_p) > 0 then
+            svc_name := reg.services[i].service_name;
+            srv.Post(rest_p + "/:method", fn(req: Request) return Response => DispatchSoaHttpRequest(borrow reg, borrow req, borrow svc_name, borrow req.Param("method")));
+        end if;
+        i := i + 1;
+    end while;
+end MountSoaRegistry;
+
+// ---------------------------------------------------------------------------
+// Bidirectional Real-Time WebSocket SOA + Interface Callbacks
+// ---------------------------------------------------------------------------
+
+function NewSoaWsHub() return SoaWsHub is
+var
+    empty_q: array of String;
+begin
+    SetLength(empty_q, 0);
+    return SoaWsHub(hub: NewWsHub(), delivered_frames: empty_q);
+end NewSoaWsHub;
+
+procedure DestroySoaWsHub(mut borrow s_hub: SoaWsHub) is
+begin
+    WsDestroyHub(mut borrow s_hub.hub);
+end DestroySoaWsHub;
+
+function DispatchSoaWsText(borrow reg: SoaRegistry; mut borrow s_hub: SoaWsHub; client_fd: Int32; borrow frame_text: String) return String is
+var
+    t, ev_name, data_tok, svc_s, meth_s, id_s, params_tok, chan_s, dot_tok: String;
+    is_s: Bool;
+    raw_v: String;
+    dot_parts: array of String;
+    r: SoaCallResult;
+begin
+    t := Trim(frame_text);
+    if (Length(borrow t) = 0) or (not StartsWith(t, "{")) then
+        return "{\"event\":\"rpc_error\",\"data\":{\"code\":-32700,\"message\":\"Expected JSON object frame\"}}";
+    end if;
+
+    is_s := false;
+    ev_name := "";
+    if SoaFindObjectField(borrow t, "event", mut borrow is_s, mut borrow ev_name) and is_s then
+        ev_name := LowerCase(Trim(ev_name));
+    else
+        ev_name := "";
+    end if;
+
+    data_tok := SoaGetRawFieldExact(borrow t, "data");
+    if (ev_name = "soa_subscribe") or (ev_name = "subscribe") then
+        is_s := false;
+        chan_s := "";
+        if SoaFindObjectField(borrow data_tok, "channel", mut borrow is_s, mut borrow chan_s) and is_s then
+            chan_s := Trim(chan_s);
+        else if SoaFindObjectField(borrow t, "channel", mut borrow is_s, mut borrow chan_s) and is_s then
+            chan_s := Trim(chan_s);
+        end if;
+        if Length(borrow chan_s) = 0 then
+            return "{\"event\":\"soa_error\",\"data\":{\"message\":\"Missing channel name\"}}";
+        end if;
+        WsJoinRoom(mut borrow s_hub.hub, client_fd, "soa:ev:" + chan_s);
+        return "{\"event\":\"soa_subscribed\",\"data\":{\"channel\":\"" + SoaJsonEscape(borrow chan_s) + "\"}}";
+    end if;
+
+    if (ev_name = "soa_unsubscribe") or (ev_name = "unsubscribe") then
+        is_s := false;
+        chan_s := "";
+        if SoaFindObjectField(borrow data_tok, "channel", mut borrow is_s, mut borrow chan_s) and is_s then
+            chan_s := Trim(chan_s);
+        end if;
+        WsLeaveRoom(mut borrow s_hub.hub, client_fd, "soa:ev:" + chan_s);
+        return "{\"event\":\"soa_unsubscribed\",\"data\":{\"channel\":\"" + SoaJsonEscape(borrow chan_s) + "\"}}";
+    end if;
+
+    if Length(borrow data_tok) = 0 then
+        data_tok := t;
+    end if;
+
+    id_s := SoaGetRawFieldExact(borrow data_tok, "id");
+    if Length(borrow id_s) = 0 then
+        id_s := "1";
+    end if;
+    is_s := false;
+    svc_s := "";
+    if SoaFindObjectField(borrow data_tok, "service", mut borrow is_s, mut borrow svc_s) and is_s then
+        svc_s := Trim(svc_s);
+    end if;
+    is_s := false;
+    meth_s := "";
+    if SoaFindObjectField(borrow data_tok, "method", mut borrow is_s, mut borrow raw_v) and is_s then
+        dot_tok := Trim(raw_v);
+        if Contains(dot_tok, ".") and (Length(borrow svc_s) = 0) then
+            dot_parts := Split(dot_tok, ".");
+            if Int32(Length(dot_parts)) >= 2 then
+                svc_s := Trim(dot_parts[0]);
+                meth_s := Trim(dot_parts[1]);
+            end if;
+        else
+            meth_s := dot_tok;
+        end if;
+    end if;
+    params_tok := SoaGetRawFieldExact(borrow data_tok, "params");
+    if Length(borrow params_tok) = 0 then
+        params_tok := "[]";
+    end if;
+
+    r := DispatchSoaInvocation(borrow reg, borrow svc_s, borrow meth_s, borrow params_tok, borrow id_s, "", "", false, false);
+    return "{\"event\":\"rpc_response\",\"data\":" + FormatJsonRpcEnvelope(borrow id_s, borrow r) + "}";
+end DispatchSoaWsText;
+
+function DispatchSoaWsBinary(borrow reg: SoaRegistry; borrow frame_bytes: array of UInt8) return array of UInt8 is
+begin
+    return DispatchBinaryRpc(borrow reg, borrow frame_bytes);
+end DispatchSoaWsBinary;
+
+function SoaEmitCallback(mut borrow s_hub: SoaWsHub; borrow event_name, payload_json: String) return String is
+var
+    envelope: String;
+begin
+    envelope := "{\"event\":\"" + SoaJsonEscape(borrow event_name) + "\",\"callback\":\"" + SoaJsonEscape(borrow event_name) + "\",\"data\":" + payload_json + "}";
+    _ := WsBroadcastText(mut borrow s_hub.hub, "soa:ev:" + Trim(event_name), borrow envelope);
+    s_hub.delivered_frames.Push(envelope);
+    return envelope;
+end SoaEmitCallback;
+
+procedure MountSoaWebSocket(mut borrow srv: ZephyrServer; borrow ws_path: String; borrow reg: SoaRegistry; mut borrow s_hub: SoaWsHub) is
+begin
+    srv.Ws(ws_path, fn(msg: String) return String => DispatchSoaWsText(borrow reg, mut borrow s_hub, 0, borrow msg));
+    srv.WsBinary(ws_path + "/bin", fn(raw: array of UInt8) return array of UInt8 => DispatchSoaWsBinary(borrow reg, borrow raw));
+end MountSoaWebSocket;
+
+// ---------------------------------------------------------------------------
+// Automatic Client Proxy & Shared Contract Codegen
+// ---------------------------------------------------------------------------
+
+function MapPasType(borrow t: String) return String is
+var
+    low: String;
+begin
+    low := LowerCase(Trim(t));
+    if (low = "string") then return "string"; end if;
+    if (low = "int32") or (low = "integer") then return "Integer"; end if;
+    if (low = "int64") then return "Int64"; end if;
+    if (low = "float64") or (low = "double") or (low = "float") then return "Double"; end if;
+    if (low = "bool") or (low = "boolean") then return "Boolean"; end if;
+    return "T" + Trim(t);
+end MapPasType;
+
+function GenerateSharedContractCode(borrow reg: SoaRegistry) return String is
+var
+    code, sig, arg_sep: String;
+    i, j, k, n_dto, n_fld, n_svc, n_m, n_p: Int32;
+    d: SoaDtoDef;
+    svc: SoaServiceDef;
+    m: SoaMethodDef;
+begin
+    code := "unit SharedContracts;\n\n{$mode objfpc}\n{$H+}\n\ninterface\n\ntype\n";
+    n_dto := Int32(Length(borrow reg.dtos));
+    i := 0;
+    while i < n_dto do
+        d := reg.dtos[i];
+        code := code + "  T" + d.dto_name + " = record\n";
+        n_fld := Int32(Length(borrow d.fields));
+        j := 0;
+        while j < n_fld do
+            code := code + "    " + d.fields[j].field_name + ": " + MapPasType(borrow d.fields[j].field_type) + ";\n";
+            j := j + 1;
+        end while;
+        code := code + "  end record;\n\n";
+        i := i + 1;
+    end while;
+
+    n_svc := Int32(Length(borrow reg.services));
+    i := 0;
+    while i < n_svc do
+        svc := reg.services[i];
+        code := code + "  I" + svc.service_name + " = interface\n";
+        n_m := Int32(Length(borrow svc.methods));
+        j := 0;
+        while j < n_m do
+            m := svc.methods[j];
+            sig := "(";
+            n_p := Int32(Length(borrow m.params));
+            k := 0;
+            while k < n_p do
+                if k > 0 then arg_sep := "; "; else arg_sep := ""; end if;
+                sig := sig + arg_sep + m.params[k].param_name + ": " + MapPasType(borrow m.params[k].param_type);
+                k := k + 1;
+            end while;
+            sig := sig + ")";
+            code := code + "    function " + m.method_name + sig + ": " + MapPasType(borrow m.return_type) + ";\n";
+            j := j + 1;
+        end while;
+        code := code + "  end;\n\n";
+        i := i + 1;
+    end while;
+    code := code + "implementation\n\nend.\n";
+    return code;
+end GenerateSharedContractCode;
+
+function GenerateBlaiseVueClientCode(borrow reg: SoaRegistry) return String is
+var
+    code, sig, arr_items: String;
+    i, j, k, n_svc, n_m, n_p: Int32;
+    svc: SoaServiceDef;
+    m: SoaMethodDef;
+begin
+    code := "unit ClientProxies;\n\n{$mode objfpc}\n\ninterface\n\nuses\n  JS, SysUtils, BVRpc;\n\ntype\n";
+    n_svc := Int32(Length(borrow reg.services));
+    i := 0;
+    while i < n_svc do
+        svc := reg.services[i];
+        code := code + "  T" + svc.service_name + "Client = class(TBVRemoteProxy)\n  public\n";
+        code := code + "    constructor Create;\n";
+        n_m := Int32(Length(borrow svc.methods));
+        j := 0;
+        while j < n_m do
+            m := svc.methods[j];
+            sig := "";
+            n_p := Int32(Length(borrow m.params));
+            k := 0;
+            while k < n_p do
+                if k > 0 then sig := sig + "; "; end if;
+                sig := sig + m.params[k].param_name + ": " + MapPasType(borrow m.params[k].param_type);
+                k := k + 1;
+            end while;
+            if Length(borrow sig) > 0 then
+                code := code + "    function " + m.method_name + "(" + sig + "; OnSuccess: JSValue = nil; OnError: JSValue = nil): JSValue;\n";
+                code := code + "    function " + m.method_name + "Async(" + sig + "): JSValue;\n";
+            else
+                code := code + "    function " + m.method_name + "(OnSuccess: JSValue = nil; OnError: JSValue = nil): JSValue;\n";
+                code := code + "    function " + m.method_name + "Async: JSValue;\n";
+            end if;
+            j := j + 1;
+        end while;
+        code := code + "  end;\n\n";
+        i := i + 1;
+    end while;
+
+    i := 0;
+    while i < n_svc do
+        svc := reg.services[i];
+        code := code + "function " + svc.service_name + ": T" + svc.service_name + "Client;\n";
+        i := i + 1;
+    end while;
+
+    code := code + "\nimplementation\n\n";
+    i := 0;
+    while i < n_svc do
+        svc := reg.services[i];
+        code := code + "constructor T" + svc.service_name + "Client.Create;\nbegin\n  inherited Create('" + svc.service_name + "');\nend;\n\n";
+        n_m := Int32(Length(borrow svc.methods));
+        j := 0;
+        while j < n_m do
+            m := svc.methods[j];
+            sig := "";
+            arr_items := "";
+            n_p := Int32(Length(borrow m.params));
+            k := 0;
+            while k < n_p do
+                if k > 0 then
+                    sig := sig + "; ";
+                    arr_items := arr_items + ", ";
+                end if;
+                sig := sig + m.params[k].param_name + ": " + MapPasType(borrow m.params[k].param_type);
+                arr_items := arr_items + m.params[k].param_name;
+                k := k + 1;
+            end while;
+            if Length(borrow sig) > 0 then
+                code := code + "function T" + svc.service_name + "Client." + m.method_name + "(" + sig + "; OnSuccess: JSValue; OnError: JSValue): JSValue;\nbegin\n  Result := CallRemote('" + m.method_name + "', [" + arr_items + "], OnSuccess, OnError);\nend;\n\n";
+                code := code + "function T" + svc.service_name + "Client." + m.method_name + "Async(" + sig + "): JSValue;\nbegin\n  Result := CallRemoteAsync('" + m.method_name + "', [" + arr_items + "]);\nend;\n\n";
+            else
+                code := code + "function T" + svc.service_name + "Client." + m.method_name + "(OnSuccess: JSValue; OnError: JSValue): JSValue;\nbegin\n  Result := CallRemote('" + m.method_name + "', [], OnSuccess, OnError);\nend;\n\n";
+                code := code + "function T" + svc.service_name + "Client." + m.method_name + "Async: JSValue;\nbegin\n  Result := CallRemoteAsync('" + m.method_name + "', []);\nend;\n\n";
+            end if;
+            j := j + 1;
+        end while;
+        code := code + "function " + svc.service_name + ": T" + svc.service_name + "Client;\nbegin\n  Result := T" + svc.service_name + "Client.Create;\nend;\n\n";
+        i := i + 1;
+    end while;
+    code := code + "end.\n";
+    return code;
+end GenerateBlaiseVueClientCode;
+
+function GenerateDelSafeClientCode(borrow reg: SoaRegistry) return String is
+var
+    code, sig, params_expr: String;
+    i, j, k, n_dto, n_fld, n_svc, n_m, n_p: Int32;
+    d: SoaDtoDef;
+    svc: SoaServiceDef;
+    m: SoaMethodDef;
+begin
+    code := "module ClientProxies;\n\nimport Http;\nimport ZephyrSoa;\n\ninterface\n\n";
+    n_dto := Int32(Length(borrow reg.dtos));
+    if n_dto > 0 then
+        code := code + "type\n";
+        i := 0;
+        while i < n_dto do
+            d := reg.dtos[i];
+            code := code + "    [derive(JSON)]\n    " + d.dto_name + " = record\n";
+            n_fld := Int32(Length(borrow d.fields));
+            j := 0;
+            while j < n_fld do
+                code := code + "        " + d.fields[j].field_name + ": " + d.fields[j].field_type + ";\n";
+                j := j + 1;
+            end while;
+            code := code + "    end record;\n\n";
+            i := i + 1;
+        end while;
+    end if;
+
+    n_svc := Int32(Length(borrow reg.services));
+    i := 0;
+    while i < n_svc do
+        svc := reg.services[i];
+        n_m := Int32(Length(borrow svc.methods));
+        j := 0;
+        while j < n_m do
+            m := svc.methods[j];
+            sig := "borrow base_url: String";
+            n_p := Int32(Length(borrow m.params));
+            k := 0;
+            while k < n_p do
+                sig := sig + "; " + m.params[k].param_name + ": " + m.params[k].param_type;
+                k := k + 1;
+            end while;
+            code := code + "function " + svc.service_name + "_" + m.method_name + "(" + sig + ") return Result<String, String>;\n";
+            j := j + 1;
+        end while;
+        i := i + 1;
+    end while;
+
+    code := code + "\nimplementation\n\n";
+    i := 0;
+    while i < n_svc do
+        svc := reg.services[i];
+        n_m := Int32(Length(borrow svc.methods));
+        j := 0;
+        while j < n_m do
+            m := svc.methods[j];
+            sig := "borrow base_url: String";
+            params_expr := "\"[\"";
+            n_p := Int32(Length(borrow m.params));
+            k := 0;
+            while k < n_p do
+                sig := sig + "; " + m.params[k].param_name + ": " + m.params[k].param_type;
+                if k > 0 then params_expr := params_expr + " + \",\""; end if;
+                if LowerCase(m.params[k].param_type) = "string" then
+                    params_expr := params_expr + " + \"\\\"\" + " + m.params[k].param_name + " + \"\\\"\"";
+                else if (LowerCase(m.params[k].param_type) = "int32") or (LowerCase(m.params[k].param_type) = "int64") then
+                    params_expr := params_expr + " + IntToStr(" + m.params[k].param_name + ")";
+                else
+                    params_expr := params_expr + " + " + m.params[k].param_name + ".ToJson()";
+                end if;
+                k := k + 1;
+            end while;
+            params_expr := params_expr + " + \"]\"";
+            code := code + "function " + svc.service_name + "_" + m.method_name + "(" + sig + ") return Result<String, String> is\nvar\n    res: Http.Response;\nbegin\n    res := Http.PostJson(base_url + \"/" + svc.service_name + "/" + m.method_name + "\", \"{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"params\\\":\" + " + params_expr + " + \"}\");\n    return Ok(res.body);\nend " + svc.service_name + "_" + m.method_name + ";\n\n";
+            j := j + 1;
+        end while;
+        i := i + 1;
+    end while;
+    code := code + "end ClientProxies.\n";
+    return code;
+end GenerateDelSafeClientCode;
+
+function GenerateDelphiClientCode(borrow reg: SoaRegistry) return String is
+var
+    code, sig: String;
+    i, j, k, n_svc, n_m, n_p: Int32;
+    svc: SoaServiceDef;
+    m: SoaMethodDef;
+begin
+    code := "unit ZephyrDelphiProxies;\n\ninterface\n\nuses\n  System.SysUtils, System.Classes, System.JSON, System.Net.HttpClient;\n\ntype\n";
+    n_svc := Int32(Length(borrow reg.services));
+    i := 0;
+    while i < n_svc do
+        svc := reg.services[i];
+        code := code + "  T" + svc.service_name + "DelphiProxy = class\n  private\n    FBaseUrl: string;\n  public\n    constructor Create(const ABaseUrl: string);\n";
+        n_m := Int32(Length(borrow svc.methods));
+        j := 0;
+        while j < n_m do
+            m := svc.methods[j];
+            sig := "";
+            n_p := Int32(Length(borrow m.params));
+            k := 0;
+            while k < n_p do
+                if k > 0 then sig := sig + "; "; end if;
+                sig := sig + "const " + m.params[k].param_name + ": " + MapPasType(borrow m.params[k].param_type);
+                k := k + 1;
+            end while;
+            if Length(borrow sig) > 0 then
+                code := code + "    function " + m.method_name + "(" + sig + "): string;\n";
+            else
+                code := code + "    function " + m.method_name + ": string;\n";
+            end if;
+            j := j + 1;
+        end while;
+        code := code + "  end;\n\n";
+        i := i + 1;
+    end while;
+    code := code + "implementation\n\n";
+    i := 0;
+    while i < n_svc do
+        svc := reg.services[i];
+        code := code + "constructor T" + svc.service_name + "DelphiProxy.Create(const ABaseUrl: string);\nbegin\n  FBaseUrl := ABaseUrl;\nend;\n\n";
+        n_m := Int32(Length(borrow svc.methods));
+        j := 0;
+        while j < n_m do
+            m := svc.methods[j];
+            sig := "";
+            n_p := Int32(Length(borrow m.params));
+            k := 0;
+            while k < n_p do
+                if k > 0 then sig := sig + "; "; end if;
+                sig := sig + "const " + m.params[k].param_name + ": " + MapPasType(borrow m.params[k].param_type);
+                k := k + 1;
+            end while;
+            if Length(borrow sig) > 0 then
+                code := code + "function T" + svc.service_name + "DelphiProxy." + m.method_name + "(" + sig + "): string;\nbegin\n  Result := FBaseUrl + '/" + svc.service_name + "/" + m.method_name + "';\nend;\n\n";
+            else
+                code := code + "function T" + svc.service_name + "DelphiProxy." + m.method_name + ": string;\nbegin\n  Result := FBaseUrl + '/" + svc.service_name + "/" + m.method_name + "';\nend;\n\n";
+            end if;
+            j := j + 1;
+        end while;
+        i := i + 1;
+    end while;
+    code := code + "end.\n";
+    return code;
+end GenerateDelphiClientCode;
+
+function GenerateFreePascalClientCode(borrow reg: SoaRegistry) return String is
+var
+    code, sig: String;
+    i, j, k, n_svc, n_m, n_p: Int32;
+    svc: SoaServiceDef;
+    m: SoaMethodDef;
+begin
+    code := "unit ZephyrFpcProxies;\n\n{$mode objfpc}{$H+}\n\ninterface\n\nuses\n  SysUtils, Classes, fphttpclient, fpjson;\n\ntype\n";
+    n_svc := Int32(Length(borrow reg.services));
+    i := 0;
+    while i < n_svc do
+        svc := reg.services[i];
+        code := code + "  T" + svc.service_name + "FpcClient = class\n  private\n    FBaseUrl: string;\n  public\n    constructor Create(const ABaseUrl: string);\n";
+        n_m := Int32(Length(borrow svc.methods));
+        j := 0;
+        while j < n_m do
+            m := svc.methods[j];
+            sig := "";
+            n_p := Int32(Length(borrow m.params));
+            k := 0;
+            while k < n_p do
+                if k > 0 then sig := sig + "; "; end if;
+                sig := sig + "const " + m.params[k].param_name + ": " + MapPasType(borrow m.params[k].param_type);
+                k := k + 1;
+            end while;
+            if Length(borrow sig) > 0 then
+                code := code + "    function " + m.method_name + "(" + sig + "): string;\n";
+            else
+                code := code + "    function " + m.method_name + ": string;\n";
+            end if;
+            j := j + 1;
+        end while;
+        code := code + "  end;\n\n";
+        i := i + 1;
+    end while;
+    code := code + "implementation\n\n";
+    i := 0;
+    while i < n_svc do
+        svc := reg.services[i];
+        code := code + "constructor T" + svc.service_name + "FpcClient.Create(const ABaseUrl: string);\nbegin\n  FBaseUrl := ABaseUrl;\nend;\n\n";
+        n_m := Int32(Length(borrow svc.methods));
+        j := 0;
+        while j < n_m do
+            m := svc.methods[j];
+            sig := "";
+            n_p := Int32(Length(borrow m.params));
+            k := 0;
+            while k < n_p do
+                if k > 0 then sig := sig + "; "; end if;
+                sig := sig + "const " + m.params[k].param_name + ": " + MapPasType(borrow m.params[k].param_type);
+                k := k + 1;
+            end while;
+            if Length(borrow sig) > 0 then
+                code := code + "function T" + svc.service_name + "FpcClient." + m.method_name + "(" + sig + "): string;\nbegin\n  Result := TFPCustomHTTPClient.SimpleGet(FBaseUrl + '/" + svc.service_name + "/" + m.method_name + "');\nend;\n\n";
+            else
+                code := code + "function T" + svc.service_name + "FpcClient." + m.method_name + ": string;\nbegin\n  Result := TFPCustomHTTPClient.SimpleGet(FBaseUrl + '/" + svc.service_name + "/" + m.method_name + "');\nend;\n\n";
+            end if;
+            j := j + 1;
+        end while;
+        i := i + 1;
+    end while;
+    code := code + "end.\n";
+    return code;
+end GenerateFreePascalClientCode;
+
+end ZephyrSoa.

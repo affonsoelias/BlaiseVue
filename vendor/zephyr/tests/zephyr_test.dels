@@ -11,6 +11,10 @@ import Signal;
 import ZephyrDb;
 import ZephyrSqlite;
 import ZephyrOrm;
+import ZephyrSoa;
+import ZephyrOpenApi;
+import ZephyrCrypto;
+import ZephyrAuth;
 
 type
     [derive(JSON, Equals)]
@@ -18,6 +22,13 @@ type
         sku: String;
         qty: Int32;
         price: Float64;
+    end record;
+
+    [derive(JSON, Equals)]
+    SoaQuoteResultDto = record
+        sku: String;
+        qty: Int32;
+        total: Float64;
     end record;
 
 function ValidatedTotal(qty: Int32; price: Float64) return Float64 is
@@ -392,6 +403,59 @@ begin
     return 1;
 end DelayedSignalShutdownTask;
 
+function SoaHandleQuote(ctx: SoaCallContext) return SoaCallResult is
+var
+    raw_dto: String;
+    parsed_ord: TestOrder;
+    q_dto: SoaQuoteResultDto;
+begin
+    raw_dto := SoaArgRaw(borrow ctx, 0, "order");
+    if Length(borrow raw_dto) = 0 then
+        return SoaValidationErr("Missing order DTO");
+    end if;
+    try
+        parsed_ord := TestOrder.FromJson(raw_dto);
+    except
+        return SoaValidationErr("Invalid order DTO JSON");
+    end try;
+    if (parsed_ord.qty <= 0) or (parsed_ord.price <= 0.0) then
+        return SoaValidationErr("Contract require violated: qty and price must be > 0");
+    end if;
+    q_dto := SoaQuoteResultDto(
+        sku: parsed_ord.sku,
+        qty: parsed_ord.qty,
+        total: ValidatedTotal(parsed_ord.qty, parsed_ord.price)
+    );
+    return SoaOkJson(borrow q_dto.ToJson());
+end SoaHandleQuote;
+
+function SoaHandleGetOrder(ctx: SoaCallContext) return SoaCallResult is
+var
+    id_res: Result<Int64, String>;
+begin
+    id_res := SoaArgInt(borrow ctx, 0, "id");
+    if id_res.is_err then
+        return SoaValidationErr(id_res.error);
+    end if;
+    return SoaOkJson("{\"id\":" + IntToStr(id_res.value) + ",\"sku\":\"SKU-" + IntToStr(id_res.value) + "\"}");
+end SoaHandleGetOrder;
+
+function SoaHandleAdminAudit(ctx: SoaCallContext) return SoaCallResult is
+begin
+    return SoaOkJson("{\"ok\":true,\"token\":\"" + SoaJsonEscape(borrow ctx.auth_token) + "\"}");
+end SoaHandleAdminAudit;
+
+function SoaHandleCustomerPing(ctx: SoaCallContext) return SoaCallResult is
+var
+    nm: Result<String, String>;
+begin
+    nm := SoaArgStr(borrow ctx, 0, "name");
+    if nm.is_err then
+        return SoaValidationErr(nm.error);
+    end if;
+    return SoaOkStr("pong:" + nm.value);
+end SoaHandleCustomerPing;
+
 program Main;
 var
     accept_key, frame_hex, hdrs, raw_resp, etag_val, comp_hex, tmp_range_file: String;
@@ -434,6 +498,47 @@ var
     rest_db_path, oapi_json: String;
     sq_params: array of DbValue;
     sel_cols: array of String;
+    soa_dto, soa_res_dto: SoaDtoDef;
+    soa_svc, cust_svc: SoaServiceDef;
+    soa_reg: SoaRegistry;
+    soa_srv: ZephyrServer;
+    soa_cli, soa_auth_cli: ZephyrTestClient;
+    p_quote, p_get, p_audit, p_ping: array of SoaParamDef;
+    soa_ws_hub: SoaWsHub;
+    ws_reply_txt, cb_env: String;
+    z_req, z_resp, z_corrupt: array of UInt8;
+    z_dec: Result<ZrpcFrame, String>;
+    z_http_bytes: Result<array of UInt8, String>;
+    cg_shared, cg_bv, cg_dels, cg_delphi, cg_fpc: String;
+    doc_resources: array of OpenApiMountResource;
+    full_oapi: String;
+    fixed_now: Int64;
+    aead_key: Result<array of UInt8, String>;
+    seal_gcm, seal_chacha, phc_arg2, phc_pbkdf: Result<String, String>;
+    ed_kp: Result<Ed25519KeyPair, String>;
+    rsa_kp, ec_kp: Result<PemKeyPair, String>;
+    jwt_claims_j, hs_secret, csrf_sec, audit_key: String;
+    jwt_hs, jwt_ed, jwt_rsa, jwt_ec: Result<String, String>;
+    claims_chk: Result<JwtClaims, String>;
+    sess_mgr: SessionManager;
+    tp1, tp2, tp_reuse: Result<TokenPair, String>;
+    jwk_rsa, jwk_ec, jwt_none: Result<String, String>;
+    jwks_json: String;
+    jwks_cache: JwksCache;
+    jwks_cnt: Result<Int32, String>;
+    oidc_supa: OidcProviderConfig;
+    oidc_url: Result<String, String>;
+    ak_store: ApiKeyStore;
+    ak_created: Result<CreatedApiKey, String>;
+    ak_auth: Result<ApiKeyRecord, String>;
+    cookie_hdr: String;
+    rbac: RbacPolicy;
+    u_alice, u_bob: AuthUser;
+    auth_srv: ZephyrServer;
+    auth_cli: ZephyrTestClient;
+    csrf_tok: Result<String, String>;
+    filtered_fields: String;
+    soa_auth_chk: SoaCallResult;
 begin
     // =========================================================================
     // v0.1.0 Regression Suite
@@ -1015,6 +1120,327 @@ begin
         DeleteFile(rest_db_path);
     end if;
     RemoveDir("_zephyr_tmp_db");
+
+    // =========================================================================
+    // v0.5.0 Interface-Based SOA, RPC, Binary Framing, WS Callbacks & Swagger
+    // =========================================================================
+
+    // 28. Shared Contract Definitions, Parameter Contracts & Registry
+    soa_dto := NewSoaDto("TestOrder")
+        .Field("sku", "String", true)
+        .Field("qty", "Int32", true)
+        .Field("price", "Float64", true);
+    soa_res_dto := NewSoaDto("SoaQuoteResultDto")
+        .Field("sku", "String", true)
+        .Field("qty", "Int32", true)
+        .Field("total", "Float64", true);
+
+    SetLength(p_quote, 1);
+    p_quote[0] := SoaParamDto("order", "TestOrder", true);
+    SetLength(p_get, 1);
+    p_get[0] := SoaParamIntRange("id", true, 1, 999999);
+    SetLength(p_audit, 1);
+    p_audit[0] := SoaParamStrLen("tag", true, 3, 32);
+    SetLength(p_ping, 1);
+    p_ping[0] := SoaParamStr("name", true);
+
+    soa_svc := NewSoaService("OrderService")
+        .WithRestPrefix("/api/services/orders")
+        .WithDescription("Typed order quoting & retrieval contract")
+        .AddMethod("Quote", "SoaQuoteResultDto", "Calculate validated order total", borrow p_quote, SoaHandleQuote)
+        .AddMethod("GetOrder", "TestOrder", "Fetch order by ID", borrow p_get, SoaHandleGetOrder)
+        .AddAuthMethod("AuditTag", "String", "Protected admin audit tag", borrow p_audit, SoaHandleAdminAudit)
+        .AddCallback("OrderQuoted", "SoaQuoteResultDto", "Server push when an order quote completes");
+
+    cust_svc := NewSoaService("CustomerService")
+        .WithRestPrefix("/api/services/customers")
+        .WithDescription("Customer service contract")
+        .AddMethod("Ping", "String", "Customer echo check", borrow p_ping, SoaHandleCustomerPing);
+
+    soa_reg := NewSoaRegistry("Zephyr SOA Test API", "0.5.0")
+        .RegisterDto(borrow soa_dto)
+        .RegisterDto(borrow soa_res_dto)
+        .RegisterService(borrow soa_svc)
+        .RegisterService(borrow cust_svc);
+
+    // 29. JSON-RPC 2.0 + BlaiseVue BVRpc + REST Dispatcher & 422/400/404/401 Semantics
+    soa_srv := NewServer(18310);
+    MountSoaRegistry(mut borrow soa_srv, borrow soa_reg);
+    SetLength(doc_resources, 1);
+    doc_resources[0] := MakeOpenApiResource("/api/products", borrow prod_schema_v2);
+    MountOpenApiDocs(mut borrow soa_srv, borrow soa_reg, borrow doc_resources);
+
+    soa_cli := NewTestClient(borrow soa_srv);
+
+    // 29a. BlaiseVue BVRpc direct route (/api/rpc/:service/:method) with [derive(JSON)] DTO
+    res := soa_cli.RequestWithHeaders(
+        "POST",
+        "/api/rpc/OrderService/Quote",
+        "{\"jsonrpc\":\"2.0\",\"service\":\"OrderService\",\"method\":\"Quote\",\"params\":[{\"sku\":\"NVME-1TB\",\"qty\":3,\"price\":120.5}],\"id\":11}",
+        "Content-Type: application/json\r\nX-BlaiseVue-RPC: 2.0\r\nX-BlaiseVue-Pack: 1\r\n"
+    );
+    Assert(res.status = 200);
+    Assert(Contains(res.body, "\"id\":11") and Contains(res.body, "\"total\":361.5"));
+    Assert(res.Header("X-BlaiseVue-Pack") = "1");
+    Assert(res.Header("X-Zephyr-SOA") = "0.5.0");
+
+    // 29b. Single router /api/rpc dotted method form (OrderService.GetOrder)
+    res := soa_cli.Post("/api/rpc", "{\"jsonrpc\":\"2.0\",\"method\":\"OrderService.GetOrder\",\"params\":[42],\"id\":12}");
+    Assert(res.status = 200);
+    Assert(Contains(res.body, "\"id\":12") and Contains(res.body, "\"sku\":\"SKU-42\""));
+
+    // 29c. Service REST route with named-object params + second REST-mounted service isolation
+    res := soa_cli.Post("/api/services/orders/GetOrder", "{\"id\":77}");
+    Assert(res.status = 200);
+    Assert(Contains(res.body, "\"sku\":\"SKU-77\""));
+    res := soa_cli.Post("/api/services/customers/Ping", "{\"name\":\"ada\"}");
+    Assert((res.status = 200) and Contains(res.body, "pong:ada"));
+
+    // 29d. Contract validation errors -> HTTP 422
+    res := soa_cli.Post("/api/rpc/OrderService/Quote", "{\"jsonrpc\":\"2.0\",\"params\":[{\"sku\":\"BAD\",\"qty\":0,\"price\":10.0}],\"id\":13}");
+    Assert((res.status = 422) and Contains(res.body, "-32602"));
+    res := soa_cli.Post("/api/rpc/OrderService/GetOrder", "{\"jsonrpc\":\"2.0\",\"params\":[0],\"id\":14}");
+    Assert((res.status = 422) and Contains(res.body, "outside allowed range"));
+
+    // 29e. Auth guard -> 401 when unauthenticated, 422 on SoaParamStrLen violation when authed, 200 when valid
+    res := soa_cli.Post("/api/rpc/OrderService/AuditTag", "{\"jsonrpc\":\"2.0\",\"params\":[\"ok_tag\"],\"id\":15}");
+    Assert(res.status = 401);
+    soa_auth_cli := soa_cli.WithBearer("soa-secret");
+    res := soa_auth_cli.Post("/api/rpc/OrderService/AuditTag", "{\"jsonrpc\":\"2.0\",\"params\":[\"ab\"],\"id\":16}");
+    Assert(res.status = 422);
+    res := soa_auth_cli.Post("/api/rpc/OrderService/AuditTag", "{\"jsonrpc\":\"2.0\",\"params\":[\"audit-ok\"],\"id\":17}");
+    Assert((res.status = 200) and Contains(res.body, "\"ok\":true"));
+
+    // 29f. Malformed JSON -> 400; Unknown method -> 404
+    res := soa_cli.Post("/api/rpc", "not-json");
+    Assert(res.status = 400);
+    res := soa_cli.Post("/api/rpc/OrderService/Nope", "{\"jsonrpc\":\"2.0\",\"params\":[],\"id\":18}");
+    Assert(res.status = 404);
+
+    // 30. Compact Binary Framing Wire Protocol (ZRPC v1) + Checksum Verification
+    z_req := ZrpcEncodeFrame(ZRPC_TYPE_REQUEST, UInt32(99), 0, "OrderService", "GetOrder", "[88]");
+    z_dec := ZrpcDecodeFrame(borrow z_req);
+    Assert(z_dec.is_ok and (z_dec.value.msg_type = ZRPC_TYPE_REQUEST) and (z_dec.value.call_id = UInt32(99)));
+    Assert((z_dec.value.service = "OrderService") and (z_dec.value.method = "GetOrder"));
+
+    z_resp := DispatchBinaryRpc(borrow soa_reg, borrow z_req);
+    z_dec := ZrpcDecodeFrame(borrow z_resp);
+    Assert(z_dec.is_ok and (z_dec.value.msg_type = ZRPC_TYPE_RESPONSE) and Contains(z_dec.value.payload, "SKU-88"));
+
+    // 30b. HTTP compact binary wire transport (application/x-zephyr-rpc)
+    res := soa_cli.RequestWithHeaders("POST", "/api/rpc", "zrpc-hex:" + SoaBytesToHex(borrow z_req), "Content-Type: application/x-zephyr-rpc\r\n");
+    Assert((res.status = 200) and (res.Header("X-Zephyr-Wire") = "zrpc-v1"));
+    z_http_bytes := SoaHexToBytes(borrow res.body);
+    Assert(z_http_bytes.is_ok);
+    z_dec := ZrpcDecodeFrame(borrow z_http_bytes.value);
+    Assert(z_dec.is_ok and (z_dec.value.msg_type = ZRPC_TYPE_RESPONSE) and Contains(z_dec.value.payload, "SKU-88"));
+
+    // Flip 1 byte on fresh frame -> FNV-1a32 checksum MUST reject frame
+    z_corrupt := ZrpcEncodeFrame(ZRPC_TYPE_REQUEST, UInt32(99), 0, "OrderService", "GetOrder", "[88]");
+    z_corrupt[10] := z_corrupt[10] xor UInt8(255);
+    z_dec := ZrpcDecodeFrame(borrow z_corrupt);
+    Assert(z_dec.is_err and Contains(z_dec.error, "checksum"));
+
+    // 31. Bidirectional WebSocket SOA (rpc_call -> rpc_response + subscribe + server callback push)
+    soa_ws_hub := NewSoaWsHub();
+    ws_reply_txt := DispatchSoaWsText(borrow soa_reg, mut borrow soa_ws_hub, 501, "{\"event\":\"soa_subscribe\",\"data\":{\"channel\":\"OrderQuoted\"}}");
+    Assert(Contains(ws_reply_txt, "\"event\":\"soa_subscribed\""));
+    Assert(WsRoomCount(mut borrow soa_ws_hub.hub, "soa:ev:OrderQuoted") = 1);
+
+    ws_reply_txt := DispatchSoaWsText(borrow soa_reg, mut borrow soa_ws_hub, 501, "{\"event\":\"rpc_call\",\"data\":{\"jsonrpc\":\"2.0\",\"service\":\"OrderService\",\"method\":\"GetOrder\",\"params\":[105],\"id\":55}}");
+    Assert(Contains(ws_reply_txt, "\"event\":\"rpc_response\"") and Contains(ws_reply_txt, "SKU-105"));
+
+    cb_env := SoaEmitCallback(mut borrow soa_ws_hub, "OrderQuoted", "{\"sku\":\"NVME-1TB\",\"total\":361.5}");
+    Assert(Contains(cb_env, "\"callback\":\"OrderQuoted\"") and (Int32(Length(borrow soa_ws_hub.delivered_frames)) = 1));
+    Assert(Int32(Length(borrow DispatchSoaWsBinary(borrow soa_reg, borrow z_req))) >= 27);
+    DestroySoaWsHub(mut borrow soa_ws_hub);
+
+    // 32. Client Proxy & Shared Contract Codegen (BlaiseVue, DelSafe, Delphi, FPC)
+    cg_shared := GenerateSharedContractCode(borrow soa_reg);
+    Assert(Contains(cg_shared, "IOrderService = interface") and Contains(cg_shared, "TTestOrder = record"));
+
+    cg_bv := GenerateBlaiseVueClientCode(borrow soa_reg);
+    Assert(Contains(cg_bv, "TOrderServiceClient = class(TBVRemoteProxy)") and Contains(cg_bv, "QuoteAsync("));
+
+    cg_dels := GenerateDelSafeClientCode(borrow soa_reg);
+    Assert(Contains(cg_dels, "[derive(JSON)]") and Contains(cg_dels, "OrderService_Quote("));
+
+    cg_delphi := GenerateDelphiClientCode(borrow soa_reg);
+    Assert(Contains(cg_delphi, "TOrderServiceDelphiProxy = class") and Contains(cg_delphi, "System.Net.HttpClient"));
+
+    cg_fpc := GenerateFreePascalClientCode(borrow soa_reg);
+    Assert(Contains(cg_fpc, "TOrderServiceFpcClient = class") and Contains(cg_fpc, "fphttpclient"));
+
+    // 33. Unified OpenAPI 3.1 (/openapi.json) & Interactive Swagger UI (/docs)
+    res := soa_cli.Get("/openapi.json");
+    Assert(res.status = 200);
+    full_oapi := res.body;
+    Assert(Contains(full_oapi, "\"openapi\":\"3.1.0\""));
+    Assert(Contains(full_oapi, "\"/api/rpc/OrderService/Quote\""));
+    Assert(Contains(full_oapi, "\"/api/services/orders/GetOrder\""));
+    Assert(Contains(full_oapi, "\"/api/products/{id}\""));
+    Assert(Contains(full_oapi, "\"x-zephyr-callbacks\""));
+
+    res := soa_cli.Get("/docs");
+    Assert((res.status = 200) and Contains(res.content_type, "text/html"));
+    Assert(Contains(res.body, "SwaggerUIBundle") and Contains(res.body, "/openapi.json"));
+
+    // =========================================================================
+    // v0.6.0 Enterprise Authentication, RBAC & Audited OpenSSL Crypto
+    // =========================================================================
+    fixed_now := Int64(1797500000);
+    hs_secret := "zephyr-v060-super-secret-hs256-key";
+    csrf_sec := "zephyr-v060-csrf-hmac-secret";
+    audit_key := "zephyr-v060-audit-chain-hmac-key";
+
+    // 34. Audited OpenSSL Cryptography (CSPRNG, Constant-Time, Argon2id, PBKDF2, AEAD, Ed25519)
+    Assert(CryptoConstantTimeEqualStr("token-alpha-123", "token-alpha-123"));
+    Assert(not CryptoConstantTimeEqualStr("token-alpha-123", "token-alpha-124"));
+
+    phc_arg2 := CryptoArgon2idHash("P@ssw0rd-v060!", 2, 1024, 1);
+    Assert(phc_arg2.is_ok and StartsWith(phc_arg2.value, "$argon2id$v=19$"));
+    Assert(CryptoVerifyPassword("P@ssw0rd-v060!", borrow phc_arg2.value));
+    Assert(not CryptoVerifyPassword("wrong-pass", borrow phc_arg2.value));
+
+    phc_pbkdf := CryptoPbkdf2Hash("P@ssw0rd-v060!", 10000);
+    Assert(phc_pbkdf.is_ok and StartsWith(phc_pbkdf.value, "$pbkdf2-sha256$i=10000$"));
+    Assert(CryptoVerifyPassword("P@ssw0rd-v060!", borrow phc_pbkdf.value));
+
+    aead_key := CryptoRandomBytes(32);
+    Assert(aead_key.is_ok);
+    seal_gcm := CryptoSealAesGcm(borrow aead_key.value, "secret-payload-gcm", "tenant:acme");
+    Assert(seal_gcm.is_ok);
+    Assert(CryptoOpenAesGcm(borrow aead_key.value, borrow seal_gcm.value, "tenant:acme").value = "secret-payload-gcm");
+    Assert(CryptoOpenAesGcm(borrow aead_key.value, borrow seal_gcm.value, "tenant:evil").is_err);
+
+    seal_chacha := CryptoSealChaCha20(borrow aead_key.value, "secret-payload-chacha", "ctx:1");
+    Assert(seal_chacha.is_ok);
+    Assert(CryptoOpenChaCha20(borrow aead_key.value, borrow seal_chacha.value, "ctx:1").value = "secret-payload-chacha");
+
+    // 35. JWT (HS256, EdDSA, RS256, ES256), Expiry & alg=none Rejection
+    ed_kp := CryptoEd25519KeyGen();
+    rsa_kp := CryptoRsa2048KeyGenPem();
+    ec_kp := CryptoEcP256KeyGenPem();
+    Assert(ed_kp.is_ok and rsa_kp.is_ok and ec_kp.is_ok);
+
+    jwt_claims_j := ZephyrJwtBuildClaimsJson("usr-1", "https://auth.zephyr.local", "zephyr-api", "editor", "orders:read,orders:write", "acme", "jti-001", fixed_now, fixed_now + 3600);
+    jwt_hs := ZephyrJwtSignHS256(borrow jwt_claims_j, borrow hs_secret);
+    jwt_ed := ZephyrJwtSignEdDSA(borrow jwt_claims_j, borrow ed_kp.value.private_b64u, "k-ed1");
+    jwt_rsa := ZephyrJwtSignRS256(borrow jwt_claims_j, borrow rsa_kp.value.private_pem, "k-rsa1");
+    jwt_ec := ZephyrJwtSignES256(borrow jwt_claims_j, borrow ec_kp.value.private_pem, "k-ec1");
+    Assert(jwt_hs.is_ok and jwt_ed.is_ok and jwt_rsa.is_ok and jwt_ec.is_ok);
+
+    claims_chk := ZephyrJwtVerifyHS256(borrow jwt_hs.value, borrow hs_secret, fixed_now + 100);
+    Assert(claims_chk.is_ok and (claims_chk.value.sub = "usr-1") and (claims_chk.value.tenant = "acme"));
+    Assert(ZephyrJwtVerifyHS256(borrow jwt_hs.value, borrow hs_secret, fixed_now + 4000).is_err);
+    Assert(ZephyrJwtVerifyEdDSA(borrow jwt_ed.value, borrow ed_kp.value.public_b64u, fixed_now + 100).is_ok);
+    Assert(ZephyrJwtVerifyRS256(borrow jwt_rsa.value, borrow rsa_kp.value.public_pem, fixed_now + 100).is_ok);
+    Assert(ZephyrJwtVerifyES256(borrow jwt_ec.value, borrow ec_kp.value.public_pem, fixed_now + 100).is_ok);
+
+    // Reject alg=none attack
+    jwt_none := Ok("eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJzdWIiOiJhZG1pbiJ9.");
+    Assert(ZephyrJwtVerifyHS256(borrow jwt_none.value, borrow hs_secret, fixed_now).is_err);
+
+    // 36. SessionManager Refresh Rotation & Reuse Family Revocation
+    u_alice := NewAuthUser("usr-1", "alice", "acme", "editor", "soa:OrderService:Quote", "id,sku,price");
+    u_bob := NewAuthUser("usr-2", "bob", "acme", "viewer", "", "id,sku");
+    sess_mgr := NewSessionManager();
+    tp1 := IssueTokenPair(mut borrow sess_mgr, borrow u_alice, borrow hs_secret, "https://auth.zephyr.local", "zephyr-api", 900, 86400, fixed_now);
+    Assert(tp1.is_ok);
+    tp2 := RotateRefreshToken(mut borrow sess_mgr, borrow tp1.value.refresh_token, borrow hs_secret, "https://auth.zephyr.local", "zephyr-api", 900, 86400, fixed_now + 60);
+    Assert(tp2.is_ok and (tp2.value.refresh_token <> tp1.value.refresh_token));
+    // Replaying already-used tp1 refresh token MUST trigger reuse detection & revoke family (including tp2!)
+    tp_reuse := RotateRefreshToken(mut borrow sess_mgr, borrow tp1.value.refresh_token, borrow hs_secret, "https://auth.zephyr.local", "zephyr-api", 900, 86400, fixed_now + 70);
+    Assert(tp_reuse.is_err and Contains(tp_reuse.error, "revoked"));
+    Assert(RotateRefreshToken(mut borrow sess_mgr, borrow tp2.value.refresh_token, borrow hs_secret, "https://auth.zephyr.local", "zephyr-api", 900, 86400, fixed_now + 80).is_err);
+
+    // 37. External IdP / JWKS Validation (RS256, ES256, EdDSA via JWK)
+    jwk_rsa := CryptoRsaPublicPemToJwk(borrow rsa_kp.value.public_pem, "k-rsa1");
+    jwk_ec := CryptoEcP256PublicPemToJwk(borrow ec_kp.value.public_pem, "k-ec1");
+    Assert(jwk_rsa.is_ok and jwk_ec.is_ok);
+    jwks_json := "{\"keys\":[" + jwk_rsa.value + "," + jwk_ec.value + ",{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"alg\":\"EdDSA\",\"kid\":\"k-ed1\",\"x\":\"" + ed_kp.value.public_b64u + "\"}]}";
+    jwks_cache := NewJwksCache("", 3600);
+    jwks_cnt := LoadJwksJson(mut borrow jwks_cache, borrow jwks_json, fixed_now);
+    Assert(jwks_cnt.is_ok and (jwks_cnt.value = 3));
+    Assert(VerifyExternalJwtWithJwks(mut borrow jwks_cache, borrow jwt_rsa.value, "https://auth.zephyr.local", "zephyr-api", fixed_now + 100).is_ok);
+    Assert(VerifyExternalJwtWithJwks(mut borrow jwks_cache, borrow jwt_ec.value, "https://auth.zephyr.local", "zephyr-api", fixed_now + 100).is_ok);
+    Assert(VerifyExternalJwtWithJwks(mut borrow jwks_cache, borrow jwt_ed.value, "https://auth.zephyr.local", "zephyr-api", fixed_now + 100).is_ok);
+    Assert(VerifyExternalJwtWithJwks(mut borrow jwks_cache, borrow jwt_rsa.value, "https://wrong.idp", "zephyr-api", fixed_now + 100).is_err);
+
+    // 38. OIDC PKCE Authorize URL + Scoped API Keys + Secure Cookies
+    oidc_supa := OidcSupabaseConfig("xyzproj", "cli-123", "sec-456", "https://app.example.com/cb");
+    oidc_url := BuildOidcAuthorizeUrl(borrow oidc_supa, "st-999", "nc-888", "pkce-verifier-secret");
+    Assert(oidc_url.is_ok and Contains(oidc_url.value, "code_challenge_method=S256") and Contains(oidc_url.value, "supabase.co/auth/v1/authorize"));
+    Assert(VerifyOidcCallbackState("st-999", "st-999") and (not VerifyOidcCallbackState("st-999", "st-000")));
+
+    ak_store := NewApiKeyStore();
+    ak_created := CreateApiKey(mut borrow ak_store, "usr-1", "CI Key", "orders:read,metrics:read", "acme", fixed_now + 3600);
+    Assert(ak_created.is_ok and StartsWith(ak_created.value.plaintext_key, "zph_live_"));
+    ak_auth := AuthenticateApiKey(borrow ak_store, borrow ak_created.value.plaintext_key, "orders:read", fixed_now + 10);
+    Assert(ak_auth.is_ok and (ak_auth.value.owner_id = "usr-1"));
+    Assert(AuthenticateApiKey(borrow ak_store, borrow ak_created.value.plaintext_key, "billing:write", fixed_now + 10).is_err);
+    RevokeApiKey(mut borrow ak_store, borrow ak_created.value.record_info.key_id);
+    Assert(AuthenticateApiKey(borrow ak_store, borrow ak_created.value.plaintext_key, "orders:read", fixed_now + 10).is_err);
+
+    cookie_hdr := BuildSessionCookieHeader("bv_session", "sess-abc", 3600, true, "Strict");
+    Assert(Contains(cookie_hdr, "HttpOnly") and Contains(cookie_hdr, "SameSite=Strict") and Contains(cookie_hdr, "Secure"));
+
+    // 39. Granular RBAC, Route/SOA/Entity Guards, Field Projection & DelSafe 0.6.0 Rvalue Chaining
+    rbac := NewRbacPolicy(3, 300);
+    PolicyAddGroup(mut borrow rbac, borrow NewAuthGroup("editor", "orders:*,entity:products:read,entity:products:write"));
+    PolicyAddGroup(mut borrow rbac, borrow NewAuthGroup("viewer", "orders:read,entity:products:read"));
+    PolicyAddUser(mut borrow rbac, borrow u_alice);
+    PolicyAddUser(mut borrow rbac, borrow u_bob);
+
+    soa_auth_chk := AuthorizeSoaCall(borrow rbac, borrow u_alice, "OrderService", "Quote");
+    Assert(soa_auth_chk.ok);
+    soa_auth_chk := AuthorizeSoaCall(borrow rbac, borrow u_bob, "OrderService", "Quote");
+    Assert((not soa_auth_chk.ok) and (soa_auth_chk.http_status = 403));
+    Assert(AuthorizeRestEntityOp(borrow rbac, borrow u_alice, "products", "write"));
+    Assert(not AuthorizeRestEntityOp(borrow rbac, borrow u_bob, "products", "write"));
+
+    filtered_fields := FilterAllowedFieldsCsv(borrow rbac, borrow u_bob, "products", "id,sku,cost_secret,price");
+    Assert(filtered_fields = "id,sku");
+
+    auth_srv := NewServer(18320);
+    auth_srv.Use(MiddlewareCsrfGuard(borrow csrf_sec, "bv_session"));
+    auth_srv.Get("/protected/orders", fn(req: Request) return Response => OkText("orders-ok"));
+    auth_srv.Post("/protected/orders", fn(req: Request) return Response => OkText("order-created"));
+
+    auth_cli := NewTestClient(borrow auth_srv);
+    // Test 39b: RBAC Middleware route guard using subserver + chained .WithBearer (verifies DelSafe v0.6.0 fix too!)
+    auth_srv := NewServer(18321);
+    auth_srv.Use(MiddlewareRequirePermission(borrow rbac, borrow hs_secret, fixed_now + 10, "orders:write"));
+    auth_srv.Get("/rbac/orders", fn(req: Request) return Response => OkText("rbac-pass"));
+    auth_cli := NewTestClient(borrow auth_srv);
+    Assert(auth_cli.Get("/rbac/orders").status = 401);
+    Assert(auth_cli.WithBearer(tp1.value.access_token).Get("/rbac/orders").status = 200);
+    Assert(auth_cli.WithBearer(ZephyrJwtSignHS256(borrow ZephyrJwtBuildClaimsJson("usr-2", "https://auth.zephyr.local", "zephyr-api", "viewer", "", "acme", "jti-bob", fixed_now, fixed_now + 3600), borrow hs_secret).value).Get("/rbac/orders").status = 403);
+
+    // 40. Anti-CSRF Middleware, Account Lockout & Tamper-Evident Audit Chain
+    auth_srv := NewServer(18322);
+    auth_srv.Use(MiddlewareCsrfGuard(borrow csrf_sec, "bv_session"));
+    auth_srv.Post("/csrf/submit", fn(req: Request) return Response => OkText("csrf-ok"));
+    auth_cli := NewTestClient(borrow auth_srv);
+    csrf_tok := GenerateCsrfToken("sess-xyz", borrow csrf_sec);
+    Assert(csrf_tok.is_ok and VerifyCsrfToken(borrow csrf_tok.value, "sess-xyz", borrow csrf_sec));
+    Assert(auth_cli.RequestWithHeaders("POST", "/csrf/submit", "{}", "Cookie: bv_session=sess-xyz\r\n").status = 403);
+    Assert(auth_cli.RequestWithHeaders("POST", "/csrf/submit", "{}", "Cookie: bv_session=sess-xyz\r\nX-CSRF-Token: " + csrf_tok.value + "\r\n").status = 200);
+
+    Assert(not IsAccountLocked(borrow rbac, "bob", fixed_now));
+    RecordFailedLogin(mut borrow rbac, "bob", fixed_now);
+    RecordFailedLogin(mut borrow rbac, "bob", fixed_now + 5);
+    RecordFailedLogin(mut borrow rbac, "bob", fixed_now + 10);
+    Assert(IsAccountLocked(borrow rbac, "bob", fixed_now + 100));
+    Assert(not IsAccountLocked(borrow rbac, "bob", fixed_now + 400));
+    ResetAccountLockout(mut borrow rbac, "bob");
+    Assert(not IsAccountLocked(borrow rbac, "bob", fixed_now + 10));
+
+    AppendSecurityAudit(mut borrow rbac, "alice", "LOGIN", "session:1", "SUCCESS", borrow audit_key, fixed_now);
+    AppendSecurityAudit(mut borrow rbac, "bob", "LOGIN", "session:2", "DENIED", borrow audit_key, fixed_now + 10);
+    Assert(VerifySecurityAuditChain(borrow rbac, borrow audit_key));
+    rbac.audit_events[0].outcome := "TAMPERED";
+    Assert(not VerifySecurityAuditChain(borrow rbac, borrow audit_key));
 
     PrintLn("ZEPHYR_PROJECT_TEST_PASSED");
 end zephyr_test.

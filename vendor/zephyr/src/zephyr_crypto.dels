@@ -1,0 +1,1624 @@
+module ZephyrCrypto;
+
+import Bytes;
+
+interface
+
+type
+    Ed25519KeyPair = record
+        public_b64u: String;
+        private_b64u: String;
+    end record;
+
+    PemKeyPair = record
+        public_pem: String;
+        private_pem: String;
+    end record;
+
+function Base64UrlEncodeBytes(borrow data: array of UInt8) return String;
+function Base64UrlDecodeBytes(borrow text: String) return Result<array of UInt8, String>;
+
+function CryptoRandomBytes(count: Int32) return Result<array of UInt8, String>;
+function CryptoRandomHex(byte_count: Int32) return Result<String, String>;
+function CryptoRandomTokenUrlSafe(byte_count: Int32) return Result<String, String>;
+
+function CryptoConstantTimeEqual(borrow a, b: array of UInt8) return Bool;
+function CryptoConstantTimeEqualStr(borrow a, b: String) return Bool;
+
+function CryptoSha256(borrow data: array of UInt8) return Result<array of UInt8, String>;
+function CryptoSha256Hex(borrow text: String) return Result<String, String>;
+function CryptoHmacSha256(borrow key, msg: array of UInt8) return Result<array of UInt8, String>;
+function CryptoHmacSha512(borrow key, msg: array of UInt8) return Result<array of UInt8, String>;
+function CryptoHmacSha256Hex(borrow key, msg: String) return Result<String, String>;
+function CryptoHmacSha512Hex(borrow key, msg: String) return Result<String, String>;
+
+function CryptoPbkdf2Sha256(borrow password: String; borrow salt: array of UInt8; iterations, dk_len: Int32) return Result<array of UInt8, String>;
+function CryptoArgon2idDerive(borrow password: String; borrow salt: array of UInt8; t_cost, mem_kib, lanes, dk_len: Int32) return Result<array of UInt8, String>;
+function CryptoArgon2idHash(borrow password: String; t_cost, mem_kib, lanes: Int32) return Result<String, String>;
+function CryptoPbkdf2Hash(borrow password: String; iterations: Int32) return Result<String, String>;
+function CryptoVerifyPassword(borrow password, phc_hash: String) return Bool;
+
+function CryptoAeadEncrypt(borrow alg: String; borrow key, nonce, aad, plaintext: array of UInt8) return Result<array of UInt8, String>;
+function CryptoAeadDecrypt(borrow alg: String; borrow key, nonce, aad, ct_and_tag: array of UInt8) return Result<array of UInt8, String>;
+function CryptoSealAesGcm(borrow key: array of UInt8; borrow plaintext, aad: String) return Result<String, String>;
+function CryptoOpenAesGcm(borrow key: array of UInt8; borrow sealed, aad: String) return Result<String, String>;
+function CryptoSealChaCha20(borrow key: array of UInt8; borrow plaintext, aad: String) return Result<String, String>;
+function CryptoOpenChaCha20(borrow key: array of UInt8; borrow sealed, aad: String) return Result<String, String>;
+
+function CryptoEd25519KeyGen() return Result<Ed25519KeyPair, String>;
+function CryptoEd25519Sign(borrow priv_b64u: String; borrow msg: array of UInt8) return Result<array of UInt8, String>;
+function CryptoEd25519Verify(borrow pub_b64u: String; borrow msg, sig: array of UInt8) return Bool;
+
+function CryptoRsa2048KeyGenPem() return Result<PemKeyPair, String>;
+function CryptoEcP256KeyGenPem() return Result<PemKeyPair, String>;
+function CryptoRsaSignSha256(borrow priv_pem: String; borrow msg: array of UInt8) return Result<array of UInt8, String>;
+function CryptoRsaVerifySha256(borrow pub_pem: String; borrow msg, sig: array of UInt8) return Bool;
+function CryptoRsaVerifyJwkSha256(borrow n_b64u, e_b64u: String; borrow msg, sig: array of UInt8) return Bool;
+function CryptoRsaPublicPemToJwk(borrow pub_pem, kid: String) return Result<String, String>;
+
+function CryptoEcP256SignSha256Raw(borrow priv_pem: String; borrow msg: array of UInt8) return Result<array of UInt8, String>;
+function CryptoEcP256VerifySha256Raw(borrow pub_pem: String; borrow msg, raw_sig_64: array of UInt8) return Bool;
+function CryptoEcP256VerifyJwkSha256Raw(borrow x_b64u, y_b64u: String; borrow msg, raw_sig_64: array of UInt8) return Bool;
+function CryptoEcP256PublicPemToJwk(borrow pub_pem, kid: String) return Result<String, String>;
+
+implementation
+
+const
+    EVP_CTRL_AEAD_SET_IVLEN_C: CInt = 9;
+    EVP_CTRL_AEAD_GET_TAG_C: CInt = 16;
+    EVP_CTRL_AEAD_SET_TAG_C: CInt = 17;
+    NID_ED25519_C: CInt = 1087;
+    OSSL_PUBLIC_KEY_SEL_C: CInt = 134; // OSSL_KEYMGMT_SELECT_PUBLIC_KEY | OSSL_KEYMGMT_SELECT_ALL_PARAMETERS
+
+@link_name("RAND_bytes")
+extern c "libcrypto" function RawRandBytes(buf: Pointer; num: CInt) return CInt;
+
+@link_name("CRYPTO_memcmp")
+extern c "libcrypto" function RawCryptoMemcmp(a, b: Pointer; len: USize) return CInt;
+
+@link_name("EVP_sha256")
+extern c "libcrypto" function RawEvpSha256() return Pointer;
+
+@link_name("EVP_sha512")
+extern c "libcrypto" function RawEvpSha512() return Pointer;
+
+@link_name("EVP_aes_256_gcm")
+extern c "libcrypto" function RawEvpAes256Gcm() return Pointer;
+
+@link_name("EVP_chacha20_poly1305")
+extern c "libcrypto" function RawEvpChaCha20Poly1305() return Pointer;
+
+@link_name("HMAC")
+extern c "libcrypto" function RawHmac(
+    evp_md: Pointer;
+    key: Pointer; key_len: CInt;
+    data: Pointer; data_len: USize;
+    md: Pointer; md_len: Pointer
+) return Pointer;
+
+@link_name("PKCS5_PBKDF2_HMAC")
+extern c "libcrypto" function RawPkcs5Pbkdf2Hmac(
+    pass: CStr; passlen: CInt;
+    salt: Pointer; saltlen: CInt;
+    iter: CInt; digest: Pointer;
+    keylen: CInt; out_buf: Pointer
+) return CInt;
+
+@link_name("EVP_MD_CTX_new")
+extern c "libcrypto" function RawEvpMdCtxNew() return Pointer;
+
+@link_name("EVP_MD_CTX_free")
+extern c "libcrypto" procedure RawEvpMdCtxFree(ctx: Pointer);
+
+@link_name("EVP_DigestInit_ex")
+extern c "libcrypto" function RawEvpDigestInitEx(ctx: Pointer; md_type, engine: Pointer) return CInt;
+
+@link_name("EVP_DigestUpdate")
+extern c "libcrypto" function RawEvpDigestUpdate(ctx, data: Pointer; cnt: USize) return CInt;
+
+@link_name("EVP_DigestFinal_ex")
+extern c "libcrypto" function RawEvpDigestFinalEx(ctx, md, size_ptr: Pointer) return CInt;
+
+@link_name("EVP_CIPHER_CTX_new")
+extern c "libcrypto" function RawEvpCipherCtxNew() return Pointer;
+
+@link_name("EVP_CIPHER_CTX_free")
+extern c "libcrypto" procedure RawEvpCipherCtxFree(ctx: Pointer);
+
+@link_name("EVP_EncryptInit_ex")
+extern c "libcrypto" function RawEvpEncryptInitEx(ctx, cipher, eng_impl, key, iv: Pointer) return CInt;
+
+@link_name("EVP_EncryptUpdate")
+extern c "libcrypto" function RawEvpEncryptUpdate(ctx, out_buf, outl, in_buf: Pointer; inl: CInt) return CInt;
+
+@link_name("EVP_EncryptFinal_ex")
+extern c "libcrypto" function RawEvpEncryptFinalEx(ctx, out_buf, outl: Pointer) return CInt;
+
+@link_name("EVP_DecryptInit_ex")
+extern c "libcrypto" function RawEvpDecryptInitEx(ctx, cipher, eng_impl, key, iv: Pointer) return CInt;
+
+@link_name("EVP_DecryptUpdate")
+extern c "libcrypto" function RawEvpDecryptUpdate(ctx, out_buf, outl, in_buf: Pointer; inl: CInt) return CInt;
+
+@link_name("EVP_DecryptFinal_ex")
+extern c "libcrypto" function RawEvpDecryptFinalEx(ctx, outm, outl: Pointer) return CInt;
+
+@link_name("EVP_CIPHER_CTX_ctrl")
+extern c "libcrypto" function RawEvpCipherCtxCtrl(ctx: Pointer; ctrl_type, arg: CInt; ptr: Pointer) return CInt;
+
+@link_name("OSSL_PARAM_BLD_new")
+extern c "libcrypto" function RawOsslParamBldNew() return Pointer;
+
+@link_name("OSSL_PARAM_BLD_free")
+extern c "libcrypto" procedure RawOsslParamBldFree(bld: Pointer);
+
+@link_name("OSSL_PARAM_BLD_to_param")
+extern c "libcrypto" function RawOsslParamBldToParam(bld: Pointer) return Pointer;
+
+@link_name("OSSL_PARAM_free")
+extern c "libcrypto" procedure RawOsslParamFree(p: Pointer);
+
+@link_name("OSSL_PARAM_BLD_push_uint32")
+extern c "libcrypto" function RawOsslParamBldPushUInt32(bld: Pointer; key: CStr; val: CUInt) return CInt;
+
+@link_name("OSSL_PARAM_BLD_push_utf8_string")
+extern c "libcrypto" function RawOsslParamBldPushUtf8(bld: Pointer; key, buf: CStr; bsize: USize) return CInt;
+
+@link_name("OSSL_PARAM_BLD_push_octet_string")
+extern c "libcrypto" function RawOsslParamBldPushOctet(bld: Pointer; key: CStr; buf: Pointer; bsize: USize) return CInt;
+
+@link_name("OSSL_PARAM_BLD_push_BN")
+extern c "libcrypto" function RawOsslParamBldPushBN(bld: Pointer; key: CStr; bn: Pointer) return CInt;
+
+@link_name("EVP_KDF_fetch")
+extern c "libcrypto" function RawEvpKdfFetch(libctx: Pointer; algorithm, properties: CStr) return Pointer;
+
+@link_name("EVP_KDF_free")
+extern c "libcrypto" procedure RawEvpKdfFree(kdf: Pointer);
+
+@link_name("EVP_KDF_CTX_new")
+extern c "libcrypto" function RawEvpKdfCtxNew(kdf: Pointer) return Pointer;
+
+@link_name("EVP_KDF_CTX_free")
+extern c "libcrypto" procedure RawEvpKdfCtxFree(ctx: Pointer);
+
+@link_name("EVP_KDF_derive")
+extern c "libcrypto" function RawEvpKdfDerive(ctx, key: Pointer; keylen: USize; params: Pointer) return CInt;
+
+@link_name("EVP_PKEY_free")
+extern c "libcrypto" procedure RawEvpPkeyFree(pkey: Pointer);
+
+@link_name("EVP_PKEY_CTX_new_from_name")
+extern c "libcrypto" function RawEvpPkeyCtxNewFromName(libctx: Pointer; name, propquery: CStr) return Pointer;
+
+@link_name("EVP_PKEY_CTX_free")
+extern c "libcrypto" procedure RawEvpPkeyCtxFree(ctx: Pointer);
+
+@link_name("EVP_PKEY_CTX_set_params")
+extern c "libcrypto" function RawEvpPkeyCtxSetParams(ctx, params: Pointer) return CInt;
+
+@link_name("EVP_PKEY_keygen_init")
+extern c "libcrypto" function RawEvpPkeyKeygenInit(ctx: Pointer) return CInt;
+
+@link_name("EVP_PKEY_keygen")
+extern c "libcrypto" function RawEvpPkeyKeygen(ctx, ppkey: Pointer) return CInt;
+
+@link_name("EVP_PKEY_fromdata_init")
+extern c "libcrypto" function RawEvpPkeyFromdataInit(ctx: Pointer) return CInt;
+
+@link_name("EVP_PKEY_fromdata")
+extern c "libcrypto" function RawEvpPkeyFromdata(ctx, ppkey: Pointer; selection: CInt; params: Pointer) return CInt;
+
+@link_name("EVP_PKEY_new_raw_private_key")
+extern c "libcrypto" function RawEvpPkeyNewRawPriv(ptype: CInt; eng, priv_ptr: Pointer; len: USize) return Pointer;
+
+@link_name("EVP_PKEY_new_raw_public_key")
+extern c "libcrypto" function RawEvpPkeyNewRawPub(ptype: CInt; eng, pub_ptr: Pointer; len: USize) return Pointer;
+
+@link_name("EVP_PKEY_get_raw_private_key")
+extern c "libcrypto" function RawEvpPkeyGetRawPriv(pkey, priv_ptr, len_ptr: Pointer) return CInt;
+
+@link_name("EVP_PKEY_get_raw_public_key")
+extern c "libcrypto" function RawEvpPkeyGetRawPub(pkey, pub_ptr, len_ptr: Pointer) return CInt;
+
+@link_name("EVP_PKEY_get_bn_param")
+extern c "libcrypto" function RawEvpPkeyGetBnParam(pkey: Pointer; key_name: CStr; bn_out: Pointer) return CInt;
+
+@link_name("EVP_DigestSignInit")
+extern c "libcrypto" function RawEvpDigestSignInit(ctx, pctx, md_type, eng, pkey: Pointer) return CInt;
+
+@link_name("EVP_DigestSign")
+extern c "libcrypto" function RawEvpDigestSign(ctx, sigret, siglen, tbs: Pointer; tbslen: USize) return CInt;
+
+@link_name("EVP_DigestVerifyInit")
+extern c "libcrypto" function RawEvpDigestVerifyInit(ctx, pctx, md_type, eng, pkey: Pointer) return CInt;
+
+@link_name("EVP_DigestVerify")
+extern c "libcrypto" function RawEvpDigestVerify(ctx, sigret: Pointer; siglen: USize; tbs: Pointer; tbslen: USize) return CInt;
+
+@link_name("BIO_s_mem")
+extern c "libcrypto" function RawBioSMem() return Pointer;
+
+@link_name("BIO_new")
+extern c "libcrypto" function RawBioNew(method: Pointer) return Pointer;
+
+@link_name("BIO_new_mem_buf")
+extern c "libcrypto" function RawBioNewMemBufStr(buf: CStr; len: CInt) return Pointer;
+
+@link_name("BIO_read")
+extern c "libcrypto" function RawBioRead(b, data: Pointer; dlen: CInt) return CInt;
+
+@link_name("BIO_free")
+extern c "libcrypto" function RawBioFree(a: Pointer) return CInt;
+
+@link_name("PEM_write_bio_PrivateKey")
+extern c "libcrypto" function RawPemWriteBioPrivateKey(bp, pkey, enc, kstr: Pointer; klen: CInt; cb, u: Pointer) return CInt;
+
+@link_name("PEM_write_bio_PUBKEY")
+extern c "libcrypto" function RawPemWriteBioPubKey(bp, pkey: Pointer) return CInt;
+
+@link_name("PEM_read_bio_PrivateKey")
+extern c "libcrypto" function RawPemReadBioPrivateKey(bp, x, cb, u: Pointer) return Pointer;
+
+@link_name("PEM_read_bio_PUBKEY")
+extern c "libcrypto" function RawPemReadBioPubKey(bp, x, cb, u: Pointer) return Pointer;
+
+@link_name("BN_bin2bn")
+extern c "libcrypto" function RawBnBin2bn(s: Pointer; len: CInt; ret: Pointer) return Pointer;
+
+@link_name("BN_num_bits")
+extern c "libcrypto" function RawBnNumBits(a: Pointer) return CInt;
+
+@link_name("BN_bn2binpad")
+extern c "libcrypto" function RawBnBn2binpad(a, to_buf: Pointer; tolen: CInt) return CInt;
+
+@link_name("BN_free")
+extern c "libcrypto" procedure RawBnFree(a: Pointer);
+
+@link_name("ECDSA_SIG_new")
+extern c "libcrypto" function RawEcdsaSigNew() return Pointer;
+
+@link_name("ECDSA_SIG_free")
+extern c "libcrypto" procedure RawEcdsaSigFree(sig: Pointer);
+
+@link_name("ECDSA_SIG_set0")
+extern c "libcrypto" function RawEcdsaSigSet0(sig, r, s: Pointer) return CInt;
+
+@link_name("i2d_ECDSA_SIG")
+extern c "libcrypto" function RawI2dEcdsaSig(sig, pp: Pointer) return CInt;
+
+@link_name("d2i_ECDSA_SIG")
+extern c "libcrypto" function RawD2iEcdsaSig(psig, pp_in: Pointer; len: CLong) return Pointer;
+
+@link_name("ECDSA_SIG_get0_r")
+extern c "libcrypto" function RawEcdsaSigGet0R(sig: Pointer) return Pointer;
+
+@link_name("ECDSA_SIG_get0_s")
+extern c "libcrypto" function RawEcdsaSigGet0S(sig: Pointer) return Pointer;
+
+@link_name("OPENSSL_free")
+extern c "libcrypto" procedure RawOpensslFree(addr: Pointer);
+
+// ---------------------------------------------------------------------------
+// Base64URL Encoding / Decoding
+// ---------------------------------------------------------------------------
+
+function B64UIdx(ch_code: Int32) return Int32 is
+begin
+    if (ch_code >= 65) and (ch_code <= 90) then return ch_code - 65; end if;
+    if (ch_code >= 97) and (ch_code <= 122) then return (ch_code - 97) + 26; end if;
+    if (ch_code >= 48) and (ch_code <= 57) then return (ch_code - 48) + 52; end if;
+    if (ch_code = 45) or (ch_code = 43) then return 62; end if; // '-' or '+'
+    if (ch_code = 95) or (ch_code = 47) then return 63; end if; // '_' or '/'
+    return -1;
+end B64UIdx;
+
+function Base64UrlEncodeBytes(borrow data: array of UInt8) return String is
+var
+    alpha, out_s: String;
+    i, n, b0, b1, b2, rem: Int32;
+begin
+    alpha := "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    n := Int32(Length(borrow data));
+    out_s := "";
+    i := 0;
+    while i + 3 <= n do
+        b0 := Int32(data[i]);
+        b1 := Int32(data[i + 1]);
+        b2 := Int32(data[i + 2]);
+        out_s := out_s + Substring(borrow alpha, UInt32((b0 shr 2) and 63), 1);
+        out_s := out_s + Substring(borrow alpha, UInt32(((b0 and 3) shl 4) or ((b1 shr 4) and 15)), 1);
+        out_s := out_s + Substring(borrow alpha, UInt32(((b1 and 15) shl 2) or ((b2 shr 6) and 3)), 1);
+        out_s := out_s + Substring(borrow alpha, UInt32(b2 and 63), 1);
+        i := i + 3;
+    end while;
+    rem := n - i;
+    if rem = 1 then
+        b0 := Int32(data[i]);
+        out_s := out_s + Substring(borrow alpha, UInt32((b0 shr 2) and 63), 1);
+        out_s := out_s + Substring(borrow alpha, UInt32((b0 and 3) shl 4), 1);
+    else if rem = 2 then
+        b0 := Int32(data[i]);
+        b1 := Int32(data[i + 1]);
+        out_s := out_s + Substring(borrow alpha, UInt32((b0 shr 2) and 63), 1);
+        out_s := out_s + Substring(borrow alpha, UInt32(((b0 and 3) shl 4) or ((b1 shr 4) and 15)), 1);
+        out_s := out_s + Substring(borrow alpha, UInt32((b1 and 15) shl 2), 1);
+    end if;
+    return out_s;
+end Base64UrlEncodeBytes;
+
+function Base64UrlDecodeBytes(borrow text: String) return Result<array of UInt8, String> is
+var
+    raw_b, out_b: array of UInt8;
+    clean_v: array of Int32;
+    i, n, code_i, v, b0, b1, b2, b3, rem: Int32;
+begin
+    raw_b := Bytes.FromStr(borrow text);
+    n := Int32(Length(borrow raw_b));
+    SetLength(clean_v, 0);
+    i := 0;
+    while i < n do
+        code_i := Int32(raw_b[i]);
+        if code_i = 61 then // '=' padding
+            break;
+        end if;
+        if (code_i <> 32) and (code_i <> 10) and (code_i <> 13) and (code_i <> 9) then
+            v := B64UIdx(code_i);
+            if v < 0 then
+                return Err("Invalid base64url character");
+            end if;
+            clean_v.Push(v);
+        end if;
+        i := i + 1;
+    end while;
+
+    SetLength(out_b, 0);
+    n := Int32(Length(borrow clean_v));
+    rem := n mod 4;
+    if rem = 1 then
+        return Err("Invalid base64url length");
+    end if;
+    i := 0;
+    while i + 4 <= n do
+        b0 := clean_v[i];
+        b1 := clean_v[i + 1];
+        b2 := clean_v[i + 2];
+        b3 := clean_v[i + 3];
+        out_b.Push(UInt8(((b0 shl 2) or (b1 shr 4)) and 255));
+        out_b.Push(UInt8((((b1 and 15) shl 4) or (b2 shr 2)) and 255));
+        out_b.Push(UInt8((((b2 and 3) shl 6) or b3) and 255));
+        i := i + 4;
+    end while;
+    if i + 2 = n then
+        b0 := clean_v[i];
+        b1 := clean_v[i + 1];
+        out_b.Push(UInt8(((b0 shl 2) or (b1 shr 4)) and 255));
+    else if i + 3 = n then
+        b0 := clean_v[i];
+        b1 := clean_v[i + 1];
+        b2 := clean_v[i + 2];
+        out_b.Push(UInt8(((b0 shl 2) or (b1 shr 4)) and 255));
+        out_b.Push(UInt8((((b1 and 15) shl 4) or (b2 shr 2)) and 255));
+    end if;
+    return Ok(out_b);
+end Base64UrlDecodeBytes;
+
+function CryptoBytesToHex(borrow data: array of UInt8) return String is
+var
+    hex_chars, out_s: String;
+    i, n, b: Int32;
+begin
+    hex_chars := "0123456789abcdef";
+    out_s := "";
+    n := Int32(Length(borrow data));
+    i := 0;
+    while i < n do
+        b := Int32(data[i]);
+        out_s := out_s + Substring(borrow hex_chars, UInt32((b shr 4) and 15), 1) + Substring(borrow hex_chars, UInt32(b and 15), 1);
+        i := i + 1;
+    end while;
+    return out_s;
+end CryptoBytesToHex;
+
+// ---------------------------------------------------------------------------
+// OpenSSL CSPRNG & Constant-Time Comparison
+// ---------------------------------------------------------------------------
+
+function CryptoRandomBytes(count: Int32) return Result<array of UInt8, String> is
+var
+    buf: array of UInt8;
+    rc: CInt;
+begin
+    if count <= 0 then
+        SetLength(buf, 0);
+        return Ok(buf);
+    end if;
+    SetLength(buf, count);
+    rc := RawRandBytes(@buf[0], CInt(count));
+    if rc <> CInt(1) then
+        return Err("OpenSSL RAND_bytes failed");
+    end if;
+    return Ok(buf);
+end CryptoRandomBytes;
+
+function CryptoRandomHex(byte_count: Int32) return Result<String, String> is
+var
+    rb: Result<array of UInt8, String>;
+begin
+    rb := CryptoRandomBytes(byte_count);
+    if rb.is_err then
+        return Err(rb.error);
+    end if;
+    return Ok(CryptoBytesToHex(borrow rb.value));
+end CryptoRandomHex;
+
+function CryptoRandomTokenUrlSafe(byte_count: Int32) return Result<String, String> is
+var
+    rb: Result<array of UInt8, String>;
+begin
+    rb := CryptoRandomBytes(byte_count);
+    if rb.is_err then
+        return Err(rb.error);
+    end if;
+    return Ok(Base64UrlEncodeBytes(borrow rb.value));
+end CryptoRandomTokenUrlSafe;
+
+function CryptoConstantTimeEqual(borrow a, b: array of UInt8) return Bool is
+var
+    na, nb: Int32;
+    dummy: array of UInt8;
+begin
+    na := Int32(Length(borrow a));
+    nb := Int32(Length(borrow b));
+    if na <> nb then
+        return false;
+    end if;
+    if na = 0 then
+        SetLength(dummy, 1);
+        dummy[0] := 0;
+        return RawCryptoMemcmp(@dummy[0], @dummy[0], USize(0)) = CInt(0);
+    end if;
+    return RawCryptoMemcmp(@a[0], @b[0], USize(na)) = CInt(0);
+end CryptoConstantTimeEqual;
+
+function CryptoConstantTimeEqualStr(borrow a, b: String) return Bool is
+var
+    ba, bb: array of UInt8;
+begin
+    ba := Bytes.FromStr(borrow a);
+    bb := Bytes.FromStr(borrow b);
+    return CryptoConstantTimeEqual(borrow ba, borrow bb);
+end CryptoConstantTimeEqualStr;
+
+// ---------------------------------------------------------------------------
+// OpenSSL Hashing & HMAC (SHA-256, HMAC-SHA256, HMAC-SHA512)
+// ---------------------------------------------------------------------------
+
+function CryptoSha256(borrow data: array of UInt8) return Result<array of UInt8, String> is
+var
+    ctx: Pointer;
+    out_buf, empty_b: array of UInt8;
+    out_len: CUInt;
+    n: Int32;
+    ok1, ok2, ok3: CInt;
+begin
+    ctx := RawEvpMdCtxNew();
+    if ctx = nil then
+        return Err("EVP_MD_CTX_new failed");
+    end if;
+    ok1 := RawEvpDigestInitEx(ctx, RawEvpSha256(), nil);
+    n := Int32(Length(borrow data));
+    if n > 0 then
+        ok2 := RawEvpDigestUpdate(ctx, @data[0], USize(n));
+    else
+        SetLength(empty_b, 1);
+        empty_b[0] := 0;
+        ok2 := RawEvpDigestUpdate(ctx, @empty_b[0], USize(0));
+    end if;
+    SetLength(out_buf, 32);
+    out_len := CUInt(32);
+    ok3 := RawEvpDigestFinalEx(ctx, @out_buf[0], @out_len);
+    RawEvpMdCtxFree(ctx);
+    if (ok1 <> CInt(1)) or (ok2 <> CInt(1)) or (ok3 <> CInt(1)) then
+        return Err("OpenSSL SHA-256 digest failed");
+    end if;
+    return Ok(out_buf);
+end CryptoSha256;
+
+function CryptoSha256Hex(borrow text: String) return Result<String, String> is
+var
+    b: array of UInt8;
+    r: Result<array of UInt8, String>;
+begin
+    b := Bytes.FromStr(borrow text);
+    r := CryptoSha256(borrow b);
+    if r.is_err then
+        return Err(r.error);
+    end if;
+    return Ok(CryptoBytesToHex(borrow r.value));
+end CryptoSha256Hex;
+
+function RunOpenSslHmac(is_sha512: Bool; borrow key, msg: array of UInt8) return Result<array of UInt8, String> is
+var
+    md_type, key_ptr, msg_ptr, p_res: Pointer;
+    dummy_k, dummy_m, out_buf: array of UInt8;
+    nk, nm, out_sz: Int32;
+    md_len: CUInt;
+begin
+    if is_sha512 then
+        md_type := RawEvpSha512();
+        out_sz := 64;
+    else
+        md_type := RawEvpSha256();
+        out_sz := 32;
+    end if;
+    nk := Int32(Length(borrow key));
+    nm := Int32(Length(borrow msg));
+    if nk > 0 then
+        key_ptr := @key[0];
+    else
+        SetLength(dummy_k, 1);
+        dummy_k[0] := 0;
+        key_ptr := @dummy_k[0];
+    end if;
+    if nm > 0 then
+        msg_ptr := @msg[0];
+    else
+        SetLength(dummy_m, 1);
+        dummy_m[0] := 0;
+        msg_ptr := @dummy_m[0];
+    end if;
+    SetLength(out_buf, out_sz);
+    md_len := CUInt(out_sz);
+    p_res := RawHmac(md_type, key_ptr, CInt(nk), msg_ptr, USize(nm), @out_buf[0], @md_len);
+    if p_res = nil then
+        return Err("OpenSSL HMAC failed");
+    end if;
+    return Ok(out_buf);
+end RunOpenSslHmac;
+
+function CryptoHmacSha256(borrow key, msg: array of UInt8) return Result<array of UInt8, String> is
+begin
+    return RunOpenSslHmac(false, borrow key, borrow msg);
+end CryptoHmacSha256;
+
+function CryptoHmacSha512(borrow key, msg: array of UInt8) return Result<array of UInt8, String> is
+begin
+    return RunOpenSslHmac(true, borrow key, borrow msg);
+end CryptoHmacSha512;
+
+function CryptoHmacSha256Hex(borrow key, msg: String) return Result<String, String> is
+var
+    bk, bm: array of UInt8;
+    r: Result<array of UInt8, String>;
+begin
+    bk := Bytes.FromStr(borrow key);
+    bm := Bytes.FromStr(borrow msg);
+    r := CryptoHmacSha256(borrow bk, borrow bm);
+    if r.is_err then return Err(r.error); end if;
+    return Ok(CryptoBytesToHex(borrow r.value));
+end CryptoHmacSha256Hex;
+
+function CryptoHmacSha512Hex(borrow key, msg: String) return Result<String, String> is
+var
+    bk, bm: array of UInt8;
+    r: Result<array of UInt8, String>;
+begin
+    bk := Bytes.FromStr(borrow key);
+    bm := Bytes.FromStr(borrow msg);
+    r := CryptoHmacSha512(borrow bk, borrow bm);
+    if r.is_err then return Err(r.error); end if;
+    return Ok(CryptoBytesToHex(borrow r.value));
+end CryptoHmacSha512Hex;
+
+// ---------------------------------------------------------------------------
+// Password Hashing: OpenSSL Argon2id & PBKDF2-HMAC-SHA256
+// ---------------------------------------------------------------------------
+
+function CryptoPbkdf2Sha256(borrow password: String; borrow salt: array of UInt8; iterations, dk_len: Int32) return Result<array of UInt8, String> is
+var
+    out_buf, salt_dummy: array of UInt8;
+    salt_ptr: Pointer;
+    ns, rc: CInt;
+    pass_len: Int32;
+begin
+    if (iterations < 1) or (dk_len <= 0) then
+        return Err("Invalid PBKDF2 parameters");
+    end if;
+    SetLength(out_buf, dk_len);
+    ns := CInt(Length(borrow salt));
+    if ns > CInt(0) then
+        salt_ptr := @salt[0];
+    else
+        SetLength(salt_dummy, 1);
+        salt_dummy[0] := 0;
+        salt_ptr := @salt_dummy[0];
+    end if;
+    pass_len := Int32(Length(borrow password));
+    rc := RawPkcs5Pbkdf2Hmac(CStr(password), CInt(pass_len), salt_ptr, ns, CInt(iterations), RawEvpSha256(), CInt(dk_len), @out_buf[0]);
+    if rc <> CInt(1) then
+        return Err("OpenSSL PKCS5_PBKDF2_HMAC failed");
+    end if;
+    return Ok(out_buf);
+end CryptoPbkdf2Sha256;
+
+function CryptoArgon2idDerive(borrow password: String; borrow salt: array of UInt8; t_cost, mem_kib, lanes, dk_len: Int32) return Result<array of UInt8, String> is
+var
+    kdf, ctx, bld, params: Pointer;
+    pass_b, out_buf, dummy_p, dummy_s: array of UInt8;
+    pass_ptr, salt_ptr: Pointer;
+    np, ns: Int32;
+    rc: CInt;
+begin
+    if (t_cost < 1) or (mem_kib < 8) or (lanes < 1) or (dk_len <= 0) then
+        return Err("Invalid Argon2id parameters");
+    end if;
+    kdf := RawEvpKdfFetch(nil, "ARGON2ID", nil);
+    if kdf = nil then
+        return Err("OpenSSL ARGON2ID KDF unavailable");
+    end if;
+    ctx := RawEvpKdfCtxNew(kdf);
+    RawEvpKdfFree(kdf);
+    if ctx = nil then
+        return Err("EVP_KDF_CTX_new failed");
+    end if;
+
+    pass_b := Bytes.FromStr(borrow password);
+    np := Int32(Length(borrow pass_b));
+    ns := Int32(Length(borrow salt));
+    if np > 0 then
+        pass_ptr := @pass_b[0];
+    else
+        SetLength(dummy_p, 1);
+        dummy_p[0] := 0;
+        pass_ptr := @dummy_p[0];
+    end if;
+    if ns > 0 then
+        salt_ptr := @salt[0];
+    else
+        SetLength(dummy_s, 1);
+        dummy_s[0] := 0;
+        salt_ptr := @dummy_s[0];
+    end if;
+
+    bld := RawOsslParamBldNew();
+    if bld = nil then
+        RawEvpKdfCtxFree(ctx);
+        return Err("OSSL_PARAM_BLD_new failed");
+    end if;
+    _ := RawOsslParamBldPushOctet(bld, "pass", pass_ptr, USize(np));
+    _ := RawOsslParamBldPushOctet(bld, "salt", salt_ptr, USize(ns));
+    _ := RawOsslParamBldPushUInt32(bld, "iter", CUInt(t_cost));
+    _ := RawOsslParamBldPushUInt32(bld, "memcost", CUInt(mem_kib));
+    _ := RawOsslParamBldPushUInt32(bld, "lanes", CUInt(lanes));
+    _ := RawOsslParamBldPushUInt32(bld, "threads", CUInt(lanes));
+    _ := RawOsslParamBldPushUInt32(bld, "version", CUInt(19));
+
+    params := RawOsslParamBldToParam(bld);
+    RawOsslParamBldFree(bld);
+    if params = nil then
+        RawEvpKdfCtxFree(ctx);
+        return Err("OSSL_PARAM_BLD_to_param failed");
+    end if;
+
+    SetLength(out_buf, dk_len);
+    rc := RawEvpKdfDerive(ctx, @out_buf[0], USize(dk_len), params);
+    RawOsslParamFree(params);
+    RawEvpKdfCtxFree(ctx);
+    if rc <> CInt(1) then
+        return Err("OpenSSL EVP_KDF_derive(ARGON2ID) failed");
+    end if;
+    return Ok(out_buf);
+end CryptoArgon2idDerive;
+
+function CryptoArgon2idHash(borrow password: String; t_cost, mem_kib, lanes: Int32) return Result<String, String> is
+var
+    salt_r, dk_r: Result<array of UInt8, String>;
+begin
+    salt_r := CryptoRandomBytes(16);
+    if salt_r.is_err then return Err(salt_r.error); end if;
+    dk_r := CryptoArgon2idDerive(borrow password, borrow salt_r.value, t_cost, mem_kib, lanes, 32);
+    if dk_r.is_err then return Err(dk_r.error); end if;
+    return Ok(
+        "$argon2id$v=19$m=" + IntToStr(mem_kib) + ",t=" + IntToStr(t_cost) + ",p=" + IntToStr(lanes) +
+        "$" + Base64UrlEncodeBytes(borrow salt_r.value) + "$" + Base64UrlEncodeBytes(borrow dk_r.value)
+    );
+end CryptoArgon2idHash;
+
+function CryptoPbkdf2Hash(borrow password: String; iterations: Int32) return Result<String, String> is
+var
+    salt_r, dk_r: Result<array of UInt8, String>;
+begin
+    salt_r := CryptoRandomBytes(16);
+    if salt_r.is_err then return Err(salt_r.error); end if;
+    dk_r := CryptoPbkdf2Sha256(borrow password, borrow salt_r.value, iterations, 32);
+    if dk_r.is_err then return Err(dk_r.error); end if;
+    return Ok(
+        "$pbkdf2-sha256$i=" + IntToStr(iterations) +
+        "$" + Base64UrlEncodeBytes(borrow salt_r.value) + "$" + Base64UrlEncodeBytes(borrow dk_r.value)
+    );
+end CryptoPbkdf2Hash;
+
+function ParsePhcKVInt(borrow seg, key: String) return Option<Int32> is
+var
+    parts, kv: array of String;
+    i, n: Int32;
+begin
+    parts := Split(seg, ",");
+    n := Int32(Length(parts));
+    i := 0;
+    while i < n do
+        kv := Split(parts[i], "=");
+        if (Int32(Length(kv)) = 2) and (kv[0] = key) then
+            return TryStrToInt(kv[1]);
+        end if;
+        i := i + 1;
+    end while;
+    return None;
+end ParsePhcKVInt;
+
+function CryptoVerifyPassword(borrow password, phc_hash: String) return Bool is
+var
+    parts: array of String;
+    m_opt, t_opt, p_opt, i_opt: Option<Int32>;
+    salt_r, expected_r, dk_r: Result<array of UInt8, String>;
+begin
+    parts := Split(phc_hash, "$");
+    if Int32(Length(parts)) < 5 then
+        return false;
+    end if;
+    if parts[1] = "argon2id" then
+        if Int32(Length(parts)) <> 6 then
+            return false;
+        end if;
+        m_opt := ParsePhcKVInt(borrow parts[3], "m");
+        t_opt := ParsePhcKVInt(borrow parts[3], "t");
+        p_opt := ParsePhcKVInt(borrow parts[3], "p");
+        if m_opt.is_none or t_opt.is_none or p_opt.is_none then
+            return false;
+        end if;
+        salt_r := Base64UrlDecodeBytes(borrow parts[4]);
+        expected_r := Base64UrlDecodeBytes(borrow parts[5]);
+        if salt_r.is_err or expected_r.is_err then
+            return false;
+        end if;
+        dk_r := CryptoArgon2idDerive(borrow password, borrow salt_r.value, t_opt.value, m_opt.value, p_opt.value, Int32(Length(borrow expected_r.value)));
+        if dk_r.is_err then
+            return false;
+        end if;
+        return CryptoConstantTimeEqual(borrow dk_r.value, borrow expected_r.value);
+    else if parts[1] = "pbkdf2-sha256" then
+        if Int32(Length(parts)) <> 5 then
+            return false;
+        end if;
+        i_opt := ParsePhcKVInt(borrow parts[2], "i");
+        if i_opt.is_none then
+            return false;
+        end if;
+        salt_r := Base64UrlDecodeBytes(borrow parts[3]);
+        expected_r := Base64UrlDecodeBytes(borrow parts[4]);
+        if salt_r.is_err or expected_r.is_err then
+            return false;
+        end if;
+        dk_r := CryptoPbkdf2Sha256(borrow password, borrow salt_r.value, i_opt.value, Int32(Length(borrow expected_r.value)));
+        if dk_r.is_err then
+            return false;
+        end if;
+        return CryptoConstantTimeEqual(borrow dk_r.value, borrow expected_r.value);
+    end if;
+    return false;
+end CryptoVerifyPassword;
+
+// ---------------------------------------------------------------------------
+// Authenticated Encryption (AES-256-GCM & ChaCha20-Poly1305)
+// ---------------------------------------------------------------------------
+
+function PickAeadCipher(borrow alg: String) return Pointer is
+var
+    up: String;
+begin
+    up := UpperCase(Trim(alg));
+    if up = "AES-256-GCM" then
+        return RawEvpAes256Gcm();
+    end if;
+    if up = "CHACHA20-POLY1305" then
+        return RawEvpChaCha20Poly1305();
+    end if;
+    return nil;
+end PickAeadCipher;
+
+function CryptoAeadEncrypt(borrow alg: String; borrow key, nonce, aad, plaintext: array of UInt8) return Result<array of UInt8, String> is
+var
+    cipher, ctx: Pointer;
+    out_buf, tag_buf, dummy_aad: array of UInt8;
+    n_pt, n_aad, total_len, i: Int32;
+    outl: CInt;
+begin
+    cipher := PickAeadCipher(borrow alg);
+    if cipher = nil then
+        return Err("Unsupported AEAD cipher: " + alg);
+    end if;
+    if Int32(Length(borrow key)) <> 32 then
+        return Err("AEAD key must be 32 bytes");
+    end if;
+    if Int32(Length(borrow nonce)) <> 12 then
+        return Err("AEAD nonce must be 12 bytes");
+    end if;
+
+    ctx := RawEvpCipherCtxNew();
+    if ctx = nil then return Err("EVP_CIPHER_CTX_new failed"); end if;
+
+    if RawEvpEncryptInitEx(ctx, cipher, nil, nil, nil) <> CInt(1) then
+        RawEvpCipherCtxFree(ctx);
+        return Err("EVP_EncryptInit_ex failed");
+    end if;
+    if RawEvpCipherCtxCtrl(ctx, EVP_CTRL_AEAD_SET_IVLEN_C, CInt(12), nil) <> CInt(1) then
+        RawEvpCipherCtxFree(ctx);
+        return Err("EVP_CTRL_AEAD_SET_IVLEN failed");
+    end if;
+    if RawEvpEncryptInitEx(ctx, nil, nil, @key[0], @nonce[0]) <> CInt(1) then
+        RawEvpCipherCtxFree(ctx);
+        return Err("EVP_EncryptInit_ex(key, iv) failed");
+    end if;
+
+    n_aad := Int32(Length(borrow aad));
+    if n_aad > 0 then
+        outl := CInt(0);
+        if RawEvpEncryptUpdate(ctx, nil, @outl, @aad[0], CInt(n_aad)) <> CInt(1) then
+            RawEvpCipherCtxFree(ctx);
+            return Err("AEAD AAD update failed");
+        end if;
+    end if;
+
+    n_pt := Int32(Length(borrow plaintext));
+    SetLength(out_buf, n_pt + 16);
+    total_len := 0;
+    if n_pt > 0 then
+        outl := CInt(0);
+        if RawEvpEncryptUpdate(ctx, @out_buf[0], @outl, @plaintext[0], CInt(n_pt)) <> CInt(1) then
+            RawEvpCipherCtxFree(ctx);
+            return Err("AEAD encrypt update failed");
+        end if;
+        total_len := Int32(outl);
+    end if;
+
+    outl := CInt(0);
+    SetLength(dummy_aad, 16);
+    if RawEvpEncryptFinalEx(ctx, @dummy_aad[0], @outl) <> CInt(1) then
+        RawEvpCipherCtxFree(ctx);
+        return Err("AEAD encrypt final failed");
+    end if;
+    i := 0;
+    while i < Int32(outl) do
+        out_buf[total_len + i] := dummy_aad[i];
+        i := i + 1;
+    end while;
+    total_len := total_len + Int32(outl);
+
+    SetLength(tag_buf, 16);
+    if RawEvpCipherCtxCtrl(ctx, EVP_CTRL_AEAD_GET_TAG_C, CInt(16), @tag_buf[0]) <> CInt(1) then
+        RawEvpCipherCtxFree(ctx);
+        return Err("AEAD GET_TAG failed");
+    end if;
+    RawEvpCipherCtxFree(ctx);
+
+    SetLength(out_buf, total_len + 16);
+    i := 0;
+    while i < 16 do
+        out_buf[total_len + i] := tag_buf[i];
+        i := i + 1;
+    end while;
+    return Ok(out_buf);
+end CryptoAeadEncrypt;
+
+function CryptoAeadDecrypt(borrow alg: String; borrow key, nonce, aad, ct_and_tag: array of UInt8) return Result<array of UInt8, String> is
+var
+    cipher, ctx: Pointer;
+    n_tot, ct_len, n_aad, total_len, i: Int32;
+    out_buf, tag_buf, dummy_fin: array of UInt8;
+    outl: CInt;
+begin
+    cipher := PickAeadCipher(borrow alg);
+    if cipher = nil then
+        return Err("Unsupported AEAD cipher: " + alg);
+    end if;
+    if Int32(Length(borrow key)) <> 32 then
+        return Err("AEAD key must be 32 bytes");
+    end if;
+    if Int32(Length(borrow nonce)) <> 12 then
+        return Err("AEAD nonce must be 12 bytes");
+    end if;
+    n_tot := Int32(Length(borrow ct_and_tag));
+    if n_tot < 16 then
+        return Err("AEAD ciphertext missing 16-byte tag");
+    end if;
+    ct_len := n_tot - 16;
+    SetLength(tag_buf, 16);
+    i := 0;
+    while i < 16 do
+        tag_buf[i] := ct_and_tag[ct_len + i];
+        i := i + 1;
+    end while;
+
+    ctx := RawEvpCipherCtxNew();
+    if ctx = nil then return Err("EVP_CIPHER_CTX_new failed"); end if;
+
+    if RawEvpDecryptInitEx(ctx, cipher, nil, nil, nil) <> CInt(1) then
+        RawEvpCipherCtxFree(ctx);
+        return Err("EVP_DecryptInit_ex failed");
+    end if;
+    if RawEvpCipherCtxCtrl(ctx, EVP_CTRL_AEAD_SET_IVLEN_C, CInt(12), nil) <> CInt(1) then
+        RawEvpCipherCtxFree(ctx);
+        return Err("EVP_CTRL_AEAD_SET_IVLEN failed");
+    end if;
+    if RawEvpDecryptInitEx(ctx, nil, nil, @key[0], @nonce[0]) <> CInt(1) then
+        RawEvpCipherCtxFree(ctx);
+        return Err("EVP_DecryptInit_ex(key, iv) failed");
+    end if;
+
+    n_aad := Int32(Length(borrow aad));
+    if n_aad > 0 then
+        outl := CInt(0);
+        if RawEvpDecryptUpdate(ctx, nil, @outl, @aad[0], CInt(n_aad)) <> CInt(1) then
+            RawEvpCipherCtxFree(ctx);
+            return Err("AEAD AAD update failed");
+        end if;
+    end if;
+
+    SetLength(out_buf, ct_len + 16);
+    total_len := 0;
+    if ct_len > 0 then
+        outl := CInt(0);
+        if RawEvpDecryptUpdate(ctx, @out_buf[0], @outl, @ct_and_tag[0], CInt(ct_len)) <> CInt(1) then
+            RawEvpCipherCtxFree(ctx);
+            return Err("AEAD decrypt update failed");
+        end if;
+        total_len := Int32(outl);
+    end if;
+
+    if RawEvpCipherCtxCtrl(ctx, EVP_CTRL_AEAD_SET_TAG_C, CInt(16), @tag_buf[0]) <> CInt(1) then
+        RawEvpCipherCtxFree(ctx);
+        return Err("AEAD SET_TAG failed");
+    end if;
+
+    outl := CInt(0);
+    SetLength(dummy_fin, 16);
+    if RawEvpDecryptFinalEx(ctx, @dummy_fin[0], @outl) <= CInt(0) then
+        RawEvpCipherCtxFree(ctx);
+        return Err("AEAD authentication tag verification failed");
+    end if;
+    RawEvpCipherCtxFree(ctx);
+
+    i := 0;
+    while i < Int32(outl) do
+        out_buf[total_len + i] := dummy_fin[i];
+        i := i + 1;
+    end while;
+    total_len := total_len + Int32(outl);
+    SetLength(out_buf, total_len);
+    return Ok(out_buf);
+end CryptoAeadDecrypt;
+
+function CryptoSealWithAlg(borrow alg: String; borrow key: array of UInt8; borrow plaintext, aad: String) return Result<String, String> is
+var
+    nonce_r, ct_r: Result<array of UInt8, String>;
+    aad_b, pt_b: array of UInt8;
+begin
+    nonce_r := CryptoRandomBytes(12);
+    if nonce_r.is_err then return Err(nonce_r.error); end if;
+    aad_b := Bytes.FromStr(borrow aad);
+    pt_b := Bytes.FromStr(borrow plaintext);
+    ct_r := CryptoAeadEncrypt(borrow alg, borrow key, borrow nonce_r.value, borrow aad_b, borrow pt_b);
+    if ct_r.is_err then return Err(ct_r.error); end if;
+    return Ok("v1." + UpperCase(alg) + "." + Base64UrlEncodeBytes(borrow nonce_r.value) + "." + Base64UrlEncodeBytes(borrow ct_r.value));
+end CryptoSealWithAlg;
+
+function CryptoOpenWithAlg(borrow expected_alg: String; borrow key: array of UInt8; borrow sealed, aad: String) return Result<String, String> is
+var
+    parts: array of String;
+    nonce_r, ct_r, pt_r: Result<array of UInt8, String>;
+    aad_b: array of UInt8;
+begin
+    parts := Split(sealed, ".");
+    if (Int32(Length(parts)) <> 4) or (parts[0] <> "v1") or (UpperCase(parts[1]) <> UpperCase(expected_alg)) then
+        return Err("Invalid AEAD sealed token envelope");
+    end if;
+    nonce_r := Base64UrlDecodeBytes(borrow parts[2]);
+    ct_r := Base64UrlDecodeBytes(borrow parts[3]);
+    if nonce_r.is_err or ct_r.is_err then
+        return Err("Malformed AEAD token base64url");
+    end if;
+    aad_b := Bytes.FromStr(borrow aad);
+    pt_r := CryptoAeadDecrypt(borrow expected_alg, borrow key, borrow nonce_r.value, borrow aad_b, borrow ct_r.value);
+    if pt_r.is_err then return Err(pt_r.error); end if;
+    return Ok(Bytes.ToStr(borrow pt_r.value));
+end CryptoOpenWithAlg;
+
+function CryptoSealAesGcm(borrow key: array of UInt8; borrow plaintext, aad: String) return Result<String, String> is
+begin
+    return CryptoSealWithAlg("AES-256-GCM", borrow key, borrow plaintext, borrow aad);
+end CryptoSealAesGcm;
+
+function CryptoOpenAesGcm(borrow key: array of UInt8; borrow sealed, aad: String) return Result<String, String> is
+begin
+    return CryptoOpenWithAlg("AES-256-GCM", borrow key, borrow sealed, borrow aad);
+end CryptoOpenAesGcm;
+
+function CryptoSealChaCha20(borrow key: array of UInt8; borrow plaintext, aad: String) return Result<String, String> is
+begin
+    return CryptoSealWithAlg("CHACHA20-POLY1305", borrow key, borrow plaintext, borrow aad);
+end CryptoSealChaCha20;
+
+function CryptoOpenChaCha20(borrow key: array of UInt8; borrow sealed, aad: String) return Result<String, String> is
+begin
+    return CryptoOpenWithAlg("CHACHA20-POLY1305", borrow key, borrow sealed, borrow aad);
+end CryptoOpenChaCha20;
+
+// ---------------------------------------------------------------------------
+// Ed25519 Signatures (OpenSSL EVP_PKEY_ED25519)
+// ---------------------------------------------------------------------------
+
+function CryptoEd25519KeyGen() return Result<Ed25519KeyPair, String> is
+var
+    kctx, pkey: Pointer;
+    pub_b, priv_b: array of UInt8;
+    pub_len, priv_len: USize;
+    ok1, ok2: CInt;
+begin
+    kctx := RawEvpPkeyCtxNewFromName(nil, "ED25519", nil);
+    if kctx = nil then return Err("EVP_PKEY_CTX_new_from_name(ED25519) failed"); end if;
+    if RawEvpPkeyKeygenInit(kctx) <> CInt(1) then
+        RawEvpPkeyCtxFree(kctx);
+        return Err("EVP_PKEY_keygen_init failed");
+    end if;
+    pkey := nil;
+    if RawEvpPkeyKeygen(kctx, @pkey) <> CInt(1) then
+        RawEvpPkeyCtxFree(kctx);
+        return Err("EVP_PKEY_keygen(ED25519) failed");
+    end if;
+    RawEvpPkeyCtxFree(kctx);
+
+    SetLength(pub_b, 32);
+    SetLength(priv_b, 32);
+    pub_len := USize(32);
+    priv_len := USize(32);
+    ok1 := RawEvpPkeyGetRawPub(pkey, @pub_b[0], @pub_len);
+    ok2 := RawEvpPkeyGetRawPriv(pkey, @priv_b[0], @priv_len);
+    RawEvpPkeyFree(pkey);
+    if (ok1 <> CInt(1)) or (ok2 <> CInt(1)) then
+        return Err("Failed to export Ed25519 raw keys");
+    end if;
+    return Ok(Ed25519KeyPair(
+        public_b64u: Base64UrlEncodeBytes(borrow pub_b),
+        private_b64u: Base64UrlEncodeBytes(borrow priv_b)
+    ));
+end CryptoEd25519KeyGen;
+
+function CryptoEd25519Sign(borrow priv_b64u: String; borrow msg: array of UInt8) return Result<array of UInt8, String> is
+var
+    priv_r: Result<array of UInt8, String>;
+    pkey, mctx, msg_ptr: Pointer;
+    dummy_m, sig_b: array of UInt8;
+    sig_len: USize;
+    nm: Int32;
+    ok: CInt;
+begin
+    priv_r := Base64UrlDecodeBytes(borrow priv_b64u);
+    if priv_r.is_err or (Int32(Length(borrow priv_r.value)) <> 32) then
+        return Err("Invalid Ed25519 private key");
+    end if;
+    pkey := RawEvpPkeyNewRawPriv(NID_ED25519_C, nil, @priv_r.value[0], USize(32));
+    if pkey = nil then return Err("EVP_PKEY_new_raw_private_key(ED25519) failed"); end if;
+
+    mctx := RawEvpMdCtxNew();
+    if mctx = nil then
+        RawEvpPkeyFree(pkey);
+        return Err("EVP_MD_CTX_new failed");
+    end if;
+    if RawEvpDigestSignInit(mctx, nil, nil, nil, pkey) <> CInt(1) then
+        RawEvpMdCtxFree(mctx);
+        RawEvpPkeyFree(pkey);
+        return Err("EVP_DigestSignInit(ED25519) failed");
+    end if;
+
+    nm := Int32(Length(borrow msg));
+    if nm > 0 then
+        msg_ptr := @msg[0];
+    else
+        SetLength(dummy_m, 1);
+        dummy_m[0] := 0;
+        msg_ptr := @dummy_m[0];
+    end if;
+    SetLength(sig_b, 64);
+    sig_len := USize(64);
+    ok := RawEvpDigestSign(mctx, @sig_b[0], @sig_len, msg_ptr, USize(nm));
+    RawEvpMdCtxFree(mctx);
+    RawEvpPkeyFree(pkey);
+    if ok <> CInt(1) then
+        return Err("EVP_DigestSign(ED25519) failed");
+    end if;
+    SetLength(sig_b, Int32(sig_len));
+    return Ok(sig_b);
+end CryptoEd25519Sign;
+
+function CryptoEd25519Verify(borrow pub_b64u: String; borrow msg, sig: array of UInt8) return Bool is
+var
+    pub_r: Result<array of UInt8, String>;
+    pkey, mctx, msg_ptr: Pointer;
+    dummy_m: array of UInt8;
+    nm: Int32;
+    ok: CInt;
+begin
+    pub_r := Base64UrlDecodeBytes(borrow pub_b64u);
+    if pub_r.is_err or (Int32(Length(borrow pub_r.value)) <> 32) or (Int32(Length(borrow sig)) <> 64) then
+        return false;
+    end if;
+    pkey := RawEvpPkeyNewRawPub(NID_ED25519_C, nil, @pub_r.value[0], USize(32));
+    if pkey = nil then return false; end if;
+
+    mctx := RawEvpMdCtxNew();
+    if mctx = nil then
+        RawEvpPkeyFree(pkey);
+        return false;
+    end if;
+    if RawEvpDigestVerifyInit(mctx, nil, nil, nil, pkey) <> CInt(1) then
+        RawEvpMdCtxFree(mctx);
+        RawEvpPkeyFree(pkey);
+        return false;
+    end if;
+    nm := Int32(Length(borrow msg));
+    if nm > 0 then
+        msg_ptr := @msg[0];
+    else
+        SetLength(dummy_m, 1);
+        dummy_m[0] := 0;
+        msg_ptr := @dummy_m[0];
+    end if;
+    ok := RawEvpDigestVerify(mctx, @sig[0], USize(64), msg_ptr, USize(nm));
+    RawEvpMdCtxFree(mctx);
+    RawEvpPkeyFree(pkey);
+    return ok = CInt(1);
+end CryptoEd25519Verify;
+
+// ---------------------------------------------------------------------------
+// PEM / JWK Helpers & RSA (RS256) / ECDSA P-256 (ES256)
+// ---------------------------------------------------------------------------
+
+function ExportPkeyToPemPair(pkey: Pointer) return Result<PemKeyPair, String> is
+var
+    bio_priv, bio_pub: Pointer;
+    buf: array of UInt8;
+    n: CInt;
+    priv_s, pub_s: String;
+    chunk: array of UInt8;
+    i: Int32;
+begin
+    bio_priv := RawBioNew(RawBioSMem());
+    bio_pub := RawBioNew(RawBioSMem());
+    if (bio_priv = nil) or (bio_pub = nil) then
+        if bio_priv <> nil then _ := RawBioFree(bio_priv); end if;
+        if bio_pub <> nil then _ := RawBioFree(bio_pub); end if;
+        return Err("BIO_new(BIO_s_mem) failed");
+    end if;
+
+    if (RawPemWriteBioPrivateKey(bio_priv, pkey, nil, nil, CInt(0), nil, nil) <> CInt(1)) or
+       (RawPemWriteBioPubKey(bio_pub, pkey) <> CInt(1)) then
+        _ := RawBioFree(bio_priv);
+        _ := RawBioFree(bio_pub);
+        return Err("PEM_write_bio failed");
+    end if;
+
+    SetLength(buf, 8192);
+    n := RawBioRead(bio_priv, @buf[0], CInt(8192));
+    priv_s := "";
+    if n > CInt(0) then
+        SetLength(chunk, Int32(n));
+        i := 0;
+        while i < Int32(n) do chunk[i] := buf[i]; i := i + 1; end while;
+        priv_s := Bytes.ToStr(borrow chunk);
+    end if;
+
+    n := RawBioRead(bio_pub, @buf[0], CInt(8192));
+    pub_s := "";
+    if n > CInt(0) then
+        SetLength(chunk, Int32(n));
+        i := 0;
+        while i < Int32(n) do chunk[i] := buf[i]; i := i + 1; end while;
+        pub_s := Bytes.ToStr(borrow chunk);
+    end if;
+
+    _ := RawBioFree(bio_priv);
+    _ := RawBioFree(bio_pub);
+    return Ok(PemKeyPair(public_pem: pub_s, private_pem: priv_s));
+end ExportPkeyToPemPair;
+
+function LoadPrivatePem(borrow priv_pem: String) return Pointer is
+var
+    bio, pkey: Pointer;
+    n: Int32;
+begin
+    n := Int32(Length(borrow priv_pem));
+    if n = 0 then return nil; end if;
+    bio := RawBioNewMemBufStr(CStr(priv_pem), CInt(n));
+    if bio = nil then return nil; end if;
+    pkey := RawPemReadBioPrivateKey(bio, nil, nil, nil);
+    _ := RawBioFree(bio);
+    return pkey;
+end LoadPrivatePem;
+
+function LoadPublicPem(borrow pub_pem: String) return Pointer is
+var
+    bio, pkey: Pointer;
+    n: Int32;
+begin
+    n := Int32(Length(borrow pub_pem));
+    if n = 0 then return nil; end if;
+    bio := RawBioNewMemBufStr(CStr(pub_pem), CInt(n));
+    if bio = nil then return nil; end if;
+    pkey := RawPemReadBioPubKey(bio, nil, nil, nil);
+    _ := RawBioFree(bio);
+    return pkey;
+end LoadPublicPem;
+
+function CryptoRsa2048KeyGenPem() return Result<PemKeyPair, String> is
+var
+    kctx, bld, params, pkey: Pointer;
+    out_r: Result<PemKeyPair, String>;
+begin
+    kctx := RawEvpPkeyCtxNewFromName(nil, "RSA", nil);
+    if kctx = nil then return Err("EVP_PKEY_CTX_new_from_name(RSA) failed"); end if;
+    if RawEvpPkeyKeygenInit(kctx) <> CInt(1) then
+        RawEvpPkeyCtxFree(kctx);
+        return Err("EVP_PKEY_keygen_init(RSA) failed");
+    end if;
+    bld := RawOsslParamBldNew();
+    _ := RawOsslParamBldPushUInt32(bld, "bits", CUInt(2048));
+    params := RawOsslParamBldToParam(bld);
+    RawOsslParamBldFree(bld);
+    _ := RawEvpPkeyCtxSetParams(kctx, params);
+    RawOsslParamFree(params);
+
+    pkey := nil;
+    if RawEvpPkeyKeygen(kctx, @pkey) <> CInt(1) then
+        RawEvpPkeyCtxFree(kctx);
+        return Err("EVP_PKEY_keygen(RSA) failed");
+    end if;
+    RawEvpPkeyCtxFree(kctx);
+    out_r := ExportPkeyToPemPair(pkey);
+    RawEvpPkeyFree(pkey);
+    return out_r;
+end CryptoRsa2048KeyGenPem;
+
+function CryptoEcP256KeyGenPem() return Result<PemKeyPair, String> is
+var
+    kctx, bld, params, pkey: Pointer;
+    out_r: Result<PemKeyPair, String>;
+begin
+    kctx := RawEvpPkeyCtxNewFromName(nil, "EC", nil);
+    if kctx = nil then return Err("EVP_PKEY_CTX_new_from_name(EC) failed"); end if;
+    if RawEvpPkeyKeygenInit(kctx) <> CInt(1) then
+        RawEvpPkeyCtxFree(kctx);
+        return Err("EVP_PKEY_keygen_init(EC) failed");
+    end if;
+    bld := RawOsslParamBldNew();
+    _ := RawOsslParamBldPushUtf8(bld, "group", "P-256", USize(5));
+    params := RawOsslParamBldToParam(bld);
+    RawOsslParamBldFree(bld);
+    _ := RawEvpPkeyCtxSetParams(kctx, params);
+    RawOsslParamFree(params);
+
+    pkey := nil;
+    if RawEvpPkeyKeygen(kctx, @pkey) <> CInt(1) then
+        RawEvpPkeyCtxFree(kctx);
+        return Err("EVP_PKEY_keygen(EC) failed");
+    end if;
+    RawEvpPkeyCtxFree(kctx);
+    out_r := ExportPkeyToPemPair(pkey);
+    RawEvpPkeyFree(pkey);
+    return out_r;
+end CryptoEcP256KeyGenPem;
+
+function SignSha256WithPkey(pkey: Pointer; borrow msg: array of UInt8) return Result<array of UInt8, String> is
+var
+    mctx, msg_ptr: Pointer;
+    dummy_m, sig_b: array of UInt8;
+    sig_len: USize;
+    nm: Int32;
+    ok: CInt;
+begin
+    mctx := RawEvpMdCtxNew();
+    if mctx = nil then return Err("EVP_MD_CTX_new failed"); end if;
+    if RawEvpDigestSignInit(mctx, nil, RawEvpSha256(), nil, pkey) <> CInt(1) then
+        RawEvpMdCtxFree(mctx);
+        return Err("EVP_DigestSignInit failed");
+    end if;
+    nm := Int32(Length(borrow msg));
+    if nm > 0 then
+        msg_ptr := @msg[0];
+    else
+        SetLength(dummy_m, 1);
+        dummy_m[0] := 0;
+        msg_ptr := @dummy_m[0];
+    end if;
+
+    sig_len := USize(0);
+    if RawEvpDigestSign(mctx, nil, @sig_len, msg_ptr, USize(nm)) <> CInt(1) then
+        RawEvpMdCtxFree(mctx);
+        return Err("EVP_DigestSign(size) failed");
+    end if;
+    SetLength(sig_b, Int32(sig_len));
+    ok := RawEvpDigestSign(mctx, @sig_b[0], @sig_len, msg_ptr, USize(nm));
+    RawEvpMdCtxFree(mctx);
+    if ok <> CInt(1) then
+        return Err("EVP_DigestSign failed");
+    end if;
+    SetLength(sig_b, Int32(sig_len));
+    return Ok(sig_b);
+end SignSha256WithPkey;
+
+function VerifySha256WithPkey(pkey: Pointer; borrow msg, sig: array of UInt8) return Bool is
+var
+    mctx, msg_ptr: Pointer;
+    dummy_m: array of UInt8;
+    nm, ns: Int32;
+    ok: CInt;
+begin
+    ns := Int32(Length(borrow sig));
+    if ns <= 0 then return false; end if;
+    mctx := RawEvpMdCtxNew();
+    if mctx = nil then return false; end if;
+    if RawEvpDigestVerifyInit(mctx, nil, RawEvpSha256(), nil, pkey) <> CInt(1) then
+        RawEvpMdCtxFree(mctx);
+        return false;
+    end if;
+    nm := Int32(Length(borrow msg));
+    if nm > 0 then
+        msg_ptr := @msg[0];
+    else
+        SetLength(dummy_m, 1);
+        dummy_m[0] := 0;
+        msg_ptr := @dummy_m[0];
+    end if;
+    ok := RawEvpDigestVerify(mctx, @sig[0], USize(ns), msg_ptr, USize(nm));
+    RawEvpMdCtxFree(mctx);
+    return ok = CInt(1);
+end VerifySha256WithPkey;
+
+function CryptoRsaSignSha256(borrow priv_pem: String; borrow msg: array of UInt8) return Result<array of UInt8, String> is
+var
+    pkey: Pointer;
+    r: Result<array of UInt8, String>;
+begin
+    pkey := LoadPrivatePem(borrow priv_pem);
+    if pkey = nil then return Err("Invalid RSA private PEM"); end if;
+    r := SignSha256WithPkey(pkey, borrow msg);
+    RawEvpPkeyFree(pkey);
+    return r;
+end CryptoRsaSignSha256;
+
+function CryptoRsaVerifySha256(borrow pub_pem: String; borrow msg, sig: array of UInt8) return Bool is
+var
+    pkey: Pointer;
+    ok: Bool;
+begin
+    pkey := LoadPublicPem(borrow pub_pem);
+    if pkey = nil then return false; end if;
+    ok := VerifySha256WithPkey(pkey, borrow msg, borrow sig);
+    RawEvpPkeyFree(pkey);
+    return ok;
+end CryptoRsaVerifySha256;
+
+function CryptoRsaVerifyJwkSha256(borrow n_b64u, e_b64u: String; borrow msg, sig: array of UInt8) return Bool is
+var
+    nr, er: Result<array of UInt8, String>;
+    bn_n, bn_e, bld, params, ctx, pkey: Pointer;
+    ok: Bool;
+begin
+    nr := Base64UrlDecodeBytes(borrow n_b64u);
+    er := Base64UrlDecodeBytes(borrow e_b64u);
+    if nr.is_err or er.is_err or (Int32(Length(borrow nr.value)) = 0) or (Int32(Length(borrow er.value)) = 0) then
+        return false;
+    end if;
+    bn_n := RawBnBin2bn(@nr.value[0], CInt(Length(borrow nr.value)), nil);
+    bn_e := RawBnBin2bn(@er.value[0], CInt(Length(borrow er.value)), nil);
+    if (bn_n = nil) or (bn_e = nil) then
+        if bn_n <> nil then RawBnFree(bn_n); end if;
+        if bn_e <> nil then RawBnFree(bn_e); end if;
+        return false;
+    end if;
+
+    bld := RawOsslParamBldNew();
+    _ := RawOsslParamBldPushBN(bld, "n", bn_n);
+    _ := RawOsslParamBldPushBN(bld, "e", bn_e);
+    params := RawOsslParamBldToParam(bld);
+    RawOsslParamBldFree(bld);
+    RawBnFree(bn_n);
+    RawBnFree(bn_e);
+
+    ctx := RawEvpPkeyCtxNewFromName(nil, "RSA", nil);
+    pkey := nil;
+    ok := false;
+    if (ctx <> nil) and (params <> nil) then
+        if (RawEvpPkeyFromdataInit(ctx) = CInt(1)) and
+           (RawEvpPkeyFromdata(ctx, @pkey, OSSL_PUBLIC_KEY_SEL_C, params) = CInt(1)) and
+           (pkey <> nil) then
+            ok := VerifySha256WithPkey(pkey, borrow msg, borrow sig);
+        end if;
+    end if;
+    if pkey <> nil then RawEvpPkeyFree(pkey); end if;
+    if ctx <> nil then RawEvpPkeyCtxFree(ctx); end if;
+    if params <> nil then RawOsslParamFree(params); end if;
+    return ok;
+end CryptoRsaVerifyJwkSha256;
+
+function BnParamToB64U(pkey: Pointer; key_name: CStr; pad_bytes: Int32) return Result<String, String> is
+var
+    bn: Pointer;
+    n_bytes: Int32;
+    buf: array of UInt8;
+begin
+    bn := nil;
+    if RawEvpPkeyGetBnParam(pkey, key_name, @bn) <> CInt(1) then
+        return Err("Missing BN param");
+    end if;
+    if pad_bytes > 0 then
+        n_bytes := pad_bytes;
+    else
+        n_bytes := (Int32(RawBnNumBits(bn)) + 7) div 8;
+        if n_bytes < 1 then n_bytes := 1; end if;
+    end if;
+    SetLength(buf, n_bytes);
+    if RawBnBn2binpad(bn, @buf[0], CInt(n_bytes)) < CInt(0) then
+        RawBnFree(bn);
+        return Err("BN_bn2binpad failed");
+    end if;
+    RawBnFree(bn);
+    return Ok(Base64UrlEncodeBytes(borrow buf));
+end BnParamToB64U;
+
+function CryptoRsaPublicPemToJwk(borrow pub_pem, kid: String) return Result<String, String> is
+var
+    pkey: Pointer;
+    nr, er: Result<String, String>;
+begin
+    pkey := LoadPublicPem(borrow pub_pem);
+    if pkey = nil then return Err("Invalid RSA public PEM"); end if;
+    nr := BnParamToB64U(pkey, "n", 0);
+    er := BnParamToB64U(pkey, "e", 0);
+    RawEvpPkeyFree(pkey);
+    if nr.is_err or er.is_err then return Err("Failed to read RSA JWK params"); end if;
+    return Ok("{\"kty\":\"RSA\",\"use\":\"sig\",\"alg\":\"RS256\",\"kid\":\"" + kid + "\",\"n\":\"" + nr.value + "\",\"e\":\"" + er.value + "\"}");
+end CryptoRsaPublicPemToJwk;
+
+function CryptoEcP256SignSha256Raw(borrow priv_pem: String; borrow msg: array of UInt8) return Result<array of UInt8, String> is
+var
+    pkey, p_in, esig, bn_r, bn_s: Pointer;
+    der_r: Result<array of UInt8, String>;
+    out_raw: array of UInt8;
+begin
+    pkey := LoadPrivatePem(borrow priv_pem);
+    if pkey = nil then return Err("Invalid EC P-256 private PEM"); end if;
+    der_r := SignSha256WithPkey(pkey, borrow msg);
+    RawEvpPkeyFree(pkey);
+    if der_r.is_err then return Err(der_r.error); end if;
+
+    p_in := @der_r.value[0];
+    esig := RawD2iEcdsaSig(nil, @p_in, CLong(Length(borrow der_r.value)));
+    if esig = nil then return Err("d2i_ECDSA_SIG failed"); end if;
+    bn_r := RawEcdsaSigGet0R(esig);
+    bn_s := RawEcdsaSigGet0S(esig);
+    SetLength(out_raw, 64);
+    _ := RawBnBn2binpad(bn_r, @out_raw[0], CInt(32));
+    _ := RawBnBn2binpad(bn_s, @out_raw[32], CInt(32));
+    RawEcdsaSigFree(esig);
+    return Ok(out_raw);
+end CryptoEcP256SignSha256Raw;
+
+function Raw64ToDerEcdsa(borrow raw_sig_64: array of UInt8) return Result<array of UInt8, String> is
+var
+    bn_r, bn_s, esig, p_out: Pointer;
+    der_len: CInt;
+    der_b: array of UInt8;
+begin
+    if Int32(Length(borrow raw_sig_64)) <> 64 then
+        return Err("ES256 raw signature must be 64 bytes");
+    end if;
+    bn_r := RawBnBin2bn(@raw_sig_64[0], CInt(32), nil);
+    bn_s := RawBnBin2bn(@raw_sig_64[32], CInt(32), nil);
+    esig := RawEcdsaSigNew();
+    if (bn_r = nil) or (bn_s = nil) or (esig = nil) then
+        if bn_r <> nil then RawBnFree(bn_r); end if;
+        if bn_s <> nil then RawBnFree(bn_s); end if;
+        if esig <> nil then RawEcdsaSigFree(esig); end if;
+        return Err("ECDSA_SIG allocation failed");
+    end if;
+    _ := RawEcdsaSigSet0(esig, bn_r, bn_s);
+    der_len := RawI2dEcdsaSig(esig, nil);
+    if der_len <= CInt(0) then
+        RawEcdsaSigFree(esig);
+        return Err("i2d_ECDSA_SIG failed");
+    end if;
+    SetLength(der_b, Int32(der_len));
+    p_out := @der_b[0];
+    _ := RawI2dEcdsaSig(esig, @p_out);
+    RawEcdsaSigFree(esig);
+    return Ok(der_b);
+end Raw64ToDerEcdsa;
+
+function CryptoEcP256VerifySha256Raw(borrow pub_pem: String; borrow msg, raw_sig_64: array of UInt8) return Bool is
+var
+    der_r: Result<array of UInt8, String>;
+    pkey: Pointer;
+    ok: Bool;
+begin
+    der_r := Raw64ToDerEcdsa(borrow raw_sig_64);
+    if der_r.is_err then return false; end if;
+    pkey := LoadPublicPem(borrow pub_pem);
+    if pkey = nil then return false; end if;
+    ok := VerifySha256WithPkey(pkey, borrow msg, borrow der_r.value);
+    RawEvpPkeyFree(pkey);
+    return ok;
+end CryptoEcP256VerifySha256Raw;
+
+function CryptoEcP256VerifyJwkSha256Raw(borrow x_b64u, y_b64u: String; borrow msg, raw_sig_64: array of UInt8) return Bool is
+var
+    xr, yr, der_r: Result<array of UInt8, String>;
+    uncomp: array of UInt8;
+    i: Int32;
+    bld, params, ctx, pkey: Pointer;
+    ok: Bool;
+begin
+    xr := Base64UrlDecodeBytes(borrow x_b64u);
+    yr := Base64UrlDecodeBytes(borrow y_b64u);
+    der_r := Raw64ToDerEcdsa(borrow raw_sig_64);
+    if xr.is_err or yr.is_err or der_r.is_err then return false; end if;
+    if (Int32(Length(borrow xr.value)) <> 32) or (Int32(Length(borrow yr.value)) <> 32) then
+        return false;
+    end if;
+
+    SetLength(uncomp, 65);
+    uncomp[0] := UInt8(4);
+    i := 0;
+    while i < 32 do
+        uncomp[1 + i] := xr.value[i];
+        uncomp[33 + i] := yr.value[i];
+        i := i + 1;
+    end while;
+
+    bld := RawOsslParamBldNew();
+    _ := RawOsslParamBldPushUtf8(bld, "group", "P-256", USize(5));
+    _ := RawOsslParamBldPushOctet(bld, "pub", @uncomp[0], USize(65));
+    params := RawOsslParamBldToParam(bld);
+    RawOsslParamBldFree(bld);
+
+    ctx := RawEvpPkeyCtxNewFromName(nil, "EC", nil);
+    pkey := nil;
+    ok := false;
+    if (ctx <> nil) and (params <> nil) then
+        if (RawEvpPkeyFromdataInit(ctx) = CInt(1)) and
+           (RawEvpPkeyFromdata(ctx, @pkey, OSSL_PUBLIC_KEY_SEL_C, params) = CInt(1)) and
+           (pkey <> nil) then
+            ok := VerifySha256WithPkey(pkey, borrow msg, borrow der_r.value);
+        end if;
+    end if;
+    if pkey <> nil then RawEvpPkeyFree(pkey); end if;
+    if ctx <> nil then RawEvpPkeyCtxFree(ctx); end if;
+    if params <> nil then RawOsslParamFree(params); end if;
+    return ok;
+end CryptoEcP256VerifyJwkSha256Raw;
+
+function CryptoEcP256PublicPemToJwk(borrow pub_pem, kid: String) return Result<String, String> is
+var
+    pkey: Pointer;
+    xr, yr: Result<String, String>;
+begin
+    pkey := LoadPublicPem(borrow pub_pem);
+    if pkey = nil then return Err("Invalid EC public PEM"); end if;
+    xr := BnParamToB64U(pkey, "qx", 32);
+    yr := BnParamToB64U(pkey, "qy", 32);
+    RawEvpPkeyFree(pkey);
+    if xr.is_err or yr.is_err then return Err("Failed to read EC JWK params"); end if;
+    return Ok("{\"kty\":\"EC\",\"crv\":\"P-256\",\"use\":\"sig\",\"alg\":\"ES256\",\"kid\":\"" + kid + "\",\"x\":\"" + xr.value + "\",\"y\":\"" + yr.value + "\"}");
+end CryptoEcP256PublicPemToJwk;
+
+end ZephyrCrypto.
