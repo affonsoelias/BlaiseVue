@@ -1,0 +1,132 @@
+name: Zephyr CI (Linux, macOS & Windows)
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'vendor/zephyr/**'
+      - '.github/workflows/zephyr-ci.yml'
+  pull_request:
+    branches: [ main ]
+    paths:
+      - 'vendor/zephyr/**'
+      - '.github/workflows/zephyr-ci.yml'
+  workflow_dispatch:
+
+jobs:
+  zephyr-test-matrix:
+    name: Zephyr (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+
+    steps:
+      - name: Checkout BlaiseVue
+        uses: actions/checkout@v4
+
+      - name: Checkout DelSafe compiler
+        uses: actions/checkout@v4
+        with:
+          repository: affonsoelias/DelSafe
+          path: _delsafe
+
+      - name: Install dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fpc gcc build-essential pkg-config libsqlite3-dev libssl-dev libpq-dev
+
+      - name: Install dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install fpc pkg-config sqlite openssl@3 libpq
+          OSSL_PC="$(brew --prefix openssl@3)/lib/pkgconfig"
+          SQL_PC="$(brew --prefix sqlite)/lib/pkgconfig"
+          PG_PC="$(brew --prefix libpq)/lib/pkgconfig"
+          OSSL_LIB="$(brew --prefix openssl@3)/lib"
+          SQL_LIB="$(brew --prefix sqlite)/lib"
+          echo "PKG_CONFIG_PATH=${OSSL_PC}:${SQL_PC}:${PG_PC}:${PKG_CONFIG_PATH:-}" >> "$GITHUB_ENV"
+          echo "LIBRARY_PATH=${OSSL_LIB}:${SQL_LIB}:${LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+          echo "DYLD_LIBRARY_PATH=${OSSL_LIB}:${SQL_LIB}:${DYLD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+
+      - name: Install dependencies (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command fpc -ErrorAction SilentlyContinue)) {
+            $installed = $false
+            for ($attempt = 1; $attempt -le 3; $attempt++) {
+              choco install lazarus -y --no-progress
+              if ($LASTEXITCODE -eq 0) { $installed = $true; break }
+              if ($attempt -lt 3) { Start-Sleep -Seconds 10 }
+            }
+            if (-not $installed) { exit 1 }
+            $fpcDir = Get-ChildItem "C:\lazarus\fpc" -Recurse -Filter "fpc.exe" -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty DirectoryName
+            if ($fpcDir) { "$fpcDir" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append }
+          }
+          if (Test-Path "C:\msys64\usr\bin\pacman.exe") {
+            & C:\msys64\usr\bin\pacman.exe -Sy --noconfirm --needed mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-pkgconf mingw-w64-ucrt-x86_64-sqlite3 mingw-w64-ucrt-x86_64-openssl mingw-w64-ucrt-x86_64-postgresql
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            "C:\msys64\ucrt64\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          }
+
+      - name: Build delsafec (Linux / macOS)
+        if: runner.os != 'Windows'
+        run: |
+          cd _delsafe
+          mkdir -p bin build
+          fpc -MObjFPC -Sc -O2 -FEbin -FUbuild -Fucompiler/src compiler/delsafec.lpr
+          echo "${PWD}/bin" >> "$GITHUB_PATH"
+
+      - name: Build delsafec (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Push-Location _delsafe
+          try {
+            New-Item -ItemType Directory -Force -Path bin, build | Out-Null
+            fpc -MObjFPC -Sc -O2 -FEbin -FUbuild -Fucompiler/src compiler\delsafec.lpr
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            (Resolve-Path "bin").Path | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          } finally {
+            Pop-Location
+          }
+
+      - name: Run Zephyr tests & differential parity (Linux / macOS)
+        if: runner.os != 'Windows'
+        run: |
+          cd vendor/zephyr
+          delsafec --version
+          delsafec --doctor
+          delsafec test --target=all
+          delsafec test --diff
+          delsafec build --backend=pascal -o bin/zephyr_demo_pas
+          ./bin/zephyr_demo_pas --self-test
+          delsafec build --release -o bin/zephyr_demo_rel
+          ./bin/zephyr_demo_rel --self-test
+
+      - name: Run Zephyr tests & differential parity (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Push-Location vendor\zephyr
+          try {
+            delsafec --version
+            delsafec --doctor
+            delsafec test --target=all
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            delsafec test --diff
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            delsafec build --backend=pascal -o bin\zephyr_demo_pas.exe
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            .\bin\zephyr_demo_pas.exe --self-test
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            delsafec build --release
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            .\bin\zephyr_demo.exe --self-test
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Pop-Location
+          }

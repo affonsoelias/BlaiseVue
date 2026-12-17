@@ -33,9 +33,11 @@ function CryptoHmacSha256Hex(borrow key, msg: String) return Result<String, Stri
 function CryptoHmacSha512Hex(borrow key, msg: String) return Result<String, String>;
 
 function CryptoPbkdf2Sha256(borrow password: String; borrow salt: array of UInt8; iterations, dk_len: Int32) return Result<array of UInt8, String>;
+function CryptoHasArgon2id() return Bool;
 function CryptoArgon2idDerive(borrow password: String; borrow salt: array of UInt8; t_cost, mem_kib, lanes, dk_len: Int32) return Result<array of UInt8, String>;
 function CryptoArgon2idHash(borrow password: String; t_cost, mem_kib, lanes: Int32) return Result<String, String>;
 function CryptoPbkdf2Hash(borrow password: String; iterations: Int32) return Result<String, String>;
+function CryptoHashPasswordBest(borrow password: String) return Result<String, String>;
 function CryptoVerifyPassword(borrow password, phc_hash: String) return Bool;
 
 function CryptoAeadEncrypt(borrow alg: String; borrow key, nonce, aad, plaintext: array of UInt8) return Result<array of UInt8, String>;
@@ -642,6 +644,18 @@ begin
     return Ok(out_buf);
 end CryptoPbkdf2Sha256;
 
+function CryptoHasArgon2id() return Bool is
+var
+    kdf: Pointer;
+begin
+    kdf := RawEvpKdfFetch(nil, "ARGON2ID", nil);
+    if kdf = nil then
+        return false;
+    end if;
+    RawEvpKdfFree(kdf);
+    return true;
+end CryptoHasArgon2id;
+
 function CryptoArgon2idDerive(borrow password: String; borrow salt: array of UInt8; t_cost, mem_kib, lanes, dk_len: Int32) return Result<array of UInt8, String> is
 var
     kdf, ctx, bld, params: Pointer;
@@ -738,6 +752,14 @@ begin
         "$" + Base64UrlEncodeBytes(borrow salt_r.value) + "$" + Base64UrlEncodeBytes(borrow dk_r.value)
     );
 end CryptoPbkdf2Hash;
+
+function CryptoHashPasswordBest(borrow password: String) return Result<String, String> is
+begin
+    if CryptoHasArgon2id() then
+        return CryptoArgon2idHash(borrow password, 2, 16384, 1);
+    end if;
+    return CryptoPbkdf2Hash(borrow password, 310000);
+end CryptoHashPasswordBest;
 
 function ParsePhcKVInt(borrow seg, key: String) return Option<Int32> is
 var

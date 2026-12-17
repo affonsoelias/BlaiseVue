@@ -168,3 +168,13 @@ server-zephyr/
 | `bv zephyr deploy` | `[--zip] [--port <p>] [--out <dir>]` | Builds `dist/` + release binary into `deploy/server-zephyr/` |
 | `bv zephyr status` | - | Displays SDK, `delsafec`, binary, and port status |
 | `bv zephyr remove` | `[-y\|--yes]` | Safely removes `server-zephyr/`, `bin/server-zephyr/`, and `deploy/server-zephyr/` |
+
+---
+
+## 6. Zephyr Complete Course & Module Guides (`vendor/zephyr/doc/`)
+
+Zephyr ships with its own dedicated documentation hub and **12-module Zero-to-Production course** written in the exact same step-by-step style as the BlaiseVue Course:
+
+- 👉 **[Zephyr Documentation Hub](../../vendor/zephyr/doc/README.md)**
+- 🎓 **[Zephyr Complete Course (12 Modules)](../../vendor/zephyr/doc/Course/README.md)** — Covers HTTP/1.1 routing & groups, onion middleware, WebSockets & SSE, worker pools & reverse-proxy hardening, SQLite3 & PostgreSQL (`libpq`) Query Builder, fluent ORM & 1-line Auto-REST, interface-based SOA + JSON-RPC 2.0 / binary `ZRPC` + OpenAPI 3.1 / Swagger UI, audited OpenSSL 4.1 cryptography (`ZephyrCrypto`), enterprise JWT/JWKS/OIDC/RBAC/CSRF/audit chains (`ZephyrAuth`), and zero-socket testing (`ZephyrTestClient` + `--diff`).
+- 🗺️ **[Zephyr Roadmap](../../vendor/zephyr/ROADMAP.md)** · **[Zephyr Changelog](../../vendor/zephyr/CHANGELOG.md)**

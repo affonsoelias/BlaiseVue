@@ -83,6 +83,7 @@ Once you finish the course (or whenever your project needs these capabilities), 
 - **Building & Publishing Reusable Libraries:** [48. Library Scaffolding & Packager](../Documentation/48-library-distribution-packager.md)
 - **Using & Publishing npm Packages (JS/TS, Pascal & DelSafe):** [63. Bidirectional npm Integration](../Documentation/63-npm-integration.md)
 - **DelSafe Safe-Pascal Components & Zephyr Backend:** [59. DelSafe Integration & Zephyr](../Documentation/59-delsafe-integration-and-zephyr-backend.md)
+- **Zephyr Native Backend Course (12 Modules — Routing, ORM, SOA, Crypto & RBAC):** [Zephyr Complete Course](../../vendor/zephyr/doc/Course/README.md) · [Zephyr Documentation Hub](../../vendor/zephyr/doc/README.md)
 - **PWA, Micro-Frontends & Edge Computing:** [60. PWA](../Documentation/60-pwa-and-offline-sync.md) · [61. Module Federation](../Documentation/61-micro-frontends-module-federation.md) · [62. BlaiseEdge](../Documentation/62-serverless-edge-blaiseedge.md)
 
 ---

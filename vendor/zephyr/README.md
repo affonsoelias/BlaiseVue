@@ -8,13 +8,27 @@ vendor/zephyr/
 ├── delsafe.json              # DelSafe project manifest (backend, entry, paths.delsafe -> ["src"])
 ├── .gitignore
 ├── README.md
+├── doc/
+│   ├── README.md             # Zephyr Documentation Hub
+│   └── Course/               # Complete 12-Module Zero-to-Production Zephyr Course
 ├── ROADMAP.md                # Evolution plan (v0.1.0 -> v1.0.0: Horse DX + mORMot 2 power)
 ├── CHANGELOG.md              # Release history for Zephyr
 ├── src/
-│   ├── zephyr.dels          # Core server, declarative routing & HTTP/1.1 Keep-Alive + WS loop
-│   ├── zephyr_http.dels     # Zero-dependency HTTP/1.1 parser & response serializer
-│   ├── zephyr_security.dels # RateLimiter (IP/Token), path traversal guard, CORS & OWASP headers
-│   └── zephyr_ws.dels       # Pure DelSafe RFC 3174 SHA-1, RFC 4648 Base64 & RFC 6455 WS frames
+│   ├── zephyr.dels           # Core server, worker pool, graceful shutdown, router/groups & HTTP/WS loop
+│   ├── zephyr_http.dels      # HTTP/1.1 parser, multipart/query/negotiation, range downloads & SSE
+│   ├── zephyr_router.dels    # Segmented dynamic router (:params, :opt?, *wildcard, 405 Method Not Allowed)
+│   ├── zephyr_compress.dels  # Pure DelSafe RFC 1952 gzip & RFC 1950 deflate compression
+│   ├── zephyr_security.dels  # RateLimiter, CIDR TrustedProxy, JSON depth guard, traversal guard & OWASP headers
+│   ├── zephyr_ws.dels        # RFC 6455 text & binary WebSockets, fragmentation, Ping/Pong & WsHub rooms
+│   ├── zephyr_db.dels        # Dialect-agnostic QueryBuilder (? / $1..$N) & DB value/row primitives
+│   ├── zephyr_sqlite.dels    # Native SQLite3 driver (extern c "sqlite3"), SAVEPOINTs & SqlitePool
+│   ├── zephyr_pg.dels        # Native PostgreSQL driver (extern c "libpq"), SAVEPOINTs & PgPool
+│   ├── zephyr_orm.dels       # Fluent OrmSchema, schema diffing, migrations, optimistic locking & AutoRestSqlite
+│   ├── zephyr_pg_orm.dels    # PostgreSQL parity for AutoMigratePostgres, migrations, CRUD & AutoRestPostgres
+│   ├── zephyr_soa.dels       # Interface-based SOA, JSON-RPC 2.0/BVRpc, binary ZRPC, WS callbacks & client codegen
+│   ├── zephyr_open_api.dels  # Unified OpenAPI 3.1 spec (/openapi.json) & built-in Swagger UI (/docs)
+│   ├── zephyr_crypto.dels    # Audited OpenSSL 4.1 (libcrypto) FFI: Argon2id, AEAD GCM/ChaCha20, Ed25519/RSA/ECDSA
+│   └── zephyr_auth.dels      # Enterprise JWT (HS/RS/ES/EdDSA), JWKS/OIDC, API keys, RBAC, CSRF, lockout & audit chain
 ├── tests/
 │   └── zephyr_test.dels     # Dual-backend unit test suite (delsafec test --target=all)
 └── examples/
@@ -43,5 +57,7 @@ vendor/zephyr/
   ```
 
 ## Documentation
+- **[📚 Zephyr Documentation Hub](doc/README.md)** — Central entry point for learning Zephyr and finding module guides.
+- **[🎓 Zephyr Complete Course (Zero to Production)](doc/Course/README.md)** — 12 beginner-friendly, hands-on modules covering routing, WebSockets, SQLite3/PostgreSQL ORM, SOA/RPC + Swagger UI, OpenSSL cryptography, and Enterprise RBAC.
 - **[ROADMAP.md](ROADMAP.md)** — Detailed milestone plan from `v0.1.0` to `v1.0.0` (combining Horse-style simplicity with full mORMot 2 enterprise capabilities).
 - **[CHANGELOG.md](CHANGELOG.md)** — Version history and release notes for Zephyr.

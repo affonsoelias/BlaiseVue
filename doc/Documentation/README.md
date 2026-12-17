@@ -52,7 +52,7 @@ BlaiseVue delivers full-stack mORMot 2 and DelSafe/Zephyr integration, native mo
 > - **First BlaiseVue app:** [02. Installation](02-installation.md) → [04. `.bv` Format](04-bv-format.md) → [08. Components](08-components.md)
 > - **Styling without CSS conflicts (`<style scoped>` vs `<style>`):** [04. `.bv` Format](04-bv-format.md#css-styling-global-vs-scoped-styles) & [08. Components](08-components.md)
 > - **Reusable library / publishing to npm:** [48. Library Packager](48-library-distribution-packager.md) → [63. Bidirectional npm Integration](63-npm-integration.md)
-> - **Using DelSafe (`.dels`) + Pascal together:** [59. DelSafe Integration & Zephyr](59-delsafe-integration-and-zephyr-backend.md)
+> - **Using DelSafe (`.dels`) + Pascal together:** [59. DelSafe Integration & Zephyr](59-delsafe-integration-and-zephyr-backend.md) → [Zephyr 12-Module Course](../../vendor/zephyr/doc/Course/README.md)
 > - **Running automated tests (`bv test`):** [19. Automated Unit & Integration Testing](19-unit-testing.md)
 
 
@@ -102,6 +102,7 @@ BlaiseVue delivers full-stack mORMot 2 and DelSafe/Zephyr integration, native mo
 43. [43. End-to-End Type-Safe Pascal RPC with mORMot 2](43-typesafe-rpc-mormot.md) — Shared Pascal service contracts, automated proxy scaffolding (`bv mormot rpc`), and compile-time API validation.
 46. [46. Multi-Database ORM & Relational Master-Detail CRUD](46-relational-master-detail-crud.md) — Pluggable database engines (SQLite, Postgres, MySQL, Firebird), foreign key mapping, and parent-child dual-grid CRUD scaffolding (`bv mormot crud`).
 59. [59. DelSafe Integration & Zephyr Native Backend](59-delsafe-integration-and-zephyr-backend.md) — `<script lang="delsafe">` SFCs, DelSafe + Object Pascal interop in `src/services/`, native `.test.dels` testing, and `bv zephyr` server (`server-zephyr/`).
+- **Zephyr Dedicated Documentation & Course (`vendor/zephyr/doc/`):** [Zephyr Docs Hub](../../vendor/zephyr/doc/README.md) · [Zephyr Complete Course (12 Modules)](../../vendor/zephyr/doc/Course/README.md) · [Zephyr Roadmap](../../vendor/zephyr/ROADMAP.md)
 
 ### 📱 6. Universal Multiplatform (PWA, Mobile, Desktop, Federation & Edge)
 35. [35. Hybrid Mobile Platform & Capacitor (bv capacitor / bv mobile)](35-mobile-capacitor.md) — Native Android APK builds, emulator management, and responsive 12-column mobile layout.

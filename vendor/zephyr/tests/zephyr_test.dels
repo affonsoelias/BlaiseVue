@@ -1297,10 +1297,15 @@ begin
     Assert(CryptoConstantTimeEqualStr("token-alpha-123", "token-alpha-123"));
     Assert(not CryptoConstantTimeEqualStr("token-alpha-123", "token-alpha-124"));
 
-    phc_arg2 := CryptoArgon2idHash("P@ssw0rd-v060!", 2, 1024, 1);
-    Assert(phc_arg2.is_ok and StartsWith(phc_arg2.value, "$argon2id$v=19$"));
-    Assert(CryptoVerifyPassword("P@ssw0rd-v060!", borrow phc_arg2.value));
-    Assert(not CryptoVerifyPassword("wrong-pass", borrow phc_arg2.value));
+    if CryptoHasArgon2id() then
+        phc_arg2 := CryptoArgon2idHash("P@ssw0rd-v060!", 2, 1024, 1);
+        Assert(phc_arg2.is_ok and StartsWith(phc_arg2.value, "$argon2id$v=19$"));
+        Assert(CryptoVerifyPassword("P@ssw0rd-v060!", borrow phc_arg2.value));
+        Assert(not CryptoVerifyPassword("wrong-pass", borrow phc_arg2.value));
+    end if;
+
+    phc_arg2 := CryptoHashPasswordBest("P@ssw0rd-v060!");
+    Assert(phc_arg2.is_ok and CryptoVerifyPassword("P@ssw0rd-v060!", borrow phc_arg2.value));
 
     phc_pbkdf := CryptoPbkdf2Hash("P@ssw0rd-v060!", 10000);
     Assert(phc_pbkdf.is_ok and StartsWith(phc_pbkdf.value, "$pbkdf2-sha256$i=10000$"));

@@ -12,6 +12,7 @@ Welcome to the **BlaiseVue** documentation! Choose the learning path that best f
 | :--- | :--- | :--- |
 | **New to BlaiseVue or Web Dev** | 👉 **[Complete Course (Zero to Ninja)](Course/README.md)** | 29 step-by-step lessons with analogies, everyday examples, and hands-on exercises. |
 | **Building an app or library** | 📖 **[Technical Reference Manuals](Documentation/README.md)** | 64 focused guides covering `.bv` components, reactivity, npm, DelSafe, tests, mobile, desktop, and backends. |
+| **Learning the Zephyr DelSafe backend** | ⚡ **[Zephyr Docs & 12-Module Course](../vendor/zephyr/doc/README.md)** | Complete step-by-step backend curriculum covering routing, WebSockets, SQLite3/PostgreSQL ORM, SOA/RPC, OpenSSL crypto & RBAC. |
 | **Curious about compiler/runtime internals** | 🏛️ **[Core Architecture & Internals](Architecture/README.md)** | How the `.bv` transpiler, AST evaluator (`bv.fastEval`), reactive proxy, and scoped CSS engine work under the hood. |
 
 ---
@@ -37,6 +38,6 @@ Welcome to the **BlaiseVue** documentation! Choose the learning path that best f
 - **Complete `.bv` syntax (`props:`, `data:`, `<style scoped>`, `:deep`):** [04. `.bv` Format](Documentation/04-bv-format.md) · [08. Components](Documentation/08-components.md)
 - **Creating & publishing reusable libraries:** [48. Library Scaffolding & Packager](Documentation/48-library-distribution-packager.md)
 - **Using & publishing npm packages (Pascal, DelSafe, JS/TS):** [63. Bidirectional npm Integration](Documentation/63-npm-integration.md)
-- **DelSafe language & Zephyr backend:** [59. DelSafe & Zephyr Guide](Documentation/59-delsafe-integration-and-zephyr-backend.md)
+- **DelSafe language & Zephyr backend:** [59. DelSafe & Zephyr Guide](Documentation/59-delsafe-integration-and-zephyr-backend.md) · [Zephyr Course (12 Modules)](../vendor/zephyr/doc/Course/README.md) · [Zephyr Docs Hub](../vendor/zephyr/doc/README.md)
 - **Writing & running tests (`bv test`):** [19. Automated Testing](Documentation/19-unit-testing.md)
 - **CLI command cheat-sheet:** [03. BlaiseCLI Technical Manual](Documentation/03-cli.md)
