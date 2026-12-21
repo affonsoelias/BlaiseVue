@@ -1358,7 +1358,7 @@ end MiddlewareCompression;
 
 function MiddlewareBodyLimit(max_bytes: Int32) return MiddlewareFunc is
 begin
-    return fn(req: Request; next: NextFn) return Response
+    return fn(req: Request; next: NextFn) return Response is
     begin
         if (Int32(Length(borrow req.body)) > max_bytes) or (req.content_length > max_bytes) then
             return PayloadTooLarge("Request body exceeds configured limit");

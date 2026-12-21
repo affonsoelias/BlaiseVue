@@ -283,17 +283,17 @@ function SqlColumnType(dialect: DbDialect; ft: OrmFieldType) return String is
 begin
     if dialect = DbDialect.Postgres then
         match ft do
-            OrmFieldType.OrmText => return "TEXT";
-            OrmFieldType.OrmInt => return "BIGINT";
-            OrmFieldType.OrmFloat => return "DOUBLE PRECISION";
-            OrmFieldType.OrmBool => return "BOOLEAN";
+            OrmFieldType.OrmText: return "TEXT";
+            OrmFieldType.OrmInt: return "BIGINT";
+            OrmFieldType.OrmFloat: return "DOUBLE PRECISION";
+            OrmFieldType.OrmBool: return "BOOLEAN";
         end match;
     end if;
     match ft do
-        OrmFieldType.OrmText => return "TEXT";
-        OrmFieldType.OrmInt => return "INTEGER";
-        OrmFieldType.OrmFloat => return "REAL";
-        OrmFieldType.OrmBool => return "INTEGER";
+        OrmFieldType.OrmText: return "TEXT";
+        OrmFieldType.OrmInt: return "INTEGER";
+        OrmFieldType.OrmFloat: return "REAL";
+        OrmFieldType.OrmBool: return "INTEGER";
     end match;
 end SqlColumnType;
 
@@ -1403,10 +1403,10 @@ begin
             props := props + ",";
         end if;
         match schema.columns[i].field_type do
-            OrmFieldType.OrmInt => jtype := "integer";
-            OrmFieldType.OrmFloat => jtype := "number";
-            OrmFieldType.OrmBool => jtype := "boolean";
-            OrmFieldType.OrmText => jtype := "string";
+            OrmFieldType.OrmInt: jtype := "integer";
+            OrmFieldType.OrmFloat: jtype := "number";
+            OrmFieldType.OrmBool: jtype := "boolean";
+            OrmFieldType.OrmText: jtype := "string";
         end match;
         props := props + "\"" + schema.columns[i].col_name + "\":{\"type\":\"" + jtype + "\"}";
         i := i + 1;

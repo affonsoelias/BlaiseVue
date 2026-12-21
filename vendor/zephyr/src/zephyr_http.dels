@@ -31,28 +31,28 @@ function ParseContentLengthFromHeaders(borrow headers_raw: String) return Int32;
 function ParseConnectionKeepAlive(borrow version: String; borrow headers_raw: String) return Bool;
 function ReasonPhrase(status_code: Int32) return String;
 function FormatHttpHeaders(
-    status_code: Int32;
-    borrow content_type: String;
-    content_len: Int64;
-    borrow extra_headers: String;
-    borrow sec_cors_headers: String;
-    keep_alive: Bool
+status_code: Int32;
+borrow content_type: String;
+content_len: Int64;
+borrow extra_headers: String;
+borrow sec_cors_headers: String;
+keep_alive: Bool
 ) return String;
 function FormatHttpResponse(
-    status_code: Int32;
-    borrow content_type: String;
-    borrow body: String;
-    borrow extra_headers: String;
-    borrow sec_cors_headers: String;
-    keep_alive: Bool
+status_code: Int32;
+borrow content_type: String;
+borrow body: String;
+borrow extra_headers: String;
+borrow sec_cors_headers: String;
+keep_alive: Bool
 ) return String;
 
 function ParseCookieValue(borrow cookie_header, cookie_name: String) return String;
 function BuildSetCookieHeader(
-    borrow name, val, path: String;
-    max_age_sec: Int32;
-    http_only, secure: Bool;
-    borrow same_site: String
+borrow name, val, path: String;
+max_age_sec: Int32;
+http_only, secure: Bool;
+borrow same_site: String
 ) return String;
 function NegotiateAccept(borrow accept_hdr: String; borrow supported: array of String) return String;
 function ParseByteRangeHeader(borrow range_hdr: String; total_len: Int64) return Result<ByteRange, String>;
@@ -136,43 +136,43 @@ end ParseConnectionKeepAlive;
 function ReasonPhrase(status_code: Int32) return String is
 begin
     match status_code do
-        101 => return "Switching Protocols";
-        200 => return "OK";
-        201 => return "Created";
-        204 => return "No Content";
-        206 => return "Partial Content";
-        301 => return "Moved Permanently";
-        302 => return "Found";
-        304 => return "Not Modified";
-        307 => return "Temporary Redirect";
-        308 => return "Permanent Redirect";
-        400 => return "Bad Request";
-        401 => return "Unauthorized";
-        403 => return "Forbidden";
-        404 => return "Not Found";
-        405 => return "Method Not Allowed";
-        406 => return "Not Acceptable";
-        409 => return "Conflict";
-        413 => return "Payload Too Large";
-        415 => return "Unsupported Media Type";
-        416 => return "Range Not Satisfiable";
-        422 => return "Unprocessable Entity";
-        429 => return "Too Many Requests";
-        431 => return "Request Header Fields Too Large";
-        500 => return "Internal Server Error";
-        501 => return "Not Implemented";
-        503 => return "Service Unavailable";
-        _ => return "OK";
+        101: return "Switching Protocols";
+        200: return "OK";
+        201: return "Created";
+        204: return "No Content";
+        206: return "Partial Content";
+        301: return "Moved Permanently";
+        302: return "Found";
+        304: return "Not Modified";
+        307: return "Temporary Redirect";
+        308: return "Permanent Redirect";
+        400: return "Bad Request";
+        401: return "Unauthorized";
+        403: return "Forbidden";
+        404: return "Not Found";
+        405: return "Method Not Allowed";
+        406: return "Not Acceptable";
+        409: return "Conflict";
+        413: return "Payload Too Large";
+        415: return "Unsupported Media Type";
+        416: return "Range Not Satisfiable";
+        422: return "Unprocessable Entity";
+        429: return "Too Many Requests";
+        431: return "Request Header Fields Too Large";
+        500: return "Internal Server Error";
+        501: return "Not Implemented";
+        503: return "Service Unavailable";
+        _: return "OK";
     end match;
 end ReasonPhrase;
 
 function FormatHttpHeaders(
-    status_code: Int32;
-    borrow content_type: String;
-    content_len: Int64;
-    borrow extra_headers: String;
-    borrow sec_cors_headers: String;
-    keep_alive: Bool
+status_code: Int32;
+borrow content_type: String;
+content_len: Int64;
+borrow extra_headers: String;
+borrow sec_cors_headers: String;
+keep_alive: Bool
 ) return String is
 var
     res, conn_hdr: String;
@@ -203,12 +203,12 @@ begin
 end FormatHttpHeaders;
 
 function FormatHttpResponse(
-    status_code: Int32;
-    borrow content_type: String;
-    borrow body: String;
-    borrow extra_headers: String;
-    borrow sec_cors_headers: String;
-    keep_alive: Bool
+status_code: Int32;
+borrow content_type: String;
+borrow body: String;
+borrow extra_headers: String;
+borrow sec_cors_headers: String;
+keep_alive: Bool
 ) return String is
 var
     hdrs: String;
@@ -251,10 +251,10 @@ begin
 end ParseCookieValue;
 
 function BuildSetCookieHeader(
-    borrow name, val, path: String;
-    max_age_sec: Int32;
-    http_only, secure: Bool;
-    borrow same_site: String
+borrow name, val, path: String;
+max_age_sec: Int32;
+http_only, secure: Bool;
+borrow same_site: String
 ) return String is
 var
     line, clean_path, clean_ss: String;
@@ -574,10 +574,10 @@ begin
 
         if Length(borrow part_name) > 0 then
             out_parts.Push(MultipartPart(
-                name: part_name,
-                filename: file_name,
-                content_type: part_ct,
-                data: part_body
+            name: part_name,
+            filename: file_name,
+            content_type: part_ct,
+            data: part_body
             ));
         end if;
         i := i + 1;
@@ -633,3 +633,4 @@ begin
 end FormatSseBatch;
 
 end ZephyrHttp.
+

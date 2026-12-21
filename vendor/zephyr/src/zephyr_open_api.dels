@@ -168,10 +168,10 @@ begin
         while j < n_col do
             if j > 0 then props_s := props_s + ","; end if;
             match r_res.schema.columns[j].field_type do
-                OrmFieldType.OrmInt => jtype := "integer";
-                OrmFieldType.OrmFloat => jtype := "number";
-                OrmFieldType.OrmBool => jtype := "boolean";
-                OrmFieldType.OrmText => jtype := "string";
+                OrmFieldType.OrmInt: jtype := "integer";
+                OrmFieldType.OrmFloat: jtype := "number";
+                OrmFieldType.OrmBool: jtype := "boolean";
+                OrmFieldType.OrmText: jtype := "string";
             end match;
             props_s := props_s + "\"" + SoaJsonEscape(borrow r_res.schema.columns[j].col_name) + "\":{\"type\":\"" + jtype + "\"}";
             j := j + 1;
