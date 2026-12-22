@@ -97,14 +97,15 @@ jobs:
       - name: Run Zephyr tests & differential parity (Linux / macOS)
         if: runner.os != 'Windows'
         run: |
+          DELSAFEC_BIN="${GITHUB_WORKSPACE}/_delsafe/bin/delsafec"
           cd vendor/zephyr
-          delsafec --version
-          delsafec --doctor
-          delsafec test --target=all
-          delsafec test --diff
-          delsafec build --backend=pascal -o bin/zephyr_demo_pas
+          "${DELSAFEC_BIN}" --version
+          "${DELSAFEC_BIN}" --doctor
+          "${DELSAFEC_BIN}" test --target=all
+          "${DELSAFEC_BIN}" test --diff
+          "${DELSAFEC_BIN}" build --backend=pascal -o bin/zephyr_demo_pas
           ./bin/zephyr_demo_pas --self-test
-          delsafec build --release -o bin/zephyr_demo_rel
+          "${DELSAFEC_BIN}" build --release -o bin/zephyr_demo_rel
           ./bin/zephyr_demo_rel --self-test
 
       - name: Run Zephyr tests & differential parity (Windows)

@@ -1,0 +1,768 @@
+module ZephyrCache;
+
+import Sync;
+import Bytes;
+
+interface
+
+type
+    CacheEntry = record
+        key: String;
+        val: String;
+        tags_csv: String;
+        expires_epoch: Int64;
+        last_used_seq: Int64;
+        hits: Int64;
+    end record;
+
+    CacheStripe = record
+        lock: Sync.Mutex;
+        entries: array of CacheEntry;
+        max_entries: Int32;
+        seq_counter: Int64;
+        hits: Int64;
+        misses: Int64;
+        evictions: Int64;
+        expirations: Int64;
+    end record;
+
+    ZephyrCache = record
+        stripes: array of CacheStripe;
+        num_stripes: Int32;
+        max_entries: Int32;
+    end record;
+
+    [derive(JSON, Equals)]
+    CacheStatsInfo = record
+        entries: Int32;
+        stripes: Int32;
+        hits: Int64;
+        misses: Int64;
+        evictions: Int64;
+        expirations: Int64;
+    end record;
+
+    RespValueKind = enum
+        RespSimple,
+        RespError,
+        RespInt,
+        RespBulk,
+        RespNull,
+        RespArray
+    end enum;
+
+    RespItem = record
+        kind: RespValueKind;
+        str_val: String;
+        int_val: Int64;
+    end record;
+
+    RespValue = record
+        kind: RespValueKind;
+        str_val: String;
+        int_val: Int64;
+        items: array of RespItem;
+    end record;
+
+    RedisClient = record
+        fd: Int32;
+        host: String;
+        port: Int32;
+        connected: Bool;
+    end record;
+
+function NewZephyrCache(max_entries, num_stripes: Int32) return ZephyrCache;
+procedure DestroyZephyrCache(mut borrow c: ZephyrCache);
+procedure CacheSet(mut borrow c: ZephyrCache; borrow key, val: String; ttl_secs: Int64; borrow tags_csv: String; now_epoch: Int64);
+function CacheGet(mut borrow c: ZephyrCache; borrow key: String; now_epoch: Int64) return Option<String>;
+function CacheHas(mut borrow c: ZephyrCache; borrow key: String; now_epoch: Int64) return Bool;
+function CacheDelete(mut borrow c: ZephyrCache; borrow key: String) return Bool;
+function CacheInvalidateTag(mut borrow c: ZephyrCache; borrow tag: String; now_epoch: Int64) return Int32;
+function CachePurgeExpired(mut borrow c: ZephyrCache; now_epoch: Int64) return Int32;
+function CacheStats(mut borrow c: ZephyrCache) return CacheStatsInfo;
+
+function RespEncodeCmd(borrow args: array of String) return String;
+function RespDecodeReply(borrow raw: String) return Result<RespValue, String>;
+function RedisConnect(borrow host: String; port, timeout_ms: Int32) return Result<RedisClient, String>;
+procedure RedisClose(mut borrow cli: RedisClient);
+function RedisExec(mut borrow cli: RedisClient; borrow args: array of String) return Result<RespValue, String>;
+function RedisAuth(mut borrow cli: RedisClient; borrow password: String) return Result<Bool, String>;
+function RedisPing(mut borrow cli: RedisClient) return Result<String, String>;
+function RedisSetEx(mut borrow cli: RedisClient; borrow key, val: String; ttl_secs: Int64) return Result<Bool, String>;
+function RedisGet(mut borrow cli: RedisClient; borrow key: String) return Result<Option<String>, String>;
+function RedisDel(mut borrow cli: RedisClient; borrow key: String) return Result<Int64, String>;
+function RedisPublish(mut borrow cli: RedisClient; borrow channel, payload: String) return Result<Int64, String>;
+function RedisXAdd(mut borrow cli: RedisClient; borrow stream, field_name, field_val: String) return Result<String, String>;
+
+implementation
+
+function ZCacheHashKey(borrow key: String) return UInt32 is
+var
+    h: UInt32;
+    i, n, b: Int32;
+begin
+    h := 2166136261;
+    n := Int32(Length(borrow key));
+    i := 0;
+    while i < n do
+        b := ByteAt(key, i);
+        h := h xor UInt32(b);
+        h := WrappingMul(h, UInt32(16777619));
+        i := i + 1;
+    end while;
+    return h;
+end ZCacheHashKey;
+
+function ZCacheStripeIdx(borrow c: ZephyrCache; borrow key: String) return Int32 is
+var
+    h: UInt32;
+begin
+    if c.num_stripes <= 1 then
+        return 0;
+    end if;
+    h := ZCacheHashKey(borrow key);
+    return Int32(h mod UInt32(c.num_stripes));
+end ZCacheStripeIdx;
+
+function ZCacheHasTag(borrow tags_csv, target_tag: String) return Bool is
+var
+    parts: array of String;
+    needle, cur: String;
+    i, n: Int32;
+begin
+    needle := Trim(target_tag);
+    if (Length(borrow needle) = 0) or (Length(borrow tags_csv) = 0) then
+        return false;
+    end if;
+    parts := Split(tags_csv, ",");
+    n := Int32(Length(parts));
+    i := 0;
+    while i < n do
+        cur := Trim(parts[i]);
+        if cur = needle then
+            return true;
+        end if;
+        i := i + 1;
+    end while;
+    return false;
+end ZCacheHasTag;
+
+function NewZephyrCache(max_entries, num_stripes: Int32) return ZephyrCache is
+var
+    eff_stripes, eff_max, per_stripe, rem, i: Int32;
+    arr: array of CacheStripe;
+    empty_entries: array of CacheEntry;
+begin
+    eff_stripes := num_stripes;
+    if eff_stripes < 1 then eff_stripes := 4; end if;
+    if eff_stripes > 64 then eff_stripes := 64; end if;
+    eff_max := max_entries;
+    if eff_max < 1 then eff_max := 256; end if;
+    if eff_stripes > eff_max then
+        eff_stripes := eff_max;
+    end if;
+
+    per_stripe := eff_max div eff_stripes;
+    if per_stripe < 1 then per_stripe := 1; end if;
+    rem := eff_max mod eff_stripes;
+
+    SetLength(arr, eff_stripes);
+    i := 0;
+    while i < eff_stripes do
+        SetLength(empty_entries, 0);
+        arr[i] := CacheStripe(
+            lock: Sync.NewMutex(),
+            entries: empty_entries,
+            max_entries: per_stripe + (if i < rem then 1 else 0),
+            seq_counter: 0,
+            hits: 0,
+            misses: 0,
+            evictions: 0,
+            expirations: 0
+        );
+        i := i + 1;
+    end while;
+
+    return ZephyrCache(
+        stripes: arr,
+        num_stripes: eff_stripes,
+        max_entries: eff_max
+    );
+end NewZephyrCache;
+
+procedure DestroyZephyrCache(mut borrow c: ZephyrCache) is
+var
+    i, n: Int32;
+begin
+    n := Int32(Length(borrow c.stripes));
+    i := 0;
+    while i < n do
+        Sync.MutexDestroy(mut borrow c.stripes[i].lock);
+        SetLength(c.stripes[i].entries, 0);
+        i := i + 1;
+    end while;
+    SetLength(c.stripes, 0);
+    c.num_stripes := 0;
+end DestroyZephyrCache;
+
+procedure ZCacheEvictOneLru(mut borrow s: CacheStripe; now_epoch: Int64) is
+var
+    i, n, exp_idx, lru_idx: Int32;
+    min_seq: Int64;
+begin
+    n := Int32(Length(borrow s.entries));
+    if n = 0 then
+        return;
+    end if;
+    exp_idx := -1;
+    lru_idx := 0;
+    min_seq := s.entries[0].last_used_seq;
+    i := 0;
+    while i < n do
+        if (s.entries[i].expires_epoch > 0) and (now_epoch >= s.entries[i].expires_epoch) then
+            exp_idx := i;
+            break;
+        end if;
+        if s.entries[i].last_used_seq < min_seq then
+            min_seq := s.entries[i].last_used_seq;
+            lru_idx := i;
+        end if;
+        i := i + 1;
+    end while;
+    if exp_idx >= 0 then
+        s.entries.Delete(exp_idx);
+        s.expirations := s.expirations + 1;
+    else
+        s.entries.Delete(lru_idx);
+        s.evictions := s.evictions + 1;
+    end if;
+end ZCacheEvictOneLru;
+
+procedure CacheSet(mut borrow c: ZephyrCache; borrow key, val: String; ttl_secs: Int64; borrow tags_csv: String; now_epoch: Int64) is
+var
+    s_idx, i, n, found_idx: Int32;
+    exp_ep: Int64;
+begin
+    if c.num_stripes <= 0 then
+        return;
+    end if;
+    s_idx := ZCacheStripeIdx(borrow c, borrow key);
+    exp_ep := if ttl_secs > 0 then (now_epoch + ttl_secs) else 0;
+
+    Sync.MutexLock(mut borrow c.stripes[s_idx].lock);
+    c.stripes[s_idx].seq_counter := c.stripes[s_idx].seq_counter + 1;
+    n := Int32(Length(borrow c.stripes[s_idx].entries));
+    found_idx := -1;
+    i := 0;
+    while i < n do
+        if c.stripes[s_idx].entries[i].key = key then
+            found_idx := i;
+            break;
+        end if;
+        i := i + 1;
+    end while;
+
+    if found_idx >= 0 then
+        c.stripes[s_idx].entries[found_idx].val := val;
+        c.stripes[s_idx].entries[found_idx].tags_csv := tags_csv;
+        c.stripes[s_idx].entries[found_idx].expires_epoch := exp_ep;
+        c.stripes[s_idx].entries[found_idx].last_used_seq := c.stripes[s_idx].seq_counter;
+    else
+        while Int32(Length(borrow c.stripes[s_idx].entries)) >= c.stripes[s_idx].max_entries do
+            ZCacheEvictOneLru(mut borrow c.stripes[s_idx], now_epoch);
+        end while;
+        c.stripes[s_idx].entries.Push(CacheEntry(
+            key: key,
+            val: val,
+            tags_csv: tags_csv,
+            expires_epoch: exp_ep,
+            last_used_seq: c.stripes[s_idx].seq_counter,
+            hits: 0
+        ));
+    end if;
+    Sync.MutexUnlock(mut borrow c.stripes[s_idx].lock);
+end CacheSet;
+
+function CacheGet(mut borrow c: ZephyrCache; borrow key: String; now_epoch: Int64) return Option<String> is
+var
+    s_idx, i, n, found_idx: Int32;
+    out_val: String;
+    is_exp: Bool;
+begin
+    if c.num_stripes <= 0 then
+        return None;
+    end if;
+    s_idx := ZCacheStripeIdx(borrow c, borrow key);
+    Sync.MutexLock(mut borrow c.stripes[s_idx].lock);
+    n := Int32(Length(borrow c.stripes[s_idx].entries));
+    found_idx := -1;
+    i := 0;
+    while i < n do
+        if c.stripes[s_idx].entries[i].key = key then
+            found_idx := i;
+            break;
+        end if;
+        i := i + 1;
+    end while;
+
+    if found_idx < 0 then
+        c.stripes[s_idx].misses := c.stripes[s_idx].misses + 1;
+        Sync.MutexUnlock(mut borrow c.stripes[s_idx].lock);
+        return None;
+    end if;
+
+    is_exp := (c.stripes[s_idx].entries[found_idx].expires_epoch > 0) and (now_epoch >= c.stripes[s_idx].entries[found_idx].expires_epoch);
+    if is_exp then
+        c.stripes[s_idx].entries.Delete(found_idx);
+        c.stripes[s_idx].expirations := c.stripes[s_idx].expirations + 1;
+        c.stripes[s_idx].misses := c.stripes[s_idx].misses + 1;
+        Sync.MutexUnlock(mut borrow c.stripes[s_idx].lock);
+        return None;
+    end if;
+
+    c.stripes[s_idx].seq_counter := c.stripes[s_idx].seq_counter + 1;
+    c.stripes[s_idx].entries[found_idx].last_used_seq := c.stripes[s_idx].seq_counter;
+    c.stripes[s_idx].entries[found_idx].hits := c.stripes[s_idx].entries[found_idx].hits + 1;
+    c.stripes[s_idx].hits := c.stripes[s_idx].hits + 1;
+    out_val := c.stripes[s_idx].entries[found_idx].val;
+    Sync.MutexUnlock(mut borrow c.stripes[s_idx].lock);
+    return Some(out_val);
+end CacheGet;
+
+function CacheHas(mut borrow c: ZephyrCache; borrow key: String; now_epoch: Int64) return Bool is
+var
+    got: Option<String>;
+begin
+    got := CacheGet(mut borrow c, borrow key, now_epoch);
+    return got.is_some;
+end CacheHas;
+
+function CacheDelete(mut borrow c: ZephyrCache; borrow key: String) return Bool is
+var
+    s_idx, i, n: Int32;
+    removed: Bool;
+begin
+    if c.num_stripes <= 0 then
+        return false;
+    end if;
+    s_idx := ZCacheStripeIdx(borrow c, borrow key);
+    removed := false;
+    Sync.MutexLock(mut borrow c.stripes[s_idx].lock);
+    n := Int32(Length(borrow c.stripes[s_idx].entries));
+    i := 0;
+    while i < n do
+        if c.stripes[s_idx].entries[i].key = key then
+            c.stripes[s_idx].entries.Delete(i);
+            removed := true;
+            break;
+        end if;
+        i := i + 1;
+    end while;
+    Sync.MutexUnlock(mut borrow c.stripes[s_idx].lock);
+    return removed;
+end CacheDelete;
+
+function CacheInvalidateTag(mut borrow c: ZephyrCache; borrow tag: String; now_epoch: Int64) return Int32 is
+var
+    s_idx, i, removed: Int32;
+    is_exp: Bool;
+begin
+    removed := 0;
+    s_idx := 0;
+    while s_idx < c.num_stripes do
+        Sync.MutexLock(mut borrow c.stripes[s_idx].lock);
+        i := Int32(Length(borrow c.stripes[s_idx].entries)) - 1;
+        while i >= 0 do
+            is_exp := (c.stripes[s_idx].entries[i].expires_epoch > 0) and (now_epoch >= c.stripes[s_idx].entries[i].expires_epoch);
+            if is_exp then
+                c.stripes[s_idx].entries.Delete(i);
+                c.stripes[s_idx].expirations := c.stripes[s_idx].expirations + 1;
+            else if ZCacheHasTag(borrow c.stripes[s_idx].entries[i].tags_csv, borrow tag) then
+                c.stripes[s_idx].entries.Delete(i);
+                removed := removed + 1;
+            end if;
+            i := i - 1;
+        end while;
+        Sync.MutexUnlock(mut borrow c.stripes[s_idx].lock);
+        s_idx := s_idx + 1;
+    end while;
+    return removed;
+end CacheInvalidateTag;
+
+function CachePurgeExpired(mut borrow c: ZephyrCache; now_epoch: Int64) return Int32 is
+var
+    s_idx, i, purged: Int32;
+begin
+    purged := 0;
+    s_idx := 0;
+    while s_idx < c.num_stripes do
+        Sync.MutexLock(mut borrow c.stripes[s_idx].lock);
+        i := Int32(Length(borrow c.stripes[s_idx].entries)) - 1;
+        while i >= 0 do
+            if (c.stripes[s_idx].entries[i].expires_epoch > 0) and (now_epoch >= c.stripes[s_idx].entries[i].expires_epoch) then
+                c.stripes[s_idx].entries.Delete(i);
+                c.stripes[s_idx].expirations := c.stripes[s_idx].expirations + 1;
+                purged := purged + 1;
+            end if;
+            i := i - 1;
+        end while;
+        Sync.MutexUnlock(mut borrow c.stripes[s_idx].lock);
+        s_idx := s_idx + 1;
+    end while;
+    return purged;
+end CachePurgeExpired;
+
+function CacheStats(mut borrow c: ZephyrCache) return CacheStatsInfo is
+var
+    s_idx: Int32;
+    total_entries: Int32;
+    total_hits, total_misses, total_evict, total_exp: Int64;
+begin
+    total_entries := 0;
+    total_hits := 0;
+    total_misses := 0;
+    total_evict := 0;
+    total_exp := 0;
+    s_idx := 0;
+    while s_idx < c.num_stripes do
+        Sync.MutexLock(mut borrow c.stripes[s_idx].lock);
+        total_entries := total_entries + Int32(Length(borrow c.stripes[s_idx].entries));
+        total_hits := total_hits + c.stripes[s_idx].hits;
+        total_misses := total_misses + c.stripes[s_idx].misses;
+        total_evict := total_evict + c.stripes[s_idx].evictions;
+        total_exp := total_exp + c.stripes[s_idx].expirations;
+        Sync.MutexUnlock(mut borrow c.stripes[s_idx].lock);
+        s_idx := s_idx + 1;
+    end while;
+    return CacheStatsInfo(
+        entries: total_entries,
+        stripes: c.num_stripes,
+        hits: total_hits,
+        misses: total_misses,
+        evictions: total_evict,
+        expirations: total_exp
+    );
+end CacheStats;
+
+// ---------------------------------------------------------------------------
+// Redis / Valkey RESP2 Codec & Client
+// ---------------------------------------------------------------------------
+
+function RespEncodeCmd(borrow args: array of String) return String is
+var
+    i, n: Int32;
+    out_s: String;
+begin
+    n := Int32(Length(borrow args));
+    out_s := "*" + IntToStr(n) + "\r\n";
+    i := 0;
+    while i < n do
+        out_s := out_s + "$" + IntToStr(Int32(Length(borrow args[i]))) + "\r\n" + args[i] + "\r\n";
+        i := i + 1;
+    end while;
+    return out_s;
+end RespEncodeCmd;
+
+function ZRespFindCrlf(borrow raw: String; start_pos: Int32) return Int32 is
+var
+    n, i: Int32;
+begin
+    n := Int32(Length(borrow raw));
+    i := start_pos;
+    while (i + 1) < n do
+        if (ByteAt(raw, i) = 13) and (ByteAt(raw, i + 1) = 10) then
+            return i;
+        end if;
+        i := i + 1;
+    end while;
+    return -1;
+end ZRespFindCrlf;
+
+function ZRespTryParseInt64(borrow s: String) return Option<Int64> is
+var
+    t: String;
+    i, n, ch_b: Int32;
+    neg: Bool;
+    acc: Int64;
+begin
+    t := Trim(s);
+    n := Int32(Length(borrow t));
+    if n = 0 then
+        return None;
+    end if;
+    i := 0;
+    neg := false;
+    if ByteAt(t, 0) = 45 then
+        neg := true;
+        i := 1;
+    else if ByteAt(t, 0) = 43 then
+        i := 1;
+    end if;
+    if i >= n then
+        return None;
+    end if;
+    acc := 0;
+    while i < n do
+        ch_b := ByteAt(t, i);
+        if (ch_b < 48) or (ch_b > 57) then
+            return None;
+        end if;
+        acc := (acc * 10) + Int64(ch_b - 48);
+        i := i + 1;
+    end while;
+    if neg then
+        return Some(-acc);
+    end if;
+    return Some(acc);
+end ZRespTryParseInt64;
+
+function ZRespDecodeAt(borrow raw: String; start_pos: Int32; mut borrow next_pos: Int32) return Result<RespValue, String> is
+var
+    n, crlf, bulk_len, count, i, cur_pos: Int32;
+    prefix: Int32;
+    line_s: String;
+    len_opt: Option<Int64>;
+    arr_items: array of RespItem;
+    empty_items: array of RespItem;
+    sub_r: Result<RespValue, String>;
+begin
+    n := Int32(Length(borrow raw));
+    if start_pos >= n then
+        return Err("Unexpected end of RESP stream");
+    end if;
+    prefix := ByteAt(raw, start_pos);
+    crlf := ZRespFindCrlf(borrow raw, start_pos + 1);
+    if crlf < 0 then
+        return Err("Incomplete RESP line");
+    end if;
+    line_s := Substring(borrow raw, UInt32(start_pos + 1), UInt32(crlf - (start_pos + 1)));
+    next_pos := crlf + 2;
+    SetLength(empty_items, 0);
+
+    if prefix = 43 then // '+'
+        return Ok(RespValue(kind: RespValueKind.RespSimple, str_val: line_s, int_val: 0, items: empty_items));
+    end if;
+    if prefix = 45 then // '-'
+        return Ok(RespValue(kind: RespValueKind.RespError, str_val: line_s, int_val: 0, items: empty_items));
+    end if;
+    if prefix = 58 then // ':'
+        len_opt := ZRespTryParseInt64(borrow line_s);
+        if len_opt.is_none then
+            return Err("Invalid RESP integer: " + line_s);
+        end if;
+        return Ok(RespValue(kind: RespValueKind.RespInt, str_val: line_s, int_val: len_opt.value, items: empty_items));
+    end if;
+    if prefix = 36 then // '$'
+        len_opt := ZRespTryParseInt64(borrow line_s);
+        if len_opt.is_none then
+            return Err("Invalid RESP bulk length: " + line_s);
+        end if;
+        bulk_len := Int32(len_opt.value);
+        if bulk_len < 0 then
+            return Ok(RespValue(kind: RespValueKind.RespNull, str_val: "", int_val: -1, items: empty_items));
+        end if;
+        if (next_pos + bulk_len + 2) > n then
+            return Err("Truncated RESP bulk string");
+        end if;
+        line_s := Substring(borrow raw, UInt32(next_pos), UInt32(bulk_len));
+        next_pos := next_pos + bulk_len + 2;
+        return Ok(RespValue(kind: RespValueKind.RespBulk, str_val: line_s, int_val: Int64(bulk_len), items: empty_items));
+    end if;
+    if prefix = 42 then // '*'
+        len_opt := ZRespTryParseInt64(borrow line_s);
+        if len_opt.is_none then
+            return Err("Invalid RESP array count: " + line_s);
+        end if;
+        count := Int32(len_opt.value);
+        if count < 0 then
+            return Ok(RespValue(kind: RespValueKind.RespNull, str_val: "", int_val: -1, items: empty_items));
+        end if;
+        SetLength(arr_items, count);
+        cur_pos := next_pos;
+        i := 0;
+        while i < count do
+            sub_r := ZRespDecodeAt(borrow raw, cur_pos, mut borrow cur_pos);
+            if sub_r.is_err then
+                return sub_r;
+            end if;
+            arr_items[i] := RespItem(kind: sub_r.value.kind, str_val: sub_r.value.str_val, int_val: sub_r.value.int_val);
+            i := i + 1;
+        end while;
+        next_pos := cur_pos;
+        return Ok(RespValue(kind: RespValueKind.RespArray, str_val: "", int_val: Int64(count), items: arr_items));
+    end if;
+    return Err("Unknown RESP prefix byte");
+end ZRespDecodeAt;
+
+function RespDecodeReply(borrow raw: String) return Result<RespValue, String> is
+var
+    np: Int32;
+begin
+    np := 0;
+    return ZRespDecodeAt(borrow raw, 0, mut borrow np);
+end RespDecodeReply;
+
+function RedisConnect(borrow host: String; port, timeout_ms: Int32) return Result<RedisClient, String> is
+var
+    fd, eff_port, eff_to: Int32;
+begin
+    eff_port := if port > 0 then port else 6379;
+    eff_to := if timeout_ms > 0 then timeout_ms else 3000;
+    fd := SocketConnect(host, UInt32(eff_port));
+    if fd < 0 then
+        return Err("Redis connect failed to " + host + ":" + IntToStr(eff_port));
+    end if;
+    SocketSetTimeout(fd, eff_to, eff_to);
+    return Ok(RedisClient(fd: fd, host: host, port: eff_port, connected: true));
+end RedisConnect;
+
+procedure RedisClose(mut borrow cli: RedisClient) is
+begin
+    if cli.connected and (cli.fd >= 0) then
+        SocketClose(cli.fd);
+    end if;
+    cli.fd := -1;
+    cli.connected := false;
+end RedisClose;
+
+function RedisExec(mut borrow cli: RedisClient; borrow args: array of String) return Result<RespValue, String> is
+var
+    wire, raw_buf, chunk: String;
+    dec_r: Result<RespValue, String>;
+    reads: Int32;
+begin
+    if (not cli.connected) or (cli.fd < 0) then
+        return Err("Redis client is not connected");
+    end if;
+    wire := RespEncodeCmd(borrow args);
+    SocketSend(cli.fd, wire);
+    raw_buf := "";
+    reads := 0;
+    while reads < 256 do
+        chunk := SocketRecv(cli.fd, 4096);
+        if Length(borrow chunk) = 0 then
+            break;
+        end if;
+        raw_buf := raw_buf + chunk;
+        dec_r := RespDecodeReply(borrow raw_buf);
+        if dec_r.is_ok then
+            if dec_r.value.kind = RespValueKind.RespError then
+                return Err("Redis ERR: " + dec_r.value.str_val);
+            end if;
+            return dec_r;
+        end if;
+        reads := reads + 1;
+    end while;
+    if Length(borrow raw_buf) = 0 then
+        return Err("Redis connection closed without reply");
+    end if;
+    return RespDecodeReply(borrow raw_buf);
+end RedisExec;
+
+function RedisAuth(mut borrow cli: RedisClient; borrow password: String) return Result<Bool, String> is
+var
+    args: array of String;
+    r: Result<RespValue, String>;
+begin
+    SetLength(args, 2);
+    args[0] := "AUTH";
+    args[1] := password;
+    r := RedisExec(mut borrow cli, borrow args);
+    if r.is_err then return Err(r.error); end if;
+    return Ok(r.value.str_val = "OK");
+end RedisAuth;
+
+function RedisPing(mut borrow cli: RedisClient) return Result<String, String> is
+var
+    args: array of String;
+    r: Result<RespValue, String>;
+begin
+    SetLength(args, 1);
+    args[0] := "PING";
+    r := RedisExec(mut borrow cli, borrow args);
+    if r.is_err then return Err(r.error); end if;
+    return Ok(r.value.str_val);
+end RedisPing;
+
+function RedisSetEx(mut borrow cli: RedisClient; borrow key, val: String; ttl_secs: Int64) return Result<Bool, String> is
+var
+    args: array of String;
+    r: Result<RespValue, String>;
+begin
+    if ttl_secs > 0 then
+        SetLength(args, 4);
+        args[0] := "SETEX";
+        args[1] := key;
+        args[2] := IntToStr(ttl_secs);
+        args[3] := val;
+    else
+        SetLength(args, 3);
+        args[0] := "SET";
+        args[1] := key;
+        args[2] := val;
+    end if;
+    r := RedisExec(mut borrow cli, borrow args);
+    if r.is_err then return Err(r.error); end if;
+    return Ok(r.value.str_val = "OK");
+end RedisSetEx;
+
+function RedisGet(mut borrow cli: RedisClient; borrow key: String) return Result<Option<String>, String> is
+var
+    args: array of String;
+    r: Result<RespValue, String>;
+begin
+    SetLength(args, 2);
+    args[0] := "GET";
+    args[1] := key;
+    r := RedisExec(mut borrow cli, borrow args);
+    if r.is_err then return Err(r.error); end if;
+    if r.value.kind = RespValueKind.RespNull then
+        return Ok(None);
+    end if;
+    return Ok(Some(r.value.str_val));
+end RedisGet;
+
+function RedisDel(mut borrow cli: RedisClient; borrow key: String) return Result<Int64, String> is
+var
+    args: array of String;
+    r: Result<RespValue, String>;
+begin
+    SetLength(args, 2);
+    args[0] := "DEL";
+    args[1] := key;
+    r := RedisExec(mut borrow cli, borrow args);
+    if r.is_err then return Err(r.error); end if;
+    return Ok(r.value.int_val);
+end RedisDel;
+
+function RedisPublish(mut borrow cli: RedisClient; borrow channel, payload: String) return Result<Int64, String> is
+var
+    args: array of String;
+    r: Result<RespValue, String>;
+begin
+    SetLength(args, 3);
+    args[0] := "PUBLISH";
+    args[1] := channel;
+    args[2] := payload;
+    r := RedisExec(mut borrow cli, borrow args);
+    if r.is_err then return Err(r.error); end if;
+    return Ok(r.value.int_val);
+end RedisPublish;
+
+function RedisXAdd(mut borrow cli: RedisClient; borrow stream, field_name, field_val: String) return Result<String, String> is
+var
+    args: array of String;
+    r: Result<RespValue, String>;
+begin
+    SetLength(args, 5);
+    args[0] := "XADD";
+    args[1] := stream;
+    args[2] := "*";
+    args[3] := field_name;
+    args[4] := field_val;
+    r := RedisExec(mut borrow cli, borrow args);
+    if r.is_err then return Err(r.error); end if;
+    return Ok(r.value.str_val);
+end RedisXAdd;
+
+end ZephyrCache.

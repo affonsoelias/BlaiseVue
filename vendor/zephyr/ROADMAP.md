@@ -30,16 +30,16 @@ srv.ListenAndServe();
 
 ## Capability Parity Matrix (Horse + mORMot 2 -> Zephyr)
 
-| Enterprise Pillar | Inspiration | Current (`v0.4.0`) | Target Milestone |
+| Enterprise Pillar | Inspiration | Current | Target Milestone |
 | :--- | :--- | :--- | :--- |
 | Declarative Routing & JSON Helpers | Horse | `:params`, `:opt?`, `*wildcard`, `Group`, `Status().Json` | Delivered in `v0.2.0` |
 | Middleware Pipeline & Uploads | Horse | `Use()`/`NextFn`, Gzip/Deflate, ETag/304, `multipart`, `Range`, `ZephyrTestClient` | Delivered in `v0.2.0` |
 | High-Concurrency Engine, Reverse-Proxy Hardening & WS/SSE | mORMot 2 | Multi-thread pool (`spawn`+`Channel`), non-blocking `SocketPoll`, `SIGINT`/`SIGTERM` `ShutdownController`, `TrustedProxy`/JSON depth, SSE, binary/fragmented WS + `WsHub` | Delivered in `v0.3.0` *(native TLS 1.2/1.3 & HTTP/2 deferred to `v0.9.0`)* |
 | ORM, Query Builder & Multi-DB | mORMot 2 | `OrmSchema`, `QueryBuilder`, `SqlitePool`, `PgPool`, `AutoMigrate`, optimistic locking, soft deletes | Delivered in `v0.4.0` *(`[derive(ORM)]` macro + MySQL/FB/MSSQL in `v0.4.x`/`v0.8.x`)* |
 | Auto-REST CRUD & Migrations | mORMot 2 | `AutoRestSqlite`, `AutoRestPostgres`, `ApplyMigrations`/`Rollback`, OpenAPI 3.1 schema | Delivered in `v0.4.0` *(`bv zephyr migrate` CLI wrapper in `v0.4.x`)* |
-| Interface SOA / RPC & WS Callbacks | mORMot 2 | Raw WS echo handlers | `v0.5.0` (Shared contracts, JSON/Binary RPC, OpenAPI 3.1) |
-| Authentication, RBAC & Modern Crypto | mORMot 2 | `auth_token` field + IP/token rate limit | `v0.6.0` (JWT/OAuth2/OIDC, JWKS, RBAC, `libsodium`/`OpenSSL` FFI) |
-| Caching, Event Bus, Jobs, Webhooks & PDF | mORMot 2 | Stateless handlers | `v0.7.0` (LRU/Redis, queues, Cron, CQRS, `ZephyrClient` HTTPS & HMAC webhooks, Mustache/PDF) |
+| Interface SOA / RPC & WS Callbacks | mORMot 2 | `SoaRegistry`, JSON-RPC 2.0 / `BVRpc`, binary `ZRPC v1`, `SoaWsHub`, OpenAPI 3.1 + Swagger UI | Delivered in `v0.5.0` |
+| Authentication, RBAC & Modern Crypto | mORMot 2 | JWT (`HS`/`RS`/`ES`/`EdDSA`), `SessionManager`, JWKS/OIDC, `RbacPolicy`, CSRF, lockout, OpenSSL `libcrypto` | Delivered in `v0.6.0` |
+| Caching, Event Bus, Jobs, Webhooks & PDF | mORMot 2 | `ZephyrCache` (LRU+TTL+Redis RESP2), `EventBus`, `JobQueue`+DLQ+`CronRunner`, `UnitOfWork`+CQRS, `ZephyrClient` HTTPS+HMAC, Mustache+PDF 1.4 | Delivered in `v0.7.0` |
 | High-Speed Logger & Observability | mORMot 2 (`TSynLog`) | Console status output | `v0.8.0` (Rotating/compressed logs, Prometheus, OTel, benchmarks) |
 | Clustering, Reverse-Proxy & Production Packaging | mORMot 2 | Local binary via `bv zephyr deploy` hook | `v0.9.0` (Caddy/Nginx/Cloudflare templates, optional TLS/HTTP/2, discovery, systemd/WinSvc/Docker) |
 
@@ -101,13 +101,12 @@ srv.ListenAndServe();
 - Audited cryptography wrapper (`ZephyrCrypto`): password hashing (`Argon2id` via `EVP_KDF_derive` + `PBKDF2-HMAC-SHA256`), authenticated encryption (`AES-256-GCM`, `ChaCha20-Poly1305`), `HMAC-SHA256/512`, `Ed25519`/`RSA-2048`/`ECDSA P-256` signatures, and `RAND_bytes` CSPRNG + `CRYPTO_memcmp` constant-time equality.
 - Anti-CSRF protection (`GenerateCsrfToken`, `VerifyCsrfToken`, `MiddlewareCsrfGuard`), account lockout policies (`RecordFailedLogin`, `IsAccountLocked`, `ResetAccountLockout`), and HMAC-chained tamper-evident security audit log (`AppendSecurityAudit`, `VerifySecurityAuditChain`).
 
-### `v0.7.0` — Caching, Messaging, Background Jobs, DDD & Reporting *(mORMot Enterprise Pillar)*
-- **High-Speed Cache (`ZephyrCache`):** lock-striped / thread-safe in-memory LRU + TTL cache with tag invalidation and pluggable Redis / Valkey adapter.
-- **Event Bus & Messaging:** in-process typed Pub/Sub (`EventBus`) + Redis Streams / RabbitMQ bridge for decoupled microservices.
-- **Background Jobs & Scheduler:** persistent async job queues with retries, exponential backoff, Dead-Letter Queues (DLQ), and declarative Cron jobs.
-- **DDD / CQRS Primitives:** Aggregate Root helpers, Domain Events, Repository & Unit-of-Work abstractions, and Command/Query bus.
-- **Outbound HTTPS Client (`ZephyrClient`) & Webhook Verification:** native HTTPS client (backed by `libcurl` / `OpenSSL` via DelSafe C FFI) with timeouts, retries/backoff, and constant-time HMAC webhook signature verification helpers (for payment gateways like Pix/Mercado Pago/Stripe, WhatsApp, and email APIs).
-- **Templating & Server-Side Reporting:** Mustache/HTML template engine for server-rendered views/emails + native PDF/report generator compatible with BlaiseVue reporting workflows.
+### `v0.7.0` — Caching, Messaging, Background Jobs, DDD & Reporting *(Delivered — mORMot Enterprise Pillar)*
+- **High-Speed Cache (`src/zephyr_cache.dels`):** lock-striped / thread-safe in-memory LRU + TTL cache (`ZephyrCache`, `CacheSet`/`CacheGet`/`CacheInvalidateTag`/`CachePurgeExpired`/`CacheStats`) + Redis/Valkey RESP2 codec & TCP client (`RespEncodeCmd`, `RespDecodeReply`, `RedisConnect`, `RedisExec`, `RedisGet`/`SetEx`/`Del`/`Publish`/`XAdd`).
+- **Event Bus, Background Jobs & Scheduler (`src/zephyr_jobs.dels`):** wildcard in-process `EventBus` with dead-letter tracking (`BusSubscribe`, `BusPublish`, `BusBridgeToRedis`); durable SQLite & in-memory `JobQueue` with priorities, retries, exponential backoff (`ComputeBackoffSecs`), Dead-Letter Queue (`ListDeadLetterJobs`, `RequeueDeadLetterJob`); and 5-field UTC `CronRunner` (`CronMatchesUtc`, `NextCronMatchUtc`, `TickCronJobs`).
+- **DDD / CQRS Primitives (`src/zephyr_ddd.dels`):** `AggregateRoot` (`AggregateRaiseEvent`, `AggregateMarkDeleted`, `AggregatePullEvents`), transactional `UnitOfWork` (`UowStageSql`, `UowCollectAggregate`, `UowCommitSqlite` committing DB statements atomically and dispatching domain events strictly post-commit), and `CqrsBus` (`RegisterCommandHandler`, `RegisterQueryHandler`, `DispatchCommand`, `DispatchQuery`).
+- **Outbound HTTPS Client & Webhook Verification (`src/zephyr_client.dels`):** HTTP/1.1 & HTTPS client backed by `std/net` + OpenSSL `libssl` TLS (`NewHttpClient`, `.WithTimeout`, `.WithRetries`, `.WithBearer`, `.WithMaxRedirects`, `ClientGet`/`PostJson`/`PutJson`/`PatchJson`/`Delete` with chunked decoding, redirects, and exponential retry backoff) + constant-time HMAC webhook signing/verification (`SignWebhookPayloadSha256`, `VerifyWebhookHmacSha256Hex`, `VerifyStripeWebhookSignature`).
+- **Templating & Server-Side PDF Reporting (`src/zephyr_report.dels`):** Mustache HTML template engine (`RenderTemplate` supporting `{{var}}` escaping, `{{{raw}}}`, `{{#section}}`, `{{^inverted}}`, `{{> partial}}`, `{{@index}}`, `{{! comments }}`) + native multi-page PDF 1.4 report generator (`PdfDocument`, `PdfAddTitle`/`Subtitle`/`KeyValue`/`Paragraph`/`HorizontalRule`/`Table` with automatic page breaks and repeated headers, `PdfRenderString`/`PdfRenderBytes`/`PdfSaveToFile`, and `OkPdf`).
 
 ### `v0.8.0` — High-Speed Logging, Observability & Benchmarks *(mORMot Ops Pillar)*
 - **High-Throughput Structured Logger (`ZephyrLog`, inspired by `TSynLog`):** non-blocking ring-buffered JSON/text logging, size/date rotation, `.gz`/`.zst` archival compression, and automatic request correlation IDs.

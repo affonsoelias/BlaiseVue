@@ -1,0 +1,398 @@
+module ZephyrDdd;
+
+import Sync;
+import ZephyrDb;
+import ZephyrSqlite;
+import ZephyrJobs;
+
+interface
+
+type
+    AggregateRoot = record
+        aggregate_type: String;
+        aggregate_id: String;
+        version: Int64;
+        deleted: Bool;
+        pending_events: array of DomainEvent;
+        created_at_epoch: Int64;
+        updated_at_epoch: Int64;
+    end record;
+
+    UnitOfWork = record
+        commands: array of SqlCommand;
+        events: array of DomainEvent;
+        committed: Bool;
+        rolled_back: Bool;
+        last_affected_rows: Int64;
+    end record;
+
+    CqrsCommand = record
+        name: String;
+        payload_json: String;
+        actor_id: String;
+        correlation_id: String;
+    end record;
+
+    CqrsQuery = record
+        name: String;
+        params_json: String;
+        actor_id: String;
+    end record;
+
+    CqrsResult = record
+        ok: Bool;
+        error_code: Int32;
+        error_msg: String;
+        payload_json: String;
+    end record;
+
+    CqrsCommandHandlerFn = function(CqrsCommand) return CqrsResult;
+    CqrsQueryHandlerFn = function(CqrsQuery) return CqrsResult;
+
+    CqrsCommandEntry = record
+        name: String;
+        handler: CqrsCommandHandlerFn;
+    end record;
+
+    CqrsQueryEntry = record
+        name: String;
+        handler: CqrsQueryHandlerFn;
+    end record;
+
+    CqrsBus = record
+        lock: Sync.Mutex;
+        cmd_handlers: array of CqrsCommandEntry;
+        qry_handlers: array of CqrsQueryEntry;
+        dispatched_commands: Int64;
+        dispatched_queries: Int64;
+    end record;
+
+function NewAggregate(borrow aggregate_type, aggregate_id: String; now_epoch: Int64) return AggregateRoot;
+procedure AggregateRaiseEvent(mut borrow agg: AggregateRoot; borrow topic, payload_json, correlation_id: String; now_epoch: Int64);
+procedure AggregateMarkDeleted(mut borrow agg: AggregateRoot; borrow correlation_id: String; now_epoch: Int64);
+function AggregatePullEvents(mut borrow agg: AggregateRoot) return array of DomainEvent;
+
+function NewUnitOfWork() return UnitOfWork;
+procedure UowStageSql(mut borrow uow: UnitOfWork; borrow sql: String; borrow params: array of DbValue);
+procedure UowStageCmd(mut borrow uow: UnitOfWork; borrow cmd: SqlCommand);
+procedure UowCollectAggregate(mut borrow uow: UnitOfWork; mut borrow agg: AggregateRoot);
+function UowCommitSqlite(mut borrow uow: UnitOfWork; borrow db_path: String; mut borrow bus: EventBus; now_epoch: Int64) return Result<Int32, String>;
+procedure UowRollback(mut borrow uow: UnitOfWork);
+
+function CqrsOk(borrow payload_json: String) return CqrsResult;
+function CqrsErr(error_code: Int32; borrow error_msg: String) return CqrsResult;
+function NewCqrsBus() return CqrsBus;
+procedure DestroyCqrsBus(mut borrow bus: CqrsBus);
+procedure RegisterCommandHandler(mut borrow bus: CqrsBus; borrow cmd_name: String; handler: CqrsCommandHandlerFn);
+procedure RegisterQueryHandler(mut borrow bus: CqrsBus; borrow qry_name: String; handler: CqrsQueryHandlerFn);
+function DispatchCommand(mut borrow bus: CqrsBus; borrow cmd: CqrsCommand) return CqrsResult;
+function DispatchQuery(mut borrow bus: CqrsBus; borrow qry: CqrsQuery) return CqrsResult;
+
+implementation
+
+function NewAggregate(borrow aggregate_type, aggregate_id: String; now_epoch: Int64) return AggregateRoot is
+var
+    ev_arr: array of DomainEvent;
+begin
+    SetLength(ev_arr, 0);
+    return AggregateRoot(
+        aggregate_type: aggregate_type,
+        aggregate_id: aggregate_id,
+        version: 1,
+        deleted: false,
+        pending_events: ev_arr,
+        created_at_epoch: now_epoch,
+        updated_at_epoch: now_epoch
+    );
+end NewAggregate;
+
+procedure AggregateRaiseEvent(mut borrow agg: AggregateRoot; borrow topic, payload_json, correlation_id: String; now_epoch: Int64) is
+var
+    ev_id: String;
+begin
+    agg.version := agg.version + 1;
+    agg.updated_at_epoch := now_epoch;
+    ev_id := agg.aggregate_type + ":" + agg.aggregate_id + ":v" + IntToStr(agg.version);
+    agg.pending_events.Push(DomainEvent(
+        event_id: ev_id,
+        topic: topic,
+        payload_json: payload_json,
+        correlation_id: correlation_id,
+        created_at_epoch: now_epoch,
+        attempt: 1
+    ));
+end AggregateRaiseEvent;
+
+procedure AggregateMarkDeleted(mut borrow agg: AggregateRoot; borrow correlation_id: String; now_epoch: Int64) is
+var
+    topic_s, payload_s: String;
+begin
+    agg.deleted := true;
+    topic_s := LowerCase(agg.aggregate_type) + ".deleted";
+    payload_s := "{\"id\":\"" + agg.aggregate_id + "\"}";
+    AggregateRaiseEvent(mut borrow agg, borrow topic_s, borrow payload_s, borrow correlation_id, now_epoch);
+end AggregateMarkDeleted;
+
+function AggregatePullEvents(mut borrow agg: AggregateRoot) return array of DomainEvent is
+var
+    out_ev, empty_ev: array of DomainEvent;
+    i, n: Int32;
+begin
+    n := Int32(Length(borrow agg.pending_events));
+    SetLength(out_ev, n);
+    i := 0;
+    while i < n do
+        out_ev[i] := agg.pending_events[i];
+        i := i + 1;
+    end while;
+    SetLength(empty_ev, 0);
+    agg.pending_events := empty_ev;
+    return out_ev;
+end AggregatePullEvents;
+
+function NewUnitOfWork() return UnitOfWork is
+var
+    cmds: array of SqlCommand;
+    evs: array of DomainEvent;
+begin
+    SetLength(cmds, 0);
+    SetLength(evs, 0);
+    return UnitOfWork(
+        commands: cmds,
+        events: evs,
+        committed: false,
+        rolled_back: false,
+        last_affected_rows: 0
+    );
+end NewUnitOfWork;
+
+procedure UowStageSql(mut borrow uow: UnitOfWork; borrow sql: String; borrow params: array of DbValue) is
+begin
+    uow.commands.Push(SqlCommand(sql: sql, params: params));
+end UowStageSql;
+
+procedure UowStageCmd(mut borrow uow: UnitOfWork; borrow cmd: SqlCommand) is
+begin
+    uow.commands.Push(cmd);
+end UowStageCmd;
+
+procedure UowCollectAggregate(mut borrow uow: UnitOfWork; mut borrow agg: AggregateRoot) is
+var
+    pulled: array of DomainEvent;
+    i, n: Int32;
+begin
+    pulled := AggregatePullEvents(mut borrow agg);
+    n := Int32(Length(borrow pulled));
+    i := 0;
+    while i < n do
+        uow.events.Push(pulled[i]);
+        i := i + 1;
+    end while;
+end UowCollectAggregate;
+
+procedure UowRollback(mut borrow uow: UnitOfWork) is
+begin
+    SetLength(uow.commands, 0);
+    SetLength(uow.events, 0);
+    uow.rolled_back := true;
+    uow.committed := false;
+end UowRollback;
+
+function UowCommitSqlite(mut borrow uow: UnitOfWork; borrow db_path: String; mut borrow bus: EventBus; now_epoch: Int64) return Result<Int32, String> is
+var
+    db_r: Result<SqliteDb, String>;
+    db: SqliteDb;
+    beg_r, com_r: Result<Bool, String>;
+    exec_r: Result<DbQueryResult, String>;
+    i, n, ev_n, published_cnt: Int32;
+    total_aff: Int64;
+begin
+    if uow.committed then
+        return Err("UnitOfWork already committed");
+    end if;
+    if uow.rolled_back then
+        return Err("UnitOfWork was already rolled back");
+    end if;
+
+    db_r := SqliteOpen(borrow db_path);
+    if db_r.is_err then return Err(db_r.error); end if;
+    db := db_r.value;
+
+    beg_r := SqliteBegin(mut borrow db);
+    if beg_r.is_err then
+        SqliteClose(mut borrow db);
+        return Err(beg_r.error);
+    end if;
+
+    n := Int32(Length(borrow uow.commands));
+    total_aff := 0;
+    i := 0;
+    while i < n do
+        exec_r := SqliteExecCmd(borrow db, borrow uow.commands[i]);
+        if exec_r.is_err then
+            _ := SqliteRollback(mut borrow db);
+            SqliteClose(mut borrow db);
+            UowRollback(mut borrow uow);
+            return Err("UnitOfWork rolled back at statement #" + IntToStr(i + 1) + ": " + exec_r.error);
+        end if;
+        total_aff := total_aff + exec_r.value.affected_rows;
+        i := i + 1;
+    end while;
+
+    com_r := SqliteCommit(mut borrow db);
+    SqliteClose(mut borrow db);
+    if com_r.is_err then
+        UowRollback(mut borrow uow);
+        return Err(com_r.error);
+    end if;
+
+    uow.committed := true;
+    uow.last_affected_rows := total_aff;
+
+    // Only dispatch collected domain events AFTER DB transaction succeeds
+    ev_n := Int32(Length(borrow uow.events));
+    published_cnt := 0;
+    i := 0;
+    while i < ev_n do
+        _ := BusPublish(mut borrow bus, borrow uow.events[i].topic, borrow uow.events[i].payload_json, borrow uow.events[i].correlation_id, now_epoch);
+        published_cnt := published_cnt + 1;
+        i := i + 1;
+    end while;
+
+    SetLength(uow.commands, 0);
+    SetLength(uow.events, 0);
+    return Ok(published_cnt);
+end UowCommitSqlite;
+
+// ---------------------------------------------------------------------------
+// CQRS Command & Query Bus
+// ---------------------------------------------------------------------------
+
+function CqrsOk(borrow payload_json: String) return CqrsResult is
+begin
+    return CqrsResult(ok: true, error_code: 0, error_msg: "", payload_json: payload_json);
+end CqrsOk;
+
+function CqrsErr(error_code: Int32; borrow error_msg: String) return CqrsResult is
+begin
+    return CqrsResult(ok: false, error_code: error_code, error_msg: error_msg, payload_json: "null");
+end CqrsErr;
+
+function NewCqrsBus() return CqrsBus is
+var
+    cmds: array of CqrsCommandEntry;
+    qrys: array of CqrsQueryEntry;
+begin
+    SetLength(cmds, 0);
+    SetLength(qrys, 0);
+    return CqrsBus(
+        lock: Sync.NewMutex(),
+        cmd_handlers: cmds,
+        qry_handlers: qrys,
+        dispatched_commands: 0,
+        dispatched_queries: 0
+    );
+end NewCqrsBus;
+
+procedure DestroyCqrsBus(mut borrow bus: CqrsBus) is
+begin
+    Sync.MutexDestroy(mut borrow bus.lock);
+    SetLength(bus.cmd_handlers, 0);
+    SetLength(bus.qry_handlers, 0);
+end DestroyCqrsBus;
+
+procedure RegisterCommandHandler(mut borrow bus: CqrsBus; borrow cmd_name: String; handler: CqrsCommandHandlerFn) is
+var
+    i, n: Int32;
+begin
+    Sync.MutexLock(mut borrow bus.lock);
+    n := Int32(Length(borrow bus.cmd_handlers));
+    i := 0;
+    while i < n do
+        if bus.cmd_handlers[i].name = cmd_name then
+            bus.cmd_handlers[i].handler := handler;
+            Sync.MutexUnlock(mut borrow bus.lock);
+            return;
+        end if;
+        i := i + 1;
+    end while;
+    bus.cmd_handlers.Push(CqrsCommandEntry(name: cmd_name, handler: handler));
+    Sync.MutexUnlock(mut borrow bus.lock);
+end RegisterCommandHandler;
+
+procedure RegisterQueryHandler(mut borrow bus: CqrsBus; borrow qry_name: String; handler: CqrsQueryHandlerFn) is
+var
+    i, n: Int32;
+begin
+    Sync.MutexLock(mut borrow bus.lock);
+    n := Int32(Length(borrow bus.qry_handlers));
+    i := 0;
+    while i < n do
+        if bus.qry_handlers[i].name = qry_name then
+            bus.qry_handlers[i].handler := handler;
+            Sync.MutexUnlock(mut borrow bus.lock);
+            return;
+        end if;
+        i := i + 1;
+    end while;
+    bus.qry_handlers.Push(CqrsQueryEntry(name: qry_name, handler: handler));
+    Sync.MutexUnlock(mut borrow bus.lock);
+end RegisterQueryHandler;
+
+function DispatchCommand(mut borrow bus: CqrsBus; borrow cmd: CqrsCommand) return CqrsResult is
+var
+    i, n, found_idx: Int32;
+    fn_ref: CqrsCommandHandlerFn;
+begin
+    found_idx := -1;
+    Sync.MutexLock(mut borrow bus.lock);
+    n := Int32(Length(borrow bus.cmd_handlers));
+    i := 0;
+    while i < n do
+        if bus.cmd_handlers[i].name = cmd.name then
+            found_idx := i;
+            break;
+        end if;
+        i := i + 1;
+    end while;
+    if found_idx >= 0 then
+        fn_ref := bus.cmd_handlers[found_idx].handler;
+        bus.dispatched_commands := bus.dispatched_commands + 1;
+    end if;
+    Sync.MutexUnlock(mut borrow bus.lock);
+
+    if found_idx < 0 then
+        return CqrsErr(404, "No CQRS command handler for: " + cmd.name);
+    end if;
+    return fn_ref(cmd);
+end DispatchCommand;
+
+function DispatchQuery(mut borrow bus: CqrsBus; borrow qry: CqrsQuery) return CqrsResult is
+var
+    i, n, found_idx: Int32;
+    fn_ref: CqrsQueryHandlerFn;
+begin
+    found_idx := -1;
+    Sync.MutexLock(mut borrow bus.lock);
+    n := Int32(Length(borrow bus.qry_handlers));
+    i := 0;
+    while i < n do
+        if bus.qry_handlers[i].name = qry.name then
+            found_idx := i;
+            break;
+        end if;
+        i := i + 1;
+    end while;
+    if found_idx >= 0 then
+        fn_ref := bus.qry_handlers[found_idx].handler;
+        bus.dispatched_queries := bus.dispatched_queries + 1;
+    end if;
+    Sync.MutexUnlock(mut borrow bus.lock);
+
+    if found_idx < 0 then
+        return CqrsErr(404, "No CQRS query handler for: " + qry.name);
+    end if;
+    return fn_ref(qry);
+end DispatchQuery;
+
+end ZephyrDdd.

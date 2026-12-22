@@ -7,9 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-22
+
 ### Added
-- Created [ROADMAP.md](ROADMAP.md) defining the `v0.1.0` -> `v1.0.0` evolution plan combining Horse-style routing/DX ergonomics with full mORMot 2 enterprise capabilities (ORM/Multi-DB, Interface SOA/RPC, RBAC/JWT/Crypto, Caching/Jobs/DDD, `TSynLog`-style observability, and clustering).
-- Added [CHANGELOG.md](CHANGELOG.md) to track Zephyr backend releases.
+- **Lock-Striped Cache & Redis/Valkey RESP2 Client (`src/zephyr_cache.dels`):** added `NewZephyrCache`, `CacheSet`, `CacheGet`, `CacheHas`, `CacheDelete`, `CacheInvalidateTag`, `CachePurgeExpired`, `CacheStats`, and `DestroyZephyrCache` with `Sync.Mutex` stripe locking, LRU eviction, and TTL tracking; plus RESP2 codec & TCP client (`RespEncodeCmd`, `RespDecodeReply`, `RedisConnect`, `RedisAuth`, `RedisPing`, `RedisSetEx`, `RedisGet`, `RedisDel`, `RedisPublish`, `RedisXAdd`, `RedisClose`).
+- **Event Bus, Background Job Queue & Cron Scheduler (`src/zephyr_jobs.dels`):** added wildcard `EventBus` (`NewEventBus`, `BusSubscribe`, `BusPublish`, `BusBridgeToRedis` with `dead_letters`); persistent SQLite & in-memory `JobQueue` (`NewJobQueue`, `EnqueueJob`, `EnqueueDelayedJob`, `ProcessNextJob`, `DrainQueueJobs`, `ComputeBackoffSecs`, `ListDeadLetterJobs`, `RequeueDeadLetterJob`); and 5-field UTC `CronRunner` (`CronMatchesUtc`, `NextCronMatchUtc`, `TickCronJobs`).
+- **DDD Aggregates, Transactional UnitOfWork & CQRS Bus (`src/zephyr_ddd.dels`):** added `AggregateRoot` (`NewAggregate`, `AggregateRaiseEvent`, `AggregateMarkDeleted`, `AggregatePullEvents`), transactional SQLite `UnitOfWork` (`UowStageSql`, `UowStageCmd`, `UowCollectAggregate`, `UowCommitSqlite`, `UowRollback`) emitting domain events strictly post-commit, and thread-safe `CqrsBus` (`RegisterCommandHandler`, `RegisterQueryHandler`, `DispatchCommand`, `DispatchQuery`).
+- **Outbound HTTP/HTTPS Client & Webhook HMAC Verifier (`src/zephyr_client.dels`):** added `ZephyrHttpClient` with OpenSSL `libssl` TLS, retries with exponential backoff, redirect following, chunked transfer decoding, and fluent `.WithTimeout`/`.WithRetries`/`.WithBearer`/`.WithHeader`; plus constant-time webhook signing/verification (`SignWebhookPayloadSha256`, `VerifyWebhookHmacSha256Hex`, `VerifyStripeWebhookSignature`).
+- **Mustache Template Engine & Multi-Page PDF 1.4 Generator (`src/zephyr_report.dels`):** added `TemplateContext`/`RenderTemplate` (`{{var}}`, `{{{raw}}}`, `{{#section}}`, `{{^inverted}}`, `{{> partial}}`, `{{@index}}`) and native `PdfDocument` writer (`PdfAddTitle`/`Subtitle`/`KeyValue`/`Paragraph`/`HorizontalRule`/`Table`, multi-page overflow with repeated headers, `PdfRenderString`/`PdfRenderBytes`/`PdfSaveToFile`, and `OkPdf`).
+
+### Added (Docs & CI)
+- Updated [ROADMAP.md](ROADMAP.md) tracking `v0.1.0` -> `v0.7.0` as delivered.
 
 ## [0.6.0] - 2026-12-16
 

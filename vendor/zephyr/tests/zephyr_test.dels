@@ -15,6 +15,12 @@ import ZephyrSoa;
 import ZephyrOpenApi;
 import ZephyrCrypto;
 import ZephyrAuth;
+import ZephyrCache;
+import ZephyrJobs;
+import ZephyrDdd;
+import ZephyrClient;
+import ZephyrReport;
+import FS;
 
 type
     [derive(JSON, Equals)]
@@ -456,6 +462,123 @@ begin
     return SoaOkStr("pong:" + nm.value);
 end SoaHandleCustomerPing;
 
+function TestEventBusOkHandler(ev: DomainEvent) return Result<Bool, String> is
+begin
+    return Ok(Length(borrow ev.topic) > 0);
+end TestEventBusOkHandler;
+
+function TestEventBusFailHandler(ev: DomainEvent) return Result<Bool, String> is
+begin
+    return Err("simulated-subscriber-error:" + ev.topic);
+end TestEventBusFailHandler;
+
+function TestJobRetryHandler(job: JobRecord) return Result<String, String> is
+begin
+    if Contains(job.payload_json, "always_fail") then
+        return Err("permanent-failure");
+    end if;
+    if Contains(job.payload_json, "flaky") and (job.attempts < 2) then
+        return Err("transient-error");
+    end if;
+    return Ok("{\"handled\":\"" + job.job_type + "\",\"attempt\":" + IntToStr(job.attempts) + "}");
+end TestJobRetryHandler;
+
+function TestCqrsCreateOrderCmd(cmd: CqrsCommand) return CqrsResult is
+begin
+    if Length(borrow cmd.payload_json) <= 2 then
+        return CqrsErr(422, "empty command payload");
+    end if;
+    return CqrsOk("{\"created\":true,\"actor\":\"" + cmd.actor_id + "\"}");
+end TestCqrsCreateOrderCmd;
+
+function TestCqrsGetOrderQry(qry: CqrsQuery) return CqrsResult is
+begin
+    return CqrsOk("{\"query\":\"" + qry.name + "\",\"actor\":\"" + qry.actor_id + "\"}");
+end TestCqrsGetOrderQry;
+
+function MockRedisServerWorker(port: UInt32) return Int32 is
+var
+    lfd, cfd, served: Int32;
+    req_s, reply_s: String;
+    dec_r: Result<RespValue, String>;
+    cmd_name: String;
+begin
+    lfd := SocketListen(UInt32(port), 8);
+    if lfd < 0 then return 0; end if;
+    served := 0;
+    while served < 5 do
+        cfd := SocketAccept(lfd);
+        if cfd < 0 then break; end if;
+        SocketSetTimeout(cfd, 2000, 2000);
+        while served < 5 do
+            req_s := SocketRecv(cfd, 4096);
+            if Length(borrow req_s) = 0 then break; end if;
+            dec_r := RespDecodeReply(borrow req_s);
+            if dec_r.is_ok and (Int32(Length(borrow dec_r.value.items)) > 0) then
+                cmd_name := UpperCase(dec_r.value.items[0].str_val);
+                if cmd_name = "PING" then
+                    reply_s := "+PONG\r\n";
+                else if cmd_name = "SETEX" then
+                    reply_s := "+OK\r\n";
+                else if cmd_name = "GET" then
+                    reply_s := "$9\r\nredis-val\r\n";
+                else if cmd_name = "PUBLISH" then
+                    reply_s := ":2\r\n";
+                else if cmd_name = "XADD" then
+                    reply_s := "$15\r\n1700000000000-0\r\n";
+                else
+                    reply_s := "-ERR unknown command\r\n";
+                end if;
+                SocketSend(cfd, reply_s);
+                served := served + 1;
+            end if;
+        end while;
+        SocketClose(cfd);
+    end while;
+    SocketClose(lfd);
+    return served;
+end MockRedisServerWorker;
+
+function MockHttpClientServerWorker(port: UInt32) return Int32 is
+var
+    lfd, cfd, handled, flaky_hits: Int32;
+    raw_req, resp_s: String;
+begin
+    lfd := SocketListen(UInt32(port), 8);
+    if lfd < 0 then return 0; end if;
+    handled := 0;
+    flaky_hits := 0;
+    while handled < 4 do
+        cfd := SocketAccept(lfd);
+        if cfd < 0 then break; end if;
+        SocketSetTimeout(cfd, 2000, 2000);
+        raw_req := SocketRecv(cfd, 4096);
+        if Contains(raw_req, "GET /flaky ") then
+            flaky_hits := flaky_hits + 1;
+            if flaky_hits = 1 then
+                resp_s := "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbusy";
+            else
+                resp_s := "HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\nrecovered";
+            end if;
+        else if Contains(raw_req, "GET /old ") then
+            resp_s := "HTTP/1.1 302 Found\r\nLocation: /final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        else if Contains(raw_req, "GET /final ") then
+            if Contains(raw_req, "Authorization: Bearer cli-tok-99") then
+                resp_s := "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n5\r\nchunk\r\n4\r\n-ok!\r\n0\r\n\r\n";
+            else
+                resp_s := "HTTP/1.1 401 Unauthorized\r\nContent-Length: 6\r\nConnection: close\r\n\r\nnoauth";
+            end if;
+        else
+            resp_s := "HTTP/1.1 404 Not Found\r\nContent-Length: 4\r\nConnection: close\r\n\r\nnone";
+        end if;
+        SocketSend(cfd, resp_s);
+        SocketClose(cfd);
+        handled := handled + 1;
+    end while;
+    SocketClose(lfd);
+    return handled;
+end MockHttpClientServerWorker;
+
 program Main;
 var
     accept_key, frame_hex, hdrs, raw_resp, etag_val, comp_hex, tmp_range_file: String;
@@ -539,6 +662,44 @@ var
     csrf_tok: Result<String, String>;
     filtered_fields: String;
     soa_auth_chk: SoaCallResult;
+    zcache: ZephyrCache;
+    c_stats: CacheStatsInfo;
+    resp_args, pdf_keys: array of String;
+    resp_wire: String;
+    resp_dec: Result<RespValue, String>;
+    t_redis, t_http_cli: Task<Int32>;
+    r_cli: Result<RedisClient, String>;
+    rc_val: RedisClient;
+    ebus: EventBus;
+    ebus_rep: EventDispatchReport;
+    jq, jq_mem: JobQueue;
+    jq_r, jq_mem_r: Result<JobQueue, String>;
+    jid1, jid2, jid_dead, cron_t1, cron_t2: Int64;
+    job_db_path, uow_db_path, pdf_file_path: String;
+    cron_run: CronRunner;
+    cron_chk: Result<Bool, String>;
+    next_cron_ep: Option<Int64>;
+    agg: AggregateRoot;
+    uow: UnitOfWork;
+    uow_p: array of DbValue;
+    uow_res: Result<Int32, String>;
+    uow_db_r: Result<SqliteDb, String>;
+    uow_q_r: Result<DbQueryResult, String>;
+    cqrs: CqrsBus;
+    cqrs_res: CqrsResult;
+    http_cli: ZephyrHttpClient;
+    cli_resp: Result<ClientResponse, String>;
+    wh_sig, stripe_hdr, stripe_hmac: String;
+    stripe_r: Result<Bool, String>;
+    t_ctx: TemplateContext;
+    t_row: TemplateRow;
+    t_rows: array of TemplateRow;
+    tmpl_out: Result<String, String>;
+    pdf_doc: PdfDocument;
+    pdf_cols: array of PdfTableColumn;
+    pdf_str: String;
+    pdf_resp: Response;
+    p_i: Int32;
 begin
     // =========================================================================
     // v0.1.0 Regression Suite
@@ -1446,6 +1607,224 @@ begin
     Assert(VerifySecurityAuditChain(borrow rbac, borrow audit_key));
     rbac.audit_events[0].outcome := "TAMPERED";
     Assert(not VerifySecurityAuditChain(borrow rbac, borrow audit_key));
+
+    // =========================================================================
+    // v0.7.0 Enterprise Pillar Tests (Cache/Redis, Jobs/Cron, DDD/CQRS, Client, PDF)
+    // =========================================================================
+
+    // 41. Lock-Striped LRU+TTL Cache, Tag Invalidation & RESP2 Redis Client
+    zcache := NewZephyrCache(4, 2);
+    CacheSet(mut borrow zcache, "k1", "v1", 60, "products,catalog", 1000);
+    CacheSet(mut borrow zcache, "k2", "v2", 10, "orders", 1000);
+    CacheSet(mut borrow zcache, "k3", "v3", 60, "products", 1000);
+    Assert(CacheGet(mut borrow zcache, "k1", 1005).value = "v1");
+    Assert(CacheGet(mut borrow zcache, "k2", 1015).is_none); // TTL expired at 1010
+    Assert(CacheGet(mut borrow zcache, "missing", 1005).is_none);
+    Assert(CacheInvalidateTag(mut borrow zcache, "products", 1005) = 2);
+    Assert(CacheGet(mut borrow zcache, "k1", 1005).is_none);
+    CacheSet(mut borrow zcache, "e1", "1", 0, "", 1000);
+    CacheSet(mut borrow zcache, "e2", "2", 0, "", 1000);
+    CacheSet(mut borrow zcache, "e3", "3", 0, "", 1000);
+    CacheSet(mut borrow zcache, "e4", "4", 0, "", 1000);
+    CacheSet(mut borrow zcache, "e5", "5", 0, "", 1000);
+    c_stats := CacheStats(mut borrow zcache);
+    Assert((c_stats.hits >= 1) and (c_stats.misses >= 2) and (c_stats.expirations >= 1) and (c_stats.evictions >= 1));
+    DestroyZephyrCache(mut borrow zcache);
+
+    SetLength(resp_args, 3);
+    resp_args[0] := "SET"; resp_args[1] := "zkey"; resp_args[2] := "zval";
+    resp_wire := RespEncodeCmd(borrow resp_args);
+    Assert(resp_wire = "*3\r\n$3\r\nSET\r\n$4\r\nzkey\r\n$4\r\nzval\r\n");
+    resp_dec := RespDecodeReply(borrow resp_wire);
+    Assert(resp_dec.is_ok and (Int32(Length(borrow resp_dec.value.items)) = 3) and (resp_dec.value.items[2].str_val = "zval"));
+    Assert(RespDecodeReply("$-1\r\n").value.kind = RespValueKind.RespNull);
+
+    t_redis := spawn MockRedisServerWorker(18410);
+    SleepMs(UInt32(40));
+    r_cli := RedisConnect("127.0.0.1", 18410, 2000);
+    Assert(r_cli.is_ok);
+    rc_val := r_cli.value;
+    Assert(RedisPing(mut borrow rc_val).value = "PONG");
+    Assert(RedisSetEx(mut borrow rc_val, "session:1", "abc", 60).value);
+    Assert(RedisGet(mut borrow rc_val, "session:1").value.value = "redis-val");
+    Assert(RedisPublish(mut borrow rc_val, "orders.created", "{}").value = 2);
+    Assert(RedisXAdd(mut borrow rc_val, "events:stream", "ev", "1").value = "1700000000000-0");
+    RedisClose(mut borrow rc_val);
+    Assert(await(t_redis) = 5);
+
+    // 42. EventBus Wildcard Pub/Sub, Dead-Letter & Persistent SQLite JobQueue + DLQ
+    ebus := NewEventBus();
+    BusSubscribe(mut borrow ebus, "orders.*", TestEventBusOkHandler);
+    BusSubscribe(mut borrow ebus, "orders.failed", TestEventBusFailHandler);
+    ebus_rep := BusPublish(mut borrow ebus, "orders.created", "{\"id\":10}", "corr-1", 1000);
+    Assert((ebus_rep.matched_handlers = 1) and (ebus_rep.succeeded = 1) and (ebus_rep.failed = 0));
+    ebus_rep := BusPublish(mut borrow ebus, "orders.failed", "{\"id\":11}", "corr-2", 1000);
+    Assert((ebus_rep.matched_handlers = 2) and (ebus_rep.succeeded = 1) and (ebus_rep.failed = 1));
+    Assert(Int32(Length(borrow ebus.dead_letters)) = 1);
+
+    Assert(ComputeBackoffSecs(1, 5, 60) = 5);
+    Assert(ComputeBackoffSecs(2, 5, 60) = 10);
+    Assert(ComputeBackoffSecs(5, 5, 60) = 60);
+
+    job_db_path := "bin/zephyr_v070_jobs_test.db";
+    _ := FS.RemoveFile(borrow job_db_path);
+    jq_r := NewJobQueue(borrow job_db_path, 5, 60);
+    Assert(jq_r.is_ok);
+    jq := jq_r.value;
+    RegisterJobHandler(mut borrow jq, "email.send", TestJobRetryHandler);
+    jid1 := EnqueueJob(mut borrow jq, "default", "email.send", "{\"kind\":\"flaky\"}", 10, 3, 1000).value;
+    jid2 := EnqueueJob(mut borrow jq, "default", "email.send", "{\"kind\":\"always_fail\"}", 1, 2, 1000).value;
+    Assert((jid1 > 0) and (jid2 > 0));
+    // Attempt 1 of jid1 fails -> scheduled at 1005
+    Assert(ProcessNextJob(mut borrow jq, "default", 1000).value.value.status = "pending");
+    // Attempt 2 of jid1 at t=1005 succeeds
+    Assert(ProcessNextJob(mut borrow jq, "default", 1005).value.value.status = "completed");
+    // jid2 fails twice -> enters DLQ ("dead")
+    _ := ProcessNextJob(mut borrow jq, "default", 1000);
+    Assert(ProcessNextJob(mut borrow jq, "default", 1010).value.value.status = "dead");
+    Assert(Int32(Length(borrow ListDeadLetterJobs(mut borrow jq, "default").value)) = 1);
+    jid_dead := ListDeadLetterJobs(mut borrow jq, "default").value[0].id;
+    Assert(RequeueDeadLetterJob(mut borrow jq, jid_dead, 1020).value);
+    Assert(Int32(Length(borrow ListDeadLetterJobs(mut borrow jq, "default").value)) = 0);
+    DestroyJobQueue(mut borrow jq);
+    _ := FS.RemoveFile(borrow job_db_path);
+
+    // 43. 5-Field UTC Cron Scheduler & Per-Minute Idempotency
+    // 2026-12-21 10:30:00 UTC (Monday, dow=1) = 1797849000
+    cron_t1 := 1797849000;
+    cron_t2 := 1797849000 + 420; // 10:37:00 UTC
+    cron_chk := CronMatchesUtc("*/15 10 * * 1-5", cron_t1);
+    Assert(cron_chk.is_ok and cron_chk.value);
+    Assert(not CronMatchesUtc("*/15 10 * * 1-5", cron_t2).value);
+    next_cron_ep := NextCronMatchUtc("*/15 10 * * 1-5", cron_t1, 120);
+    Assert(next_cron_ep.is_some and (next_cron_ep.value = (cron_t1 + 900)));
+
+    jq_mem_r := NewJobQueue("", 2, 30);
+    jq_mem := jq_mem_r.value;
+    cron_run := NewCronRunner();
+    AddCronJob(mut borrow cron_run, "billing-sync", "*/15 10 * * 1-5", "cron", "sync.billing", "{}", 2);
+    Assert(TickCronJobs(mut borrow cron_run, mut borrow jq_mem, cron_t1).value = 1);
+    Assert(TickCronJobs(mut borrow cron_run, mut borrow jq_mem, cron_t1 + 20).value = 0); // same minute skipped
+    DestroyJobQueue(mut borrow jq_mem);
+
+    // 44. DDD AggregateRoot, Transactional SQLite UnitOfWork & CQRS Bus
+    uow_db_path := "bin/zephyr_v070_uow_test.db";
+    _ := FS.RemoveFile(borrow uow_db_path);
+    uow_db_r := SqliteOpen(borrow uow_db_path);
+    Assert(uow_db_r.is_ok);
+    SetLength(uow_p, 0);
+    _ := SqliteExec(borrow uow_db_r.value, "CREATE TABLE uow_orders (id INTEGER PRIMARY KEY, sku TEXT NOT NULL);", borrow uow_p);
+    SqliteClose(mut borrow uow_db_r.value);
+
+    agg := NewAggregate("Order", "ord-100", 2000);
+    AggregateRaiseEvent(mut borrow agg, "orders.placed", "{\"sku\":\"SKU-A\"}", "corr-uow-fail", 2001);
+    uow := NewUnitOfWork();
+    SetLength(uow_p, 2); uow_p[0] := ValInt(1); uow_p[1] := ValText("SKU-A");
+    UowStageSql(mut borrow uow, "INSERT INTO uow_orders (id, sku) VALUES (?, ?);", borrow uow_p);
+    SetLength(uow_p, 0);
+    UowStageSql(mut borrow uow, "INSERT INTO non_existent_table (x) VALUES (1);", borrow uow_p);
+    UowCollectAggregate(mut borrow uow, mut borrow agg);
+    uow_res := UowCommitSqlite(mut borrow uow, borrow uow_db_path, mut borrow ebus, 2002);
+    Assert(uow_res.is_err); // Rolled back!
+    uow_db_r := SqliteOpen(borrow uow_db_path);
+    uow_q_r := SqliteQuery(borrow uow_db_r.value, "SELECT COUNT(*) AS cnt FROM uow_orders;", borrow uow_p);
+    SqliteClose(mut borrow uow_db_r.value);
+    Assert(RowInt(borrow uow_q_r.value.rows[0], "cnt") = 0);
+
+    agg := NewAggregate("Order", "ord-101", 2010);
+    AggregateRaiseEvent(mut borrow agg, "orders.created", "{\"sku\":\"SKU-B\"}", "corr-uow-ok", 2011);
+    uow := NewUnitOfWork();
+    SetLength(uow_p, 2); uow_p[0] := ValInt(2); uow_p[1] := ValText("SKU-B");
+    UowStageSql(mut borrow uow, "INSERT INTO uow_orders (id, sku) VALUES (?, ?);", borrow uow_p);
+    UowCollectAggregate(mut borrow uow, mut borrow agg);
+    uow_res := UowCommitSqlite(mut borrow uow, borrow uow_db_path, mut borrow ebus, 2012);
+    Assert(uow_res.is_ok and (uow_res.value = 1));
+    _ := FS.RemoveFile(borrow uow_db_path);
+    DestroyEventBus(mut borrow ebus);
+
+    cqrs := NewCqrsBus();
+    RegisterCommandHandler(mut borrow cqrs, "CreateOrder", TestCqrsCreateOrderCmd);
+    RegisterQueryHandler(mut borrow cqrs, "GetOrder", TestCqrsGetOrderQry);
+    cqrs_res := DispatchCommand(mut borrow cqrs, borrow CqrsCommand(name: "CreateOrder", payload_json: "{\"id\":5}", actor_id: "usr-1", correlation_id: "c1"));
+    Assert(cqrs_res.ok and Contains(cqrs_res.payload_json, "usr-1"));
+    cqrs_res := DispatchQuery(mut borrow cqrs, borrow CqrsQuery(name: "GetOrder", params_json: "{}", actor_id: "usr-1"));
+    Assert(cqrs_res.ok and Contains(cqrs_res.payload_json, "GetOrder"));
+    Assert(not DispatchCommand(mut borrow cqrs, borrow CqrsCommand(name: "MissingCmd", payload_json: "{}", actor_id: "a", correlation_id: "b")).ok);
+    DestroyCqrsBus(mut borrow cqrs);
+
+    // 45. Outbound ZephyrClient (Retries, Redirects, Chunked Body, Bearer Auth)
+    t_http_cli := spawn MockHttpClientServerWorker(18412);
+    SleepMs(UInt32(40));
+    http_cli := NewHttpClient("http://127.0.0.1:18412")
+        .WithTimeout(2000)
+        .WithRetries(2, 10)
+        .WithBearer("cli-tok-99");
+    cli_resp := ClientGet(borrow http_cli, "/flaky");
+    Assert(cli_resp.is_ok and (cli_resp.value.status_code = 200) and (cli_resp.value.body = "recovered") and (cli_resp.value.attempts_used = 2));
+    cli_resp := ClientGet(borrow http_cli, "/old");
+    Assert(cli_resp.is_ok and (cli_resp.value.status_code = 200) and (cli_resp.value.body = "chunk-ok!"));
+    Assert(await(t_http_cli) = 4);
+
+    // 46. Constant-Time Webhook HMAC Signing & Stripe Signature Verification
+    wh_sig := SignWebhookPayloadSha256("whsec_test_123", "{\"event\":\"invoice.paid\"}");
+    Assert(StartsWith(wh_sig, "sha256="));
+    Assert(VerifyWebhookHmacSha256Hex("whsec_test_123", "{\"event\":\"invoice.paid\"}", borrow wh_sig));
+    Assert(not VerifyWebhookHmacSha256Hex("whsec_wrong", "{\"event\":\"invoice.paid\"}", borrow wh_sig));
+
+    stripe_hmac := CryptoHmacSha256Hex("whsec_stripe_1", "1700000000.{\"type\":\"charge.succeeded\"}").value;
+    stripe_hdr := "t=1700000000,v1=" + stripe_hmac;
+    stripe_r := VerifyStripeWebhookSignature("whsec_stripe_1", "{\"type\":\"charge.succeeded\"}", borrow stripe_hdr, 1700000060, 300);
+    Assert(stripe_r.is_ok and stripe_r.value);
+    Assert(VerifyStripeWebhookSignature("whsec_stripe_1", "{\"type\":\"charge.succeeded\"}", borrow stripe_hdr, 1700001000, 300).is_err); // replay timeout
+
+    // 47. Mustache / HTML Template Engine
+    t_ctx := NewTemplateContext();
+    TmplSet(mut borrow t_ctx, "title", "Monthly <Sales>");
+    TmplSet(mut borrow t_ctx, "raw_badge", "<b>LIVE</b>");
+    TmplSetBool(mut borrow t_ctx, "has_items", true);
+    TmplAddPartial(mut borrow t_ctx, "hdr", "<h1>{{title}}</h1>");
+    t_row := NewTemplateRow(); RowSet(mut borrow t_row, "sku", "A-1"); RowSet(mut borrow t_row, "qty", "4");
+    TmplAddSectionRow(mut borrow t_ctx, "items", borrow t_row);
+    t_row := NewTemplateRow(); RowSet(mut borrow t_row, "sku", "B-2"); RowSet(mut borrow t_row, "qty", "9");
+    TmplAddSectionRow(mut borrow t_ctx, "items", borrow t_row);
+    tmpl_out := RenderTemplate("{{> hdr}}{{{raw_badge}}}{{#has_items}}<ul>{{#items}}<li>{{@index}}:{{sku}}={{qty}}</li>{{/items}}</ul>{{/has_items}}{{^empty}}[no-empty]{{/empty}}", borrow t_ctx);
+    Assert(tmpl_out.is_ok);
+    Assert(Contains(tmpl_out.value, "<h1>Monthly &lt;Sales&gt;</h1><b>LIVE</b><ul><li>0:A-1=4</li><li>1:B-2=9</li></ul>[no-empty]"));
+
+    // 48. Native Multi-Page PDF 1.4 Report Generator & OkPdf Response
+    pdf_doc := NewPdfDocument("Sales Report", "Zephyr", "Confidential - BlaiseVue");
+    PdfAddTitle(mut borrow pdf_doc, "Quarterly Revenue Summary");
+    PdfAddSubtitle(mut borrow pdf_doc, "Generated by ZephyrReport");
+    PdfAddHorizontalRule(mut borrow pdf_doc);
+    PdfAddKeyValue(mut borrow pdf_doc, "Tenant", "acme-corp");
+    PdfAddParagraph(mut borrow pdf_doc, "Automated server-side PDF report with multi-page table overflow and repeating column headers.");
+
+    SetLength(pdf_cols, 3);
+    pdf_cols[0] := PdfTableColumn(header: "IDX", width_pts: 80);
+    pdf_cols[1] := PdfTableColumn(header: "SKU", width_pts: 240);
+    pdf_cols[2] := PdfTableColumn(header: "QTY", width_pts: 120);
+    SetLength(pdf_keys, 3);
+    pdf_keys[0] := "idx"; pdf_keys[1] := "sku"; pdf_keys[2] := "qty";
+    SetLength(t_rows, 48);
+    p_i := 0;
+    while p_i < 48 do
+        t_row := NewTemplateRow();
+        RowSet(mut borrow t_row, "idx", IntToStr(p_i + 1));
+        RowSet(mut borrow t_row, "sku", "ITEM-" + IntToStr(p_i + 100));
+        RowSet(mut borrow t_row, "qty", IntToStr((p_i mod 10) + 1));
+        t_rows[p_i] := t_row;
+        p_i := p_i + 1;
+    end while;
+    PdfAddTable(mut borrow pdf_doc, borrow pdf_cols, borrow t_rows, borrow pdf_keys);
+    pdf_str := PdfRenderString(borrow pdf_doc);
+    Assert(StartsWith(pdf_str, "%PDF-1.4") and Contains(pdf_str, "/Count 2") and Contains(pdf_str, "Page 1 of 2") and Contains(pdf_str, "Page 2 of 2") and Contains(pdf_str, "%%EOF"));
+    pdf_resp := OkPdf(borrow pdf_doc, "sales.pdf");
+    Assert((pdf_resp.status = 200) and (pdf_resp.content_type = "application/pdf") and Contains(pdf_resp.extra_headers, "sales.pdf"));
+    pdf_file_path := "bin/zephyr_v070_report_test.pdf";
+    _ := FS.RemoveFile(borrow pdf_file_path);
+    Assert(PdfSaveToFile(borrow pdf_doc, borrow pdf_file_path).is_ok);
+    Assert(Int32(Length(borrow FS.ReadBytes(borrow pdf_file_path).value)) > 500);
+    _ := FS.RemoveFile(borrow pdf_file_path);
 
     PrintLn("ZEPHYR_PROJECT_TEST_PASSED");
 end zephyr_test.

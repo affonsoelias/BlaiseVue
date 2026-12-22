@@ -1,0 +1,975 @@
+module ZephyrJobs;
+
+import Sync;
+import ZephyrDb;
+import ZephyrSqlite;
+import ZephyrCache;
+
+interface
+
+type
+    DomainEvent = record
+        event_id: String;
+        topic: String;
+        payload_json: String;
+        correlation_id: String;
+        created_at_epoch: Int64;
+        attempt: Int32;
+    end record;
+
+    EventHandlerFn = function(DomainEvent) return Result<Bool, String>;
+
+    EventSubscription = record
+        pattern: String;
+        handler: EventHandlerFn;
+    end record;
+
+    EventDeadLetter = record
+        event: DomainEvent;
+        pattern: String;
+        error_msg: String;
+    end record;
+
+    EventDispatchReport = record
+        matched_handlers: Int32;
+        succeeded: Int32;
+        failed: Int32;
+    end record;
+
+    EventBus = record
+        lock: Sync.Mutex;
+        subs: array of EventSubscription;
+        dead_letters: array of EventDeadLetter;
+        published_total: Int64;
+        next_seq: Int64;
+    end record;
+
+    JobRecord = record
+        id: Int64;
+        queue_name: String;
+        job_type: String;
+        payload_json: String;
+        priority: Int32;
+        status: String;
+        attempts: Int32;
+        max_attempts: Int32;
+        next_run_epoch: Int64;
+        last_error: String;
+        created_at_epoch: Int64;
+        result_json: String;
+    end record;
+
+    JobHandlerFn = function(JobRecord) return Result<String, String>;
+
+    JobHandlerEntry = record
+        job_type: String;
+        handler: JobHandlerFn;
+    end record;
+
+    JobQueue = record
+        lock: Sync.Mutex;
+        db_path: String;
+        jobs: array of JobRecord;
+        dlq: array of JobRecord;
+        handlers: array of JobHandlerEntry;
+        next_id: Int64;
+        base_backoff_secs: Int64;
+        max_backoff_secs: Int64;
+        completed_total: Int64;
+        failed_total: Int64;
+    end record;
+
+    CronJob = record
+        name: String;
+        cron_expr: String;
+        queue_name: String;
+        job_type: String;
+        payload_json: String;
+        max_attempts: Int32;
+        last_fired_minute: Int64;
+        enabled: Bool;
+    end record;
+
+    CronRunner = record
+        jobs: array of CronJob;
+        enqueued_total: Int64;
+    end record;
+
+function NewEventBus() return EventBus;
+procedure DestroyEventBus(mut borrow bus: EventBus);
+function TopicMatchesPattern(borrow topic, pattern: String) return Bool;
+procedure BusSubscribe(mut borrow bus: EventBus; borrow pattern: String; handler: EventHandlerFn);
+function BusPublish(mut borrow bus: EventBus; borrow topic, payload_json, correlation_id: String; now_epoch: Int64) return EventDispatchReport;
+function BusBridgeToRedis(mut borrow cli: RedisClient; borrow ev: DomainEvent; use_streams: Bool) return Result<String, String>;
+
+function NewJobQueue(borrow sqlite_db_path: String; base_backoff_secs, max_backoff_secs: Int64) return Result<JobQueue, String>;
+procedure DestroyJobQueue(mut borrow q: JobQueue);
+procedure RegisterJobHandler(mut borrow q: JobQueue; borrow job_type: String; handler: JobHandlerFn);
+function EnqueueJob(mut borrow q: JobQueue; borrow queue_name, job_type, payload_json: String; priority, max_attempts: Int32; now_epoch: Int64) return Result<Int64, String>;
+function EnqueueDelayedJob(mut borrow q: JobQueue; borrow queue_name, job_type, payload_json: String; priority, max_attempts: Int32; run_at_epoch, now_epoch: Int64) return Result<Int64, String>;
+function ComputeBackoffSecs(attempts: Int32; base_secs, max_secs: Int64) return Int64;
+function ProcessNextJob(mut borrow q: JobQueue; borrow queue_name: String; now_epoch: Int64) return Result<Option<JobRecord>, String>;
+function DrainQueueJobs(mut borrow q: JobQueue; borrow queue_name: String; now_epoch: Int64; max_steps: Int32) return Result<Int32, String>;
+function ListDeadLetterJobs(mut borrow q: JobQueue; borrow queue_name: String) return Result<array of JobRecord, String>;
+function RequeueDeadLetterJob(mut borrow q: JobQueue; job_id, now_epoch: Int64) return Result<Bool, String>;
+
+function CronMatchesUtc(borrow expr: String; epoch_sec: Int64) return Result<Bool, String>;
+function NextCronMatchUtc(borrow expr: String; after_epoch: Int64; max_scan_mins: Int32) return Option<Int64>;
+function NewCronRunner() return CronRunner;
+procedure AddCronJob(mut borrow runner: CronRunner; borrow name, cron_expr, queue_name, job_type, payload_json: String; max_attempts: Int32);
+function TickCronJobs(mut borrow runner: CronRunner; mut borrow q: JobQueue; now_epoch: Int64) return Result<Int32, String>;
+
+implementation
+
+function NewEventBus() return EventBus is
+var
+    subs: array of EventSubscription;
+    dlq: array of EventDeadLetter;
+begin
+    SetLength(subs, 0);
+    SetLength(dlq, 0);
+    return EventBus(
+        lock: Sync.NewMutex(),
+        subs: subs,
+        dead_letters: dlq,
+        published_total: 0,
+        next_seq: 1
+    );
+end NewEventBus;
+
+procedure DestroyEventBus(mut borrow bus: EventBus) is
+begin
+    Sync.MutexDestroy(mut borrow bus.lock);
+    SetLength(bus.subs, 0);
+    SetLength(bus.dead_letters, 0);
+end DestroyEventBus;
+
+function TopicMatchesPattern(borrow topic, pattern: String) return Bool is
+var
+    pat, top, pfx: String;
+    plen, tlen: Int32;
+begin
+    pat := Trim(pattern);
+    top := Trim(topic);
+    if pat = "*" then
+        return true;
+    end if;
+    if pat = top then
+        return true;
+    end if;
+    plen := Int32(Length(borrow pat));
+    tlen := Int32(Length(borrow top));
+    if (plen >= 2) and EndsWith(pat, ".*") then
+        pfx := Substring(borrow pat, 0, UInt32(plen - 1)); // includes '.'
+        if (tlen >= Int32(Length(borrow pfx))) and StartsWith(top, pfx) then
+            return true;
+        end if;
+        // Also match parent topic exactly if pattern is "orders.*" vs "orders"
+        if Substring(borrow pat, 0, UInt32(plen - 2)) = top then
+            return true;
+        end if;
+    end if;
+    return false;
+end TopicMatchesPattern;
+
+procedure BusSubscribe(mut borrow bus: EventBus; borrow pattern: String; handler: EventHandlerFn) is
+begin
+    Sync.MutexLock(mut borrow bus.lock);
+    bus.subs.Push(EventSubscription(pattern: pattern, handler: handler));
+    Sync.MutexUnlock(mut borrow bus.lock);
+end BusSubscribe;
+
+function BusPublish(mut borrow bus: EventBus; borrow topic, payload_json, correlation_id: String; now_epoch: Int64) return EventDispatchReport is
+var
+    matched: array of EventSubscription;
+    ev: DomainEvent;
+    i, n, ok_cnt, fail_cnt: Int32;
+    fn_ref: EventHandlerFn;
+    res: Result<Bool, String>;
+    err_msg: String;
+begin
+    SetLength(matched, 0);
+    Sync.MutexLock(mut borrow bus.lock);
+    ev := DomainEvent(
+        event_id: "evt-" + IntToStr(bus.next_seq),
+        topic: topic,
+        payload_json: payload_json,
+        correlation_id: correlation_id,
+        created_at_epoch: now_epoch,
+        attempt: 1
+    );
+    bus.next_seq := bus.next_seq + 1;
+    bus.published_total := bus.published_total + 1;
+    n := Int32(Length(borrow bus.subs));
+    i := 0;
+    while i < n do
+        if TopicMatchesPattern(borrow topic, borrow bus.subs[i].pattern) then
+            matched.Push(bus.subs[i]);
+        end if;
+        i := i + 1;
+    end while;
+    Sync.MutexUnlock(mut borrow bus.lock);
+
+    ok_cnt := 0;
+    fail_cnt := 0;
+    n := Int32(Length(borrow matched));
+    i := 0;
+    while i < n do
+        fn_ref := matched[i].handler;
+        res := fn_ref(ev);
+        if res.is_ok and res.value then
+            ok_cnt := ok_cnt + 1;
+        else
+            fail_cnt := fail_cnt + 1;
+            err_msg := if res.is_err then res.error else "Handler returned false";
+            Sync.MutexLock(mut borrow bus.lock);
+            bus.dead_letters.Push(EventDeadLetter(event: ev, pattern: matched[i].pattern, error_msg: err_msg));
+            Sync.MutexUnlock(mut borrow bus.lock);
+        end if;
+        i := i + 1;
+    end while;
+
+    return EventDispatchReport(matched_handlers: n, succeeded: ok_cnt, failed: fail_cnt);
+end BusPublish;
+
+function BusBridgeToRedis(mut borrow cli: RedisClient; borrow ev: DomainEvent; use_streams: Bool) return Result<String, String> is
+var
+    pub_r: Result<Int64, String>;
+begin
+    if use_streams then
+        return RedisXAdd(mut borrow cli, borrow ev.topic, "payload", borrow ev.payload_json);
+    end if;
+    pub_r := RedisPublish(mut borrow cli, borrow ev.topic, borrow ev.payload_json);
+    if pub_r.is_err then return Err(pub_r.error); end if;
+    return Ok(IntToStr(pub_r.value));
+end BusBridgeToRedis;
+
+// ---------------------------------------------------------------------------
+// Background Job Queue (In-Memory + Optional SQLite Persistence + DLQ)
+// ---------------------------------------------------------------------------
+
+function ZJobEnsureSchema(borrow db_path: String) return Result<Bool, String> is
+var
+    db_r: Result<SqliteDb, String>;
+    db: SqliteDb;
+    empty_p: array of DbValue;
+    q1, q2, q3: Result<DbQueryResult, String>;
+begin
+    if Length(borrow db_path) = 0 then
+        return Ok(true);
+    end if;
+    db_r := SqliteOpen(borrow db_path);
+    if db_r.is_err then return Err(db_r.error); end if;
+    db := db_r.value;
+    SetLength(empty_p, 0);
+    q1 := SqliteExec(borrow db,
+        "CREATE TABLE IF NOT EXISTS zephyr_jobs (" +
+        "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
+        "queue_name TEXT NOT NULL, " +
+        "job_type TEXT NOT NULL, " +
+        "payload_json TEXT NOT NULL, " +
+        "priority INTEGER NOT NULL DEFAULT 0, " +
+        "status TEXT NOT NULL, " +
+        "attempts INTEGER NOT NULL DEFAULT 0, " +
+        "max_attempts INTEGER NOT NULL DEFAULT 3, " +
+        "next_run_epoch INTEGER NOT NULL DEFAULT 0, " +
+        "last_error TEXT NOT NULL DEFAULT '', " +
+        "created_at_epoch INTEGER NOT NULL DEFAULT 0, " +
+        "result_json TEXT NOT NULL DEFAULT '');", borrow empty_p);
+    if q1.is_err then
+        SqliteClose(mut borrow db);
+        return Err(q1.error);
+    end if;
+    q2 := SqliteExec(borrow db, "CREATE INDEX IF NOT EXISTS idx_zephyr_jobs_claim ON zephyr_jobs(queue_name, status, next_run_epoch, priority DESC, id ASC);", borrow empty_p);
+    if q2.is_err then
+        SqliteClose(mut borrow db);
+        return Err(q2.error);
+    end if;
+    q3 := SqliteExec(borrow db, "CREATE INDEX IF NOT EXISTS idx_zephyr_jobs_dlq ON zephyr_jobs(status, id);", borrow empty_p);
+    SqliteClose(mut borrow db);
+    if q3.is_err then return Err(q3.error); end if;
+    return Ok(true);
+end ZJobEnsureSchema;
+
+function ZJobRowToRecord(borrow row: DbRow) return JobRecord is
+begin
+    return JobRecord(
+        id: RowInt(borrow row, "id"),
+        queue_name: RowText(borrow row, "queue_name"),
+        job_type: RowText(borrow row, "job_type"),
+        payload_json: RowText(borrow row, "payload_json"),
+        priority: Int32(RowInt(borrow row, "priority")),
+        status: RowText(borrow row, "status"),
+        attempts: Int32(RowInt(borrow row, "attempts")),
+        max_attempts: Int32(RowInt(borrow row, "max_attempts")),
+        next_run_epoch: RowInt(borrow row, "next_run_epoch"),
+        last_error: RowText(borrow row, "last_error"),
+        created_at_epoch: RowInt(borrow row, "created_at_epoch"),
+        result_json: RowText(borrow row, "result_json")
+    );
+end ZJobRowToRecord;
+
+function NewJobQueue(borrow sqlite_db_path: String; base_backoff_secs, max_backoff_secs: Int64) return Result<JobQueue, String> is
+var
+    jobs_arr, dlq_arr: array of JobRecord;
+    h_arr: array of JobHandlerEntry;
+    sch_r: Result<Bool, String>;
+    eff_base, eff_max: Int64;
+begin
+    if Length(borrow sqlite_db_path) > 0 then
+        sch_r := ZJobEnsureSchema(borrow sqlite_db_path);
+        if sch_r.is_err then return Err(sch_r.error); end if;
+    end if;
+    SetLength(jobs_arr, 0);
+    SetLength(dlq_arr, 0);
+    SetLength(h_arr, 0);
+    eff_base := if base_backoff_secs > 0 then base_backoff_secs else 2;
+    eff_max := if max_backoff_secs >= eff_base then max_backoff_secs else 300;
+    return Ok(JobQueue(
+        lock: Sync.NewMutex(),
+        db_path: sqlite_db_path,
+        jobs: jobs_arr,
+        dlq: dlq_arr,
+        handlers: h_arr,
+        next_id: 1,
+        base_backoff_secs: eff_base,
+        max_backoff_secs: eff_max,
+        completed_total: 0,
+        failed_total: 0
+    ));
+end NewJobQueue;
+
+procedure DestroyJobQueue(mut borrow q: JobQueue) is
+begin
+    Sync.MutexDestroy(mut borrow q.lock);
+    SetLength(q.jobs, 0);
+    SetLength(q.dlq, 0);
+    SetLength(q.handlers, 0);
+end DestroyJobQueue;
+
+procedure RegisterJobHandler(mut borrow q: JobQueue; borrow job_type: String; handler: JobHandlerFn) is
+var
+    i, n: Int32;
+begin
+    Sync.MutexLock(mut borrow q.lock);
+    n := Int32(Length(borrow q.handlers));
+    i := 0;
+    while i < n do
+        if q.handlers[i].job_type = job_type then
+            q.handlers[i].handler := handler;
+            Sync.MutexUnlock(mut borrow q.lock);
+            return;
+        end if;
+        i := i + 1;
+    end while;
+    q.handlers.Push(JobHandlerEntry(job_type: job_type, handler: handler));
+    Sync.MutexUnlock(mut borrow q.lock);
+end RegisterJobHandler;
+
+function ComputeBackoffSecs(attempts: Int32; base_secs, max_secs: Int64) return Int64 is
+var
+    shift_cnt, i: Int32;
+    d, eff_base: Int64;
+begin
+    eff_base := if base_secs > 0 then base_secs else 2;
+    shift_cnt := attempts - 1;
+    if shift_cnt < 0 then shift_cnt := 0; end if;
+    if shift_cnt > 16 then shift_cnt := 16; end if;
+    d := eff_base;
+    i := 0;
+    while i < shift_cnt do
+        d := d * 2;
+        if (max_secs > 0) and (d >= max_secs) then
+            return max_secs;
+        end if;
+        i := i + 1;
+    end while;
+    if (max_secs > 0) and (d > max_secs) then
+        return max_secs;
+    end if;
+    return d;
+end ComputeBackoffSecs;
+
+function EnqueueDelayedJob(mut borrow q: JobQueue; borrow queue_name, job_type, payload_json: String; priority, max_attempts: Int32; run_at_epoch, now_epoch: Int64) return Result<Int64, String> is
+var
+    eff_max_att: Int32;
+    jid: Int64;
+    db_r: Result<SqliteDb, String>;
+    db: SqliteDb;
+    p: array of DbValue;
+    ins_r: Result<DbQueryResult, String>;
+begin
+    eff_max_att := if max_attempts > 0 then max_attempts else 3;
+    Sync.MutexLock(mut borrow q.lock);
+    if Length(borrow q.db_path) > 0 then
+        db_r := SqliteOpen(borrow q.db_path);
+        if db_r.is_err then
+            Sync.MutexUnlock(mut borrow q.lock);
+            return Err(db_r.error);
+        end if;
+        db := db_r.value;
+        SetLength(p, 7);
+        p[0] := ValText(queue_name);
+        p[1] := ValText(job_type);
+        p[2] := ValText(payload_json);
+        p[3] := ValInt(Int64(priority));
+        p[4] := ValInt(Int64(eff_max_att));
+        p[5] := ValInt(run_at_epoch);
+        p[6] := ValInt(now_epoch);
+        ins_r := SqliteExec(borrow db,
+            "INSERT INTO zephyr_jobs (queue_name, job_type, payload_json, priority, status, attempts, max_attempts, next_run_epoch, last_error, created_at_epoch, result_json) " +
+            "VALUES (?, ?, ?, ?, 'pending', 0, ?, ?, '', ?, '');", borrow p);
+        SqliteClose(mut borrow db);
+        Sync.MutexUnlock(mut borrow q.lock);
+        if ins_r.is_err then return Err(ins_r.error); end if;
+        return Ok(ins_r.value.last_insert_id);
+    end if;
+
+    jid := q.next_id;
+    q.next_id := q.next_id + 1;
+    q.jobs.Push(JobRecord(
+        id: jid,
+        queue_name: queue_name,
+        job_type: job_type,
+        payload_json: payload_json,
+        priority: priority,
+        status: "pending",
+        attempts: 0,
+        max_attempts: eff_max_att,
+        next_run_epoch: run_at_epoch,
+        last_error: "",
+        created_at_epoch: now_epoch,
+        result_json: ""
+    ));
+    Sync.MutexUnlock(mut borrow q.lock);
+    return Ok(jid);
+end EnqueueDelayedJob;
+
+function EnqueueJob(mut borrow q: JobQueue; borrow queue_name, job_type, payload_json: String; priority, max_attempts: Int32; now_epoch: Int64) return Result<Int64, String> is
+begin
+    return EnqueueDelayedJob(mut borrow q, borrow queue_name, borrow job_type, borrow payload_json, priority, max_attempts, now_epoch, now_epoch);
+end EnqueueJob;
+
+function ZJobFindHandler(borrow handlers: array of JobHandlerEntry; borrow job_type: String) return Option<JobHandlerFn> is
+var
+    i, n: Int32;
+begin
+    n := Int32(Length(borrow handlers));
+    i := 0;
+    while i < n do
+        if handlers[i].job_type = job_type then
+            return Some(handlers[i].handler);
+        end if;
+        i := i + 1;
+    end while;
+    return None;
+end ZJobFindHandler;
+
+function ProcessNextJob(mut borrow q: JobQueue; borrow queue_name: String; now_epoch: Int64) return Result<Option<JobRecord>, String> is
+var
+    db_r: Result<SqliteDb, String>;
+    db: SqliteDb;
+    p_sel, p_upd: array of DbValue;
+    sel_r, upd_r: Result<DbQueryResult, String>;
+    job: JobRecord;
+    has_job: Bool;
+    i, n, best_idx, best_pri: Int32;
+    best_id, backoff_s, next_ep: Int64;
+    h_opt: Option<JobHandlerFn>;
+    fn_ref: JobHandlerFn;
+    run_res: Result<String, String>;
+    new_att: Int32;
+    new_status, err_msg, res_json: String;
+begin
+    has_job := false;
+    best_idx := -1;
+    job := Default(JobRecord);
+    h_opt := None;
+    run_res := Err("");
+    next_ep := 0;
+
+    Sync.MutexLock(mut borrow q.lock);
+    if Length(borrow q.db_path) > 0 then
+        db_r := SqliteOpen(borrow q.db_path);
+        if db_r.is_err then
+            Sync.MutexUnlock(mut borrow q.lock);
+            return Err(db_r.error);
+        end if;
+        db := db_r.value;
+        _ := SqliteBegin(mut borrow db);
+        SetLength(p_sel, 2);
+        p_sel[0] := ValText(queue_name);
+        p_sel[1] := ValInt(now_epoch);
+        sel_r := SqliteQuery(borrow db,
+            "SELECT * FROM zephyr_jobs WHERE queue_name = ? AND status = 'pending' AND next_run_epoch <= ? " +
+            "ORDER BY priority DESC, id ASC LIMIT 1;", borrow p_sel);
+        if sel_r.is_err then
+            _ := SqliteRollback(mut borrow db);
+            SqliteClose(mut borrow db);
+            Sync.MutexUnlock(mut borrow q.lock);
+            return Err(sel_r.error);
+        end if;
+        if Int32(Length(borrow sel_r.value.rows)) > 0 then
+            job := ZJobRowToRecord(borrow sel_r.value.rows[0]);
+            SetLength(p_upd, 1);
+            p_upd[0] := ValInt(job.id);
+            upd_r := SqliteExec(borrow db, "UPDATE zephyr_jobs SET status = 'running', attempts = attempts + 1 WHERE id = ?;", borrow p_upd);
+            if upd_r.is_err then
+                _ := SqliteRollback(mut borrow db);
+                SqliteClose(mut borrow db);
+                Sync.MutexUnlock(mut borrow q.lock);
+                return Err(upd_r.error);
+            end if;
+            job.status := "running";
+            job.attempts := job.attempts + 1;
+            has_job := true;
+        end if;
+        _ := SqliteCommit(mut borrow db);
+        SqliteClose(mut borrow db);
+    else
+        n := Int32(Length(borrow q.jobs));
+        best_pri := -2147483647;
+        best_id := 9223372036854775807;
+        i := 0;
+        while i < n do
+            if (q.jobs[i].queue_name = queue_name) and (q.jobs[i].status = "pending") and (q.jobs[i].next_run_epoch <= now_epoch) then
+                if (best_idx < 0) or (q.jobs[i].priority > best_pri) or ((q.jobs[i].priority = best_pri) and (q.jobs[i].id < best_id)) then
+                    best_idx := i;
+                    best_pri := q.jobs[i].priority;
+                    best_id := q.jobs[i].id;
+                end if;
+            end if;
+            i := i + 1;
+        end while;
+        if best_idx >= 0 then
+            q.jobs[best_idx].status := "running";
+            q.jobs[best_idx].attempts := q.jobs[best_idx].attempts + 1;
+            job := q.jobs[best_idx];
+            has_job := true;
+        end if;
+    end if;
+    if has_job then
+        h_opt := ZJobFindHandler(borrow q.handlers, borrow job.job_type);
+    end if;
+    Sync.MutexUnlock(mut borrow q.lock);
+
+    if not has_job then
+        return Ok(None);
+    end if;
+
+    if h_opt.is_none then
+        run_res := Err("No handler registered for job_type: " + job.job_type);
+    else
+        fn_ref := h_opt.value;
+        run_res := fn_ref(job);
+    end if;
+
+    new_att := job.attempts;
+    if run_res.is_ok then
+        new_status := "completed";
+        res_json := run_res.value;
+        err_msg := "";
+        next_ep := job.next_run_epoch;
+    else
+        res_json := "";
+        err_msg := run_res.error;
+        if new_att >= job.max_attempts then
+            new_status := "dead";
+            next_ep := now_epoch;
+        else
+            backoff_s := ComputeBackoffSecs(new_att, q.base_backoff_secs, q.max_backoff_secs);
+            new_status := "pending";
+            next_ep := now_epoch + backoff_s;
+        end if;
+    end if;
+
+    job.status := new_status;
+    job.last_error := err_msg;
+    job.result_json := res_json;
+    job.next_run_epoch := next_ep;
+
+    Sync.MutexLock(mut borrow q.lock);
+    if run_res.is_ok then
+        q.completed_total := q.completed_total + 1;
+    else
+        q.failed_total := q.failed_total + 1;
+    end if;
+
+    if Length(borrow q.db_path) > 0 then
+        db_r := SqliteOpen(borrow q.db_path);
+        if db_r.is_err then
+            Sync.MutexUnlock(mut borrow q.lock);
+            return Err(db_r.error);
+        end if;
+        db := db_r.value;
+        SetLength(p_upd, 5);
+        p_upd[0] := ValText(new_status);
+        p_upd[1] := ValInt(next_ep);
+        p_upd[2] := ValText(err_msg);
+        p_upd[3] := ValText(res_json);
+        p_upd[4] := ValInt(job.id);
+        upd_r := SqliteExec(borrow db, "UPDATE zephyr_jobs SET status = ?, next_run_epoch = ?, last_error = ?, result_json = ? WHERE id = ?;", borrow p_upd);
+        SqliteClose(mut borrow db);
+        Sync.MutexUnlock(mut borrow q.lock);
+        if upd_r.is_err then return Err(upd_r.error); end if;
+    else
+        n := Int32(Length(borrow q.jobs));
+        i := 0;
+        while i < n do
+            if q.jobs[i].id = job.id then
+                if new_status = "dead" then
+                    q.jobs.Delete(i);
+                    q.dlq.Push(job);
+                else
+                    q.jobs[i] := job;
+                end if;
+                break;
+            end if;
+            i := i + 1;
+        end while;
+        Sync.MutexUnlock(mut borrow q.lock);
+    end if;
+
+    return Ok(Some(job));
+end ProcessNextJob;
+
+function DrainQueueJobs(mut borrow q: JobQueue; borrow queue_name: String; now_epoch: Int64; max_steps: Int32) return Result<Int32, String> is
+var
+    steps, lim: Int32;
+    r: Result<Option<JobRecord>, String>;
+begin
+    lim := if max_steps > 0 then max_steps else 100;
+    steps := 0;
+    while steps < lim do
+        r := ProcessNextJob(mut borrow q, borrow queue_name, now_epoch);
+        if r.is_err then return Err(r.error); end if;
+        if r.value.is_none then
+            break;
+        end if;
+        steps := steps + 1;
+    end while;
+    return Ok(steps);
+end DrainQueueJobs;
+
+function ListDeadLetterJobs(mut borrow q: JobQueue; borrow queue_name: String) return Result<array of JobRecord, String> is
+var
+    out_arr: array of JobRecord;
+    db_r: Result<SqliteDb, String>;
+    db: SqliteDb;
+    p: array of DbValue;
+    qr: Result<DbQueryResult, String>;
+    i, n: Int32;
+begin
+    SetLength(out_arr, 0);
+    Sync.MutexLock(mut borrow q.lock);
+    if Length(borrow q.db_path) > 0 then
+        db_r := SqliteOpen(borrow q.db_path);
+        if db_r.is_err then
+            Sync.MutexUnlock(mut borrow q.lock);
+            return Err(db_r.error);
+        end if;
+        db := db_r.value;
+        SetLength(p, 1);
+        p[0] := ValText(queue_name);
+        qr := SqliteQuery(borrow db, "SELECT * FROM zephyr_jobs WHERE queue_name = ? AND status = 'dead' ORDER BY id ASC;", borrow p);
+        SqliteClose(mut borrow db);
+        Sync.MutexUnlock(mut borrow q.lock);
+        if qr.is_err then return Err(qr.error); end if;
+        n := Int32(Length(borrow qr.value.rows));
+        i := 0;
+        while i < n do
+            out_arr.Push(ZJobRowToRecord(borrow qr.value.rows[i]));
+            i := i + 1;
+        end while;
+        return Ok(out_arr);
+    end if;
+
+    n := Int32(Length(borrow q.dlq));
+    i := 0;
+    while i < n do
+        if q.dlq[i].queue_name = queue_name then
+            out_arr.Push(q.dlq[i]);
+        end if;
+        i := i + 1;
+    end while;
+    Sync.MutexUnlock(mut borrow q.lock);
+    return Ok(out_arr);
+end ListDeadLetterJobs;
+
+function RequeueDeadLetterJob(mut borrow q: JobQueue; job_id, now_epoch: Int64) return Result<Bool, String> is
+var
+    db_r: Result<SqliteDb, String>;
+    db: SqliteDb;
+    p: array of DbValue;
+    upd_r: Result<DbQueryResult, String>;
+    i, n: Int32;
+    jrec: JobRecord;
+begin
+    Sync.MutexLock(mut borrow q.lock);
+    if Length(borrow q.db_path) > 0 then
+        db_r := SqliteOpen(borrow q.db_path);
+        if db_r.is_err then
+            Sync.MutexUnlock(mut borrow q.lock);
+            return Err(db_r.error);
+        end if;
+        db := db_r.value;
+        SetLength(p, 2);
+        p[0] := ValInt(now_epoch);
+        p[1] := ValInt(job_id);
+        upd_r := SqliteExec(borrow db, "UPDATE zephyr_jobs SET status = 'pending', attempts = 0, next_run_epoch = ?, last_error = '' WHERE id = ? AND status = 'dead';", borrow p);
+        SqliteClose(mut borrow db);
+        Sync.MutexUnlock(mut borrow q.lock);
+        if upd_r.is_err then return Err(upd_r.error); end if;
+        return Ok(upd_r.value.affected_rows > 0);
+    end if;
+
+    n := Int32(Length(borrow q.dlq));
+    i := 0;
+    while i < n do
+        if q.dlq[i].id = job_id then
+            jrec := q.dlq[i];
+            q.dlq.Delete(i);
+            jrec.status := "pending";
+            jrec.attempts := 0;
+            jrec.next_run_epoch := now_epoch;
+            jrec.last_error := "";
+            q.jobs.Push(jrec);
+            Sync.MutexUnlock(mut borrow q.lock);
+            return Ok(true);
+        end if;
+        i := i + 1;
+    end while;
+    Sync.MutexUnlock(mut borrow q.lock);
+    return Ok(false);
+end RequeueDeadLetterJob;
+
+// ---------------------------------------------------------------------------
+// Declarative 5-Field Cron Matcher & Scheduler (UTC)
+// ---------------------------------------------------------------------------
+
+function ZCronFieldMatches(borrow field_expr: String; val, min_v, max_v: Int32) return Result<Bool, String> is
+var
+    parts, step_parts, range_parts: array of String;
+    i, n, step_v, lo, hi, eff_v: Int32;
+    tok, base_s: String;
+    opt_a, opt_b, opt_step: Option<Int32>;
+begin
+    parts := Split(Trim(field_expr), ",");
+    n := Int32(Length(parts));
+    if n = 0 then return Err("Empty cron field"); end if;
+    i := 0;
+    while i < n do
+        tok := Trim(parts[i]);
+        if Length(borrow tok) = 0 then return Err("Empty token in cron field"); end if;
+        step_v := 1;
+        base_s := tok;
+        if IndexOf(tok, "/") >= 0 then
+            step_parts := Split(tok, "/");
+            if Int32(Length(step_parts)) <> 2 then
+                return Err("Invalid cron step: " + tok);
+            end if;
+            base_s := Trim(step_parts[0]);
+            opt_step := TryStrToInt(Trim(step_parts[1]));
+            if opt_step.is_none or (opt_step.value <= 0) then
+                return Err("Invalid cron step divisor: " + tok);
+            end if;
+            step_v := opt_step.value;
+        end if;
+
+        if base_s = "*" then
+            lo := min_v;
+            hi := max_v;
+        else if IndexOf(base_s, "-") >= 0 then
+            range_parts := Split(base_s, "-");
+            if Int32(Length(range_parts)) <> 2 then
+                return Err("Invalid cron range: " + tok);
+            end if;
+            opt_a := TryStrToInt(Trim(range_parts[0]));
+            opt_b := TryStrToInt(Trim(range_parts[1]));
+            if opt_a.is_none or opt_b.is_none then
+                return Err("Non-numeric cron range: " + tok);
+            end if;
+            lo := opt_a.value;
+            hi := opt_b.value;
+            if (lo < min_v) or (hi > max_v) or (lo > hi) then
+                return Err("Cron range out of bounds: " + tok);
+            end if;
+        else
+            opt_a := TryStrToInt(base_s);
+            if opt_a.is_none then
+                return Err("Invalid cron value: " + tok);
+            end if;
+            lo := opt_a.value;
+            // Allow 7 as Sunday alias for 0 when bounds are 0..6
+            if (min_v = 0) and (max_v = 6) and (lo = 7) then
+                lo := 0;
+            end if;
+            if (lo < min_v) or (lo > max_v) then
+                return Err("Cron value out of bounds: " + tok);
+            end if;
+            hi := if IndexOf(tok, "/") >= 0 then max_v else lo;
+        end if;
+
+        eff_v := val;
+        if (eff_v >= lo) and (eff_v <= hi) then
+            if ((eff_v - lo) mod step_v) = 0 then
+                return Ok(true);
+            end if;
+        end if;
+        i := i + 1;
+    end while;
+    return Ok(false);
+end ZCronFieldMatches;
+
+procedure ZCronEpochToUtc(epoch_sec: Int64; mut borrow out_min, out_hour, out_day, out_mon, out_dow: Int32) is
+var
+    days, rem, z, era, doe, yoe, doy, mp, d, m, y, dow_raw: Int64;
+begin
+    days := epoch_sec div 86400;
+    rem := epoch_sec mod 86400;
+    if rem < 0 then
+        rem := rem + 86400;
+        days := days - 1;
+    end if;
+    out_hour := Int32(rem div 3600);
+    out_min := Int32((rem mod 3600) div 60);
+
+    // 1970-01-01 was Thursday (4 = Sun=0..Sat=6)
+    dow_raw := (days + 4) mod 7;
+    if dow_raw < 0 then dow_raw := dow_raw + 7; end if;
+    out_dow := Int32(dow_raw);
+
+    // Howard Hinnant civil-from-days algorithm
+    z := days + 719468;
+    era := (if z >= 0 then z else (z - 146096)) div 146097;
+    doe := z - (era * 146097);
+    yoe := (doe - (doe div 1460) + (doe div 36524) - (doe div 146096)) div 365;
+    y := yoe + (era * 400);
+    doy := doe - ((365 * yoe) + (yoe div 4) - (yoe div 100));
+    mp := ((5 * doy) + 2) div 153;
+    d := doy - (((153 * mp) + 2) div 5) + 1;
+    m := mp + (if mp < 10 then 3 else -9);
+    if m <= 2 then y := y + 1; end if;
+    out_day := Int32(d);
+    out_mon := Int32(m);
+end ZCronEpochToUtc;
+
+function ZCronSplitFields(borrow expr: String) return array of String is
+var
+    raw_parts, out_parts: array of String;
+    i, n: Int32;
+    t: String;
+begin
+    raw_parts := Split(Trim(expr), " ");
+    SetLength(out_parts, 0);
+    n := Int32(Length(raw_parts));
+    i := 0;
+    while i < n do
+        t := Trim(raw_parts[i]);
+        if Length(borrow t) > 0 then
+            out_parts.Push(t);
+        end if;
+        i := i + 1;
+    end while;
+    return out_parts;
+end ZCronSplitFields;
+
+function CronMatchesUtc(borrow expr: String; epoch_sec: Int64) return Result<Bool, String> is
+var
+    fields: array of String;
+    min_v, hour_v, day_v, mon_v, dow_v: Int32;
+    r0, r1, r2, r3, r4: Result<Bool, String>;
+begin
+    fields := ZCronSplitFields(borrow expr);
+    if Int32(Length(fields)) <> 5 then
+        return Err("Cron expression must have 5 space-separated fields: min hour dom month dow");
+    end if;
+    min_v := 0; hour_v := 0; day_v := 1; mon_v := 1; dow_v := 0;
+    ZCronEpochToUtc(epoch_sec, mut borrow min_v, mut borrow hour_v, mut borrow day_v, mut borrow mon_v, mut borrow dow_v);
+
+    r0 := ZCronFieldMatches(borrow fields[0], min_v, 0, 59);
+    if r0.is_err then return r0; end if;
+    r1 := ZCronFieldMatches(borrow fields[1], hour_v, 0, 23);
+    if r1.is_err then return r1; end if;
+    r2 := ZCronFieldMatches(borrow fields[2], day_v, 1, 31);
+    if r2.is_err then return r2; end if;
+    r3 := ZCronFieldMatches(borrow fields[3], mon_v, 1, 12);
+    if r3.is_err then return r3; end if;
+    r4 := ZCronFieldMatches(borrow fields[4], dow_v, 0, 6);
+    if r4.is_err then return r4; end if;
+
+    return Ok(r0.value and r1.value and r2.value and r3.value and r4.value);
+end CronMatchesUtc;
+
+function NextCronMatchUtc(borrow expr: String; after_epoch: Int64; max_scan_mins: Int32) return Option<Int64> is
+var
+    cur_min_ep: Int64;
+    i, lim: Int32;
+    r: Result<Bool, String>;
+begin
+    lim := if max_scan_mins > 0 then max_scan_mins else 525600;
+    cur_min_ep := ((after_epoch div 60) + 1) * 60;
+    i := 0;
+    while i < lim do
+        r := CronMatchesUtc(borrow expr, cur_min_ep);
+        if r.is_err then return None; end if;
+        if r.value then
+            return Some(cur_min_ep);
+        end if;
+        cur_min_ep := cur_min_ep + 60;
+        i := i + 1;
+    end while;
+    return None;
+end NextCronMatchUtc;
+
+function NewCronRunner() return CronRunner is
+var
+    arr: array of CronJob;
+begin
+    SetLength(arr, 0);
+    return CronRunner(jobs: arr, enqueued_total: 0);
+end NewCronRunner;
+
+procedure AddCronJob(mut borrow runner: CronRunner; borrow name, cron_expr, queue_name, job_type, payload_json: String; max_attempts: Int32) is
+begin
+    runner.jobs.Push(CronJob(
+        name: name,
+        cron_expr: cron_expr,
+        queue_name: queue_name,
+        job_type: job_type,
+        payload_json: payload_json,
+        max_attempts: if max_attempts > 0 then max_attempts else 3,
+        last_fired_minute: -1,
+        enabled: true
+    ));
+end AddCronJob;
+
+function TickCronJobs(mut borrow runner: CronRunner; mut borrow q: JobQueue; now_epoch: Int64) return Result<Int32, String> is
+var
+    cur_min: Int64;
+    i, n, fired: Int32;
+    mr: Result<Bool, String>;
+    er: Result<Int64, String>;
+begin
+    cur_min := now_epoch div 60;
+    n := Int32(Length(borrow runner.jobs));
+    fired := 0;
+    i := 0;
+    while i < n do
+        if runner.jobs[i].enabled and (runner.jobs[i].last_fired_minute <> cur_min) then
+            mr := CronMatchesUtc(borrow runner.jobs[i].cron_expr, now_epoch);
+            if mr.is_err then return Err("Cron '" + runner.jobs[i].name + "': " + mr.error); end if;
+            if mr.value then
+                er := EnqueueJob(mut borrow q, borrow runner.jobs[i].queue_name, borrow runner.jobs[i].job_type, borrow runner.jobs[i].payload_json, 0, runner.jobs[i].max_attempts, now_epoch);
+                if er.is_err then return Err(er.error); end if;
+                runner.jobs[i].last_fired_minute := cur_min;
+                runner.enqueued_total := runner.enqueued_total + 1;
+                fired := fired + 1;
+            end if;
+        end if;
+        i := i + 1;
+    end while;
+    return Ok(fired);
+end TickCronJobs;
+
+end ZephyrJobs.

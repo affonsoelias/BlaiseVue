@@ -28,7 +28,12 @@ vendor/zephyr/
 │   ├── zephyr_soa.dels       # Interface-based SOA, JSON-RPC 2.0/BVRpc, binary ZRPC, WS callbacks & client codegen
 │   ├── zephyr_open_api.dels  # Unified OpenAPI 3.1 spec (/openapi.json) & built-in Swagger UI (/docs)
 │   ├── zephyr_crypto.dels    # Audited OpenSSL 4.1 (libcrypto) FFI: Argon2id, AEAD GCM/ChaCha20, Ed25519/RSA/ECDSA
-│   └── zephyr_auth.dels      # Enterprise JWT (HS/RS/ES/EdDSA), JWKS/OIDC, API keys, RBAC, CSRF, lockout & audit chain
+│   ├── zephyr_auth.dels      # Enterprise JWT (HS/RS/ES/EdDSA), JWKS/OIDC, API keys, RBAC, CSRF, lockout & audit chain
+│   ├── zephyr_cache.dels     # Lock-striped LRU+TTL cache with tag invalidation & Redis/Valkey RESP2 client
+│   ├── zephyr_jobs.dels      # Wildcard EventBus, persistent SQLite JobQueue, backoff, DLQ & 5-field UTC CronRunner
+│   ├── zephyr_ddd.dels       # DDD AggregateRoot, transactional SQLite UnitOfWork & CQRS Command/Query Bus
+│   ├── zephyr_client.dels    # Outbound HTTP/1.1 & HTTPS (libssl) client, retries/redirects & HMAC webhook verifier
+│   └── zephyr_report.dels    # Mustache/HTML template engine & native multi-page PDF 1.4 report generator + OkPdf
 ├── tests/
 │   └── zephyr_test.dels     # Dual-backend unit test suite (delsafec test --target=all)
 └── examples/

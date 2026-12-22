@@ -1,0 +1,638 @@
+module ZephyrClient;
+
+import Url;
+import Bytes;
+import ZephyrHttp;
+import ZephyrCrypto;
+
+interface
+
+type
+    ClientResponse = record
+        status_code: Int32;
+        headers_raw: String;
+        body: String;
+        attempts_used: Int32;
+    end record;
+
+    ZephyrHttpClient = record
+        base_url: String;
+        timeout_ms: Int32;
+        max_retries: Int32;
+        retry_backoff_ms: Int32;
+        max_redirects: Int32;
+        verify_tls: Bool;
+        default_headers: String;
+    end record;
+
+function NewHttpClient(borrow base_url: String) return ZephyrHttpClient;
+function ClientHeaderValue(borrow resp: ClientResponse; borrow name: String) return String;
+function ClientIsSuccess(borrow resp: ClientResponse) return Bool;
+
+function ClientRequestRaw(borrow cli: ZephyrHttpClient; borrow method, path_or_url, content_type, body, extra_headers: String) return Result<ClientResponse, String>;
+function ClientGet(borrow cli: ZephyrHttpClient; borrow path_or_url: String) return Result<ClientResponse, String>;
+function ClientPostJson(borrow cli: ZephyrHttpClient; borrow path_or_url, json_body: String) return Result<ClientResponse, String>;
+function ClientPutJson(borrow cli: ZephyrHttpClient; borrow path_or_url, json_body: String) return Result<ClientResponse, String>;
+function ClientPatchJson(borrow cli: ZephyrHttpClient; borrow path_or_url, json_body: String) return Result<ClientResponse, String>;
+function ClientDelete(borrow cli: ZephyrHttpClient; borrow path_or_url: String) return Result<ClientResponse, String>;
+
+function SignWebhookPayloadSha256(borrow secret, raw_body: String) return String;
+function VerifyWebhookHmacSha256Hex(borrow secret, raw_body, signature_hdr: String) return Bool;
+function VerifyStripeWebhookSignature(borrow secret, raw_body, stripe_sig_hdr: String; now_epoch, tolerance_secs: Int64) return Result<Bool, String>;
+
+implementation
+
+impl ZephyrHttpClient
+    function WithTimeout(self; timeout_ms: Int32) return ZephyrHttpClient is
+    begin
+        return ZephyrHttpClient(
+            base_url: self.base_url,
+            timeout_ms: timeout_ms,
+            max_retries: self.max_retries,
+            retry_backoff_ms: self.retry_backoff_ms,
+            max_redirects: self.max_redirects,
+            verify_tls: self.verify_tls,
+            default_headers: self.default_headers
+        );
+    end WithTimeout;
+
+    function WithRetries(self; max_retries, backoff_ms: Int32) return ZephyrHttpClient is
+    begin
+        return ZephyrHttpClient(
+            base_url: self.base_url,
+            timeout_ms: self.timeout_ms,
+            max_retries: max_retries,
+            retry_backoff_ms: backoff_ms,
+            max_redirects: self.max_redirects,
+            verify_tls: self.verify_tls,
+            default_headers: self.default_headers
+        );
+    end WithRetries;
+
+    function WithHeader(self; borrow hdr_name, hdr_val: String) return ZephyrHttpClient is
+    begin
+        return ZephyrHttpClient(
+            base_url: self.base_url,
+            timeout_ms: self.timeout_ms,
+            max_retries: self.max_retries,
+            retry_backoff_ms: self.retry_backoff_ms,
+            max_redirects: self.max_redirects,
+            verify_tls: self.verify_tls,
+            default_headers: self.default_headers + hdr_name + ": " + hdr_val + "\r\n"
+        );
+    end WithHeader;
+
+    function WithBearer(self; borrow token: String) return ZephyrHttpClient is
+    begin
+        return self.WithHeader("Authorization", "Bearer " + token);
+    end WithBearer;
+
+    function WithMaxRedirects(self; max_redirects: Int32) return ZephyrHttpClient is
+    begin
+        return ZephyrHttpClient(
+            base_url: self.base_url,
+            timeout_ms: self.timeout_ms,
+            max_retries: self.max_retries,
+            retry_backoff_ms: self.retry_backoff_ms,
+            max_redirects: max_redirects,
+            verify_tls: self.verify_tls,
+            default_headers: self.default_headers
+        );
+    end WithMaxRedirects;
+
+    function WithInsecureTls(self; insecure: Bool) return ZephyrHttpClient is
+    begin
+        return ZephyrHttpClient(
+            base_url: self.base_url,
+            timeout_ms: self.timeout_ms,
+            max_retries: self.max_retries,
+            retry_backoff_ms: self.retry_backoff_ms,
+            max_redirects: self.max_redirects,
+            verify_tls: not insecure,
+            default_headers: self.default_headers
+        );
+    end WithInsecureTls;
+end impl;
+
+const
+    ZCLI_SSL_CTRL_SET_TLSEXT_HOSTNAME: CInt = 55;
+    ZCLI_SSL_VERIFY_NONE: CInt = 0;
+    ZCLI_SSL_VERIFY_PEER: CInt = 1;
+
+@link_name("TLS_client_method")
+extern c "libssl" function ZCliTlsClientMethod() return Pointer;
+
+@link_name("SSL_CTX_new")
+extern c "libssl" function ZCliSslCtxNew(meth: Pointer) return Pointer;
+
+@link_name("SSL_CTX_free")
+extern c "libssl" procedure ZCliSslCtxFree(ctx: Pointer);
+
+@link_name("SSL_CTX_set_default_verify_paths")
+extern c "libssl" function ZCliSslCtxSetDefaultVerifyPaths(ctx: Pointer) return CInt;
+
+@link_name("SSL_CTX_set_verify")
+extern c "libssl" procedure ZCliSslCtxSetVerify(ctx: Pointer; mode: CInt; cb: Pointer);
+
+@link_name("SSL_new")
+extern c "libssl" function ZCliSslNew(ctx: Pointer) return Pointer;
+
+@link_name("SSL_free")
+extern c "libssl" procedure ZCliSslFree(ssl: Pointer);
+
+@link_name("SSL_set_fd")
+extern c "libssl" function ZCliSslSetFd(ssl: Pointer; fd: CInt) return CInt;
+
+@link_name("SSL_set1_host")
+extern c "libssl" function ZCliSslSet1Host(ssl: Pointer; host: CStr) return CInt;
+
+@link_name("SSL_ctrl")
+extern c "libssl" function ZCliSslCtrl(ssl: Pointer; cmd: CInt; larg: CLong; parg: CStr) return CLong;
+
+@link_name("SSL_connect")
+extern c "libssl" function ZCliSslConnect(ssl: Pointer) return CInt;
+
+@link_name("SSL_write")
+extern c "libssl" function ZCliSslWrite(ssl, buf: Pointer; num: CInt) return CInt;
+
+@link_name("SSL_read")
+extern c "libssl" function ZCliSslRead(ssl, buf: Pointer; num: CInt) return CInt;
+
+@link_name("SSL_shutdown")
+extern c "libssl" function ZCliSslShutdown(ssl: Pointer) return CInt;
+
+function NewHttpClient(borrow base_url: String) return ZephyrHttpClient is
+begin
+    return ZephyrHttpClient(
+        base_url: base_url,
+        timeout_ms: 5000,
+        max_retries: 2,
+        retry_backoff_ms: 50,
+        max_redirects: 5,
+        verify_tls: true,
+        default_headers: ""
+    );
+end NewHttpClient;
+
+function ClientHeaderValue(borrow resp: ClientResponse; borrow name: String) return String is
+begin
+    return GetHeaderRaw(borrow resp.headers_raw, borrow name);
+end ClientHeaderValue;
+
+function ClientIsSuccess(borrow resp: ClientResponse) return Bool is
+begin
+    return (resp.status_code >= 200) and (resp.status_code < 300);
+end ClientIsSuccess;
+
+function ZCliJoinUrl(borrow base_url, path_or_url: String) return String is
+var
+    low_p, b_clean, p_clean: String;
+begin
+    low_p := LowerCase(Trim(path_or_url));
+    if StartsWith(low_p, "http://") or StartsWith(low_p, "https://") then
+        return Trim(path_or_url);
+    end if;
+    b_clean := Trim(base_url);
+    while EndsWith(b_clean, "/") do
+        b_clean := Substring(borrow b_clean, 0, UInt32(Int32(Length(borrow b_clean)) - 1));
+    end while;
+    p_clean := Trim(path_or_url);
+    if Length(borrow p_clean) = 0 then
+        p_clean := "/";
+    else if not StartsWith(p_clean, "/") then
+        p_clean := "/" + p_clean;
+    end if;
+    return b_clean + p_clean;
+end ZCliJoinUrl;
+
+function ZCliResolveRedirectUrl(borrow current_url, location: String) return String is
+var
+    loc_t, low_l: String;
+    up_r: Result<Url.ParsedUrl, Url.UrlError>;
+begin
+    loc_t := Trim(location);
+    low_l := LowerCase(loc_t);
+    if StartsWith(low_l, "http://") or StartsWith(low_l, "https://") then
+        return loc_t;
+    end if;
+    up_r := Url.Parse(borrow current_url);
+    if up_r.is_err then
+        return loc_t;
+    end if;
+    return ZCliJoinUrl(Url.Origin(borrow up_r.value), borrow loc_t);
+end ZCliResolveRedirectUrl;
+
+function ZCliParseHexInt(borrow s: String) return Int32 is
+var
+    t: String;
+    i, n, b, d, acc: Int32;
+begin
+    t := Trim(s);
+    if IndexOf(t, ";") >= 0 then
+        t := Trim(Substring(borrow t, 0, UInt32(IndexOf(t, ";"))));
+    end if;
+    n := Int32(Length(borrow t));
+    if n = 0 then return -1; end if;
+    acc := 0;
+    i := 0;
+    while i < n do
+        b := ByteAt(t, i);
+        if (b >= 48) and (b <= 57) then d := b - 48;
+        else if (b >= 65) and (b <= 70) then d := (b - 65) + 10;
+        else if (b >= 97) and (b <= 102) then d := (b - 97) + 10;
+        else return -1;
+        end if;
+        acc := (acc * 16) + d;
+        i := i + 1;
+    end while;
+    return acc;
+end ZCliParseHexInt;
+
+function ZCliIndexOfFrom(borrow haystack, needle: String; start_pos: Int32) return Int32 is
+var
+    nh, nn, i: Int32;
+begin
+    nh := Int32(Length(borrow haystack));
+    nn := Int32(Length(borrow needle));
+    if (nn = 0) or (start_pos < 0) or ((start_pos + nn) > nh) then
+        return -1;
+    end if;
+    i := start_pos;
+    while (i + nn) <= nh do
+        if Substring(borrow haystack, UInt32(i), UInt32(nn)) = needle then
+            return i;
+        end if;
+        i := i + 1;
+    end while;
+    return -1;
+end ZCliIndexOfFrom;
+
+function ZCliDecodeChunkedBody(borrow raw_body: String) return String is
+var
+    pos, n, crlf, chunk_sz: Int32;
+    sz_line, out_s: String;
+begin
+    n := Int32(Length(borrow raw_body));
+    pos := 0;
+    out_s := "";
+    while pos < n do
+        crlf := ZCliIndexOfFrom(borrow raw_body, "\r\n", pos);
+        if crlf < 0 then
+            break;
+        end if;
+        sz_line := Substring(borrow raw_body, UInt32(pos), UInt32(crlf - pos));
+        chunk_sz := ZCliParseHexInt(borrow sz_line);
+        if chunk_sz <= 0 then
+            break;
+        end if;
+        pos := crlf + 2;
+        if (pos + chunk_sz) > n then
+            out_s := out_s + Substring(borrow raw_body, UInt32(pos), UInt32(n - pos));
+            break;
+        end if;
+        out_s := out_s + Substring(borrow raw_body, UInt32(pos), UInt32(chunk_sz));
+        pos := pos + chunk_sz + 2; // skip trailing CRLF
+    end while;
+    return out_s;
+end ZCliDecodeChunkedBody;
+
+function ZCliDoSingleHop(borrow cli: ZephyrHttpClient; borrow method, full_url, content_type, body, extra_headers: String) return Result<ClientResponse, String> is
+var
+    up_r: Result<Url.ParsedUrl, Url.UrlError>;
+    u: Url.ParsedUrl;
+    use_tls: Bool;
+    port, fd, i, n_read, hdr_end, crlf_pos, sp1, code_i, eff_to: Int32;
+    req_path, req_s, raw_resp, status_line, hdr_block, raw_body, te_hdr, chunk_s: String;
+    req_b, read_buf: array of UInt8;
+    ctx, ssl: Pointer;
+    n_wr, n_rd: CInt;
+    code_opt: Option<Int32>;
+begin
+    up_r := Url.Parse(borrow full_url);
+    if up_r.is_err then
+        return Err("Invalid URL: " + full_url);
+    end if;
+    u := up_r.value;
+    use_tls := LowerCase(u.scheme) = "https";
+    if (not use_tls) and (LowerCase(u.scheme) <> "http") then
+        return Err("Unsupported URL scheme: " + u.scheme);
+    end if;
+    port := Url.EffectivePort(borrow u);
+    if port <= 0 then
+        port := if use_tls then 443 else 80;
+    end if;
+
+    req_path := u.path;
+    if Length(borrow req_path) = 0 then req_path := "/"; end if;
+    if Length(borrow u.query) > 0 then req_path := req_path + "?" + u.query; end if;
+
+    eff_to := if cli.timeout_ms > 0 then cli.timeout_ms else 5000;
+    fd := SocketConnect(u.host, UInt32(port));
+    if fd < 0 then
+        return Err("Connection failed to " + u.host + ":" + IntToStr(port));
+    end if;
+    SocketSetTimeout(fd, eff_to, eff_to);
+
+    req_s := UpperCase(method) + " " + req_path + " HTTP/1.1\r\n" +
+             "Host: " + u.host + (if ((use_tls and (port <> 443)) or ((not use_tls) and (port <> 80))) then (":" + IntToStr(port)) else "") + "\r\n" +
+             "User-Agent: ZephyrClient/0.7.0\r\n" +
+             cli.default_headers + extra_headers;
+    if Length(borrow body) > 0 then
+        if Length(borrow content_type) > 0 then
+            req_s := req_s + "Content-Type: " + content_type + "\r\n";
+        end if;
+        req_s := req_s + "Content-Length: " + IntToStr(Int32(Length(borrow body))) + "\r\n";
+    end if;
+    req_s := req_s + "Connection: close\r\n\r\n" + body;
+
+    raw_resp := "";
+    if use_tls then
+        ctx := ZCliSslCtxNew(ZCliTlsClientMethod());
+        if ctx = nil then
+            SocketClose(fd);
+            return Err("OpenSSL SSL_CTX_new failed");
+        end if;
+        if cli.verify_tls then
+            _ := ZCliSslCtxSetDefaultVerifyPaths(ctx);
+            ZCliSslCtxSetVerify(ctx, ZCLI_SSL_VERIFY_PEER, nil);
+        else
+            ZCliSslCtxSetVerify(ctx, ZCLI_SSL_VERIFY_NONE, nil);
+        end if;
+        ssl := ZCliSslNew(ctx);
+        if ssl = nil then
+            ZCliSslCtxFree(ctx);
+            SocketClose(fd);
+            return Err("OpenSSL SSL_new failed");
+        end if;
+        _ := ZCliSslSetFd(ssl, CInt(fd));
+        if cli.verify_tls then
+            _ := ZCliSslSet1Host(ssl, CStr(u.host));
+        end if;
+        _ := ZCliSslCtrl(ssl, ZCLI_SSL_CTRL_SET_TLSEXT_HOSTNAME, CLong(0), CStr(u.host));
+        if ZCliSslConnect(ssl) <> CInt(1) then
+            ZCliSslFree(ssl);
+            ZCliSslCtxFree(ctx);
+            SocketClose(fd);
+            return Err("TLS handshake failed for " + u.host);
+        end if;
+        req_b := Bytes.FromStr(borrow req_s);
+        n_wr := ZCliSslWrite(ssl, @req_b[0], CInt(Length(borrow req_b)));
+        if n_wr <= CInt(0) then
+            _ := ZCliSslShutdown(ssl);
+            ZCliSslFree(ssl);
+            ZCliSslCtxFree(ctx);
+            SocketClose(fd);
+            return Err("TLS write failed");
+        end if;
+        SetLength(read_buf, 4096);
+        while true do
+            n_rd := ZCliSslRead(ssl, @read_buf[0], CInt(4096));
+            if n_rd <= CInt(0) then break; end if;
+            n_read := Int32(n_rd);
+            if n_read < 4096 then
+                SetLength(read_buf, n_read);
+                raw_resp := raw_resp + Bytes.ToStr(borrow read_buf);
+                SetLength(read_buf, 4096);
+            else
+                raw_resp := raw_resp + Bytes.ToStr(borrow read_buf);
+            end if;
+        end while;
+        _ := ZCliSslShutdown(ssl);
+        ZCliSslFree(ssl);
+        ZCliSslCtxFree(ctx);
+        SocketClose(fd);
+    else
+        SocketSend(fd, req_s);
+        i := 0;
+        while i < 4096 do
+            chunk_s := SocketRecv(fd, 4096);
+            if Length(borrow chunk_s) = 0 then break; end if;
+            raw_resp := raw_resp + chunk_s;
+            i := i + 1;
+        end while;
+        SocketClose(fd);
+    end if;
+
+    hdr_end := FindHeaderEnd(borrow raw_resp);
+    if hdr_end < 0 then
+        return Err("Malformed HTTP response from " + u.host);
+    end if;
+    crlf_pos := IndexOf(raw_resp, "\r\n");
+    if crlf_pos < 0 then
+        return Err("Missing HTTP status line");
+    end if;
+    status_line := Substring(borrow raw_resp, 0, UInt32(crlf_pos));
+    sp1 := IndexOf(status_line, " ");
+    if sp1 < 0 then
+        return Err("Invalid HTTP status line: " + status_line);
+    end if;
+    code_opt := TryStrToInt(Substring(borrow status_line, UInt32(sp1 + 1), 3));
+    if code_opt.is_none then
+        return Err("Unparseable HTTP status code");
+    end if;
+    code_i := code_opt.value;
+    hdr_block := Substring(borrow raw_resp, UInt32(crlf_pos + 2), UInt32(hdr_end - (crlf_pos + 2)));
+    raw_body := Substring(borrow raw_resp, UInt32(hdr_end + 4), UInt32(Int32(Length(borrow raw_resp)) - (hdr_end + 4)));
+    te_hdr := LowerCase(GetHeaderRaw(borrow hdr_block, "transfer-encoding"));
+    if Contains(te_hdr, "chunked") then
+        raw_body := ZCliDecodeChunkedBody(borrow raw_body);
+    end if;
+
+    return Ok(ClientResponse(status_code: code_i, headers_raw: hdr_block, body: raw_body, attempts_used: 1));
+end ZCliDoSingleHop;
+
+function ZCliDoWithRedirects(borrow cli: ZephyrHttpClient; borrow method, full_url, content_type, body, extra_headers: String) return Result<ClientResponse, String> is
+var
+    cur_url, cur_method, cur_ct, cur_body, loc_hdr: String;
+    hops, max_hops, sc: Int32;
+    r: Result<ClientResponse, String>;
+begin
+    cur_url := full_url;
+    cur_method := UpperCase(method);
+    cur_ct := content_type;
+    cur_body := body;
+    max_hops := if cli.max_redirects >= 0 then cli.max_redirects else 5;
+    hops := 0;
+    r := Err("Redirect loop aborted");
+    while true do
+        r := ZCliDoSingleHop(borrow cli, borrow cur_method, borrow cur_url, borrow cur_ct, borrow cur_body, borrow extra_headers);
+        if r.is_err then return r; end if;
+        sc := r.value.status_code;
+        if ((sc = 301) or (sc = 302) or (sc = 303) or (sc = 307) or (sc = 308)) and (hops < max_hops) then
+            loc_hdr := ClientHeaderValue(borrow r.value, "location");
+            if Length(borrow loc_hdr) = 0 then
+                return r;
+            end if;
+            cur_url := ZCliResolveRedirectUrl(borrow cur_url, borrow loc_hdr);
+            if sc = 303 then
+                cur_method := "GET";
+                cur_ct := "";
+                cur_body := "";
+            end if;
+            hops := hops + 1;
+        else
+            return r;
+        end if;
+    end while;
+    return r;
+end ZCliDoWithRedirects;
+
+function ClientRequestRaw(borrow cli: ZephyrHttpClient; borrow method, path_or_url, content_type, body, extra_headers: String) return Result<ClientResponse, String> is
+var
+    full_url: String;
+    attempt, max_att, delay_ms: Int32;
+    r: Result<ClientResponse, String>;
+    resp: ClientResponse;
+    retryable: Bool;
+begin
+    full_url := ZCliJoinUrl(borrow cli.base_url, borrow path_or_url);
+    max_att := 1 + (if cli.max_retries > 0 then cli.max_retries else 0);
+    delay_ms := if cli.retry_backoff_ms > 0 then cli.retry_backoff_ms else 50;
+    attempt := 1;
+    while attempt <= max_att do
+        r := ZCliDoWithRedirects(borrow cli, borrow method, borrow full_url, borrow content_type, borrow body, borrow extra_headers);
+        retryable := false;
+        if r.is_err then
+            retryable := true;
+        else if (r.value.status_code = 429) or (r.value.status_code >= 500) then
+            retryable := true;
+        end if;
+
+        if (not retryable) or (attempt >= max_att) then
+            if r.is_ok then
+                resp := r.value;
+                resp.attempts_used := attempt;
+                return Ok(resp);
+            end if;
+            return r;
+        end if;
+        SleepMs(UInt32(delay_ms));
+        delay_ms := delay_ms * 2;
+        attempt := attempt + 1;
+    end while;
+    return Err("HTTP client exhausted retries");
+end ClientRequestRaw;
+
+function ClientGet(borrow cli: ZephyrHttpClient; borrow path_or_url: String) return Result<ClientResponse, String> is
+begin
+    return ClientRequestRaw(borrow cli, "GET", borrow path_or_url, "", "", "");
+end ClientGet;
+
+function ClientPostJson(borrow cli: ZephyrHttpClient; borrow path_or_url, json_body: String) return Result<ClientResponse, String> is
+begin
+    return ClientRequestRaw(borrow cli, "POST", borrow path_or_url, "application/json", borrow json_body, "");
+end ClientPostJson;
+
+function ClientPutJson(borrow cli: ZephyrHttpClient; borrow path_or_url, json_body: String) return Result<ClientResponse, String> is
+begin
+    return ClientRequestRaw(borrow cli, "PUT", borrow path_or_url, "application/json", borrow json_body, "");
+end ClientPutJson;
+
+function ClientPatchJson(borrow cli: ZephyrHttpClient; borrow path_or_url, json_body: String) return Result<ClientResponse, String> is
+begin
+    return ClientRequestRaw(borrow cli, "PATCH", borrow path_or_url, "application/json", borrow json_body, "");
+end ClientPatchJson;
+
+function ClientDelete(borrow cli: ZephyrHttpClient; borrow path_or_url: String) return Result<ClientResponse, String> is
+begin
+    return ClientRequestRaw(borrow cli, "DELETE", borrow path_or_url, "", "", "");
+end ClientDelete;
+
+// ---------------------------------------------------------------------------
+// Constant-Time Webhook Signing & Signature Verification
+// ---------------------------------------------------------------------------
+
+function SignWebhookPayloadSha256(borrow secret, raw_body: String) return String is
+var
+    hr: Result<String, String>;
+begin
+    hr := CryptoHmacSha256Hex(borrow secret, borrow raw_body);
+    if hr.is_err then
+        return "";
+    end if;
+    return "sha256=" + hr.value;
+end SignWebhookPayloadSha256;
+
+function VerifyWebhookHmacSha256Hex(borrow secret, raw_body, signature_hdr: String) return Bool is
+var
+    sig_clean, low_sig: String;
+    hr: Result<String, String>;
+begin
+    sig_clean := Trim(signature_hdr);
+    low_sig := LowerCase(sig_clean);
+    if StartsWith(low_sig, "sha256=") then
+        sig_clean := Substring(borrow low_sig, 7, UInt32(Int32(Length(borrow low_sig)) - 7));
+    else
+        sig_clean := low_sig;
+    end if;
+    if Length(borrow sig_clean) <> 64 then
+        return false;
+    end if;
+    hr := CryptoHmacSha256Hex(borrow secret, borrow raw_body);
+    if hr.is_err then
+        return false;
+    end if;
+    return CryptoConstantTimeEqualStr(LowerCase(hr.value), borrow sig_clean);
+end VerifyWebhookHmacSha256Hex;
+
+function VerifyStripeWebhookSignature(borrow secret, raw_body, stripe_sig_hdr: String; now_epoch, tolerance_secs: Int64) return Result<Bool, String> is
+var
+    parts, kv: array of String;
+    t_str, sig_v1, expected_r_val, signed_payload: String;
+    i, n: Int32;
+    t_opt: Option<Int32>;
+    t_val, diff: Int64;
+    hr: Result<String, String>;
+    v1_list: array of String;
+begin
+    parts := Split(stripe_sig_hdr, ",");
+    t_str := "";
+    SetLength(v1_list, 0);
+    n := Int32(Length(parts));
+    i := 0;
+    while i < n do
+        kv := Split(Trim(parts[i]), "=");
+        if Int32(Length(kv)) = 2 then
+            if Trim(kv[0]) = "t" then
+                t_str := Trim(kv[1]);
+            else if Trim(kv[0]) = "v1" then
+                v1_list.Push(LowerCase(Trim(kv[1])));
+            end if;
+        end if;
+        i := i + 1;
+    end while;
+
+    if (Length(borrow t_str) = 0) or (Int32(Length(borrow v1_list)) = 0) then
+        return Err("Missing timestamp or v1 signature in Stripe-Signature header");
+    end if;
+    t_opt := TryStrToInt(t_str);
+    if t_opt.is_none then
+        return Err("Invalid Stripe webhook timestamp");
+    end if;
+    t_val := Int64(t_opt.value);
+    if tolerance_secs > 0 then
+        diff := now_epoch - t_val;
+        if diff < 0 then diff := -diff; end if;
+        if diff > tolerance_secs then
+            return Err("Stripe webhook timestamp outside tolerance window");
+        end if;
+    end if;
+
+    signed_payload := t_str + "." + raw_body;
+    hr := CryptoHmacSha256Hex(borrow secret, borrow signed_payload);
+    if hr.is_err then return Err(hr.error); end if;
+    expected_r_val := LowerCase(hr.value);
+
+    n := Int32(Length(borrow v1_list));
+    i := 0;
+    while i < n do
+        sig_v1 := v1_list[i];
+        if CryptoConstantTimeEqualStr(borrow expected_r_val, borrow sig_v1) then
+            return Ok(true);
+        end if;
+        i := i + 1;
+    end while;
+    return Ok(false);
+end VerifyStripeWebhookSignature;
+
+end ZephyrClient.
