@@ -1,0 +1,467 @@
+module ZephyrTelemetry;
+
+import Sync;
+import Zephyr;
+import ZephyrHttp;
+import ZephyrClient;
+
+interface
+
+type
+    MetricsRegistry = record
+        lock: Sync.Mutex;
+        service_name: String;
+        requests_total: Int64;
+        status_2xx: Int64;
+        status_3xx: Int64;
+        status_4xx: Int64;
+        status_5xx: Int64;
+        in_flight: Int64;
+        latency_sum_ms: Float64;
+        latency_count: Int64;
+        bucket_bounds_ms: array of Float64;
+        bucket_counts: array of Int64;
+        db_pool_active: Int32;
+        db_pool_idle: Int32;
+        db_pool_max: Int32;
+        ws_active_conns: Int32;
+        jobs_pending: Int32;
+        jobs_dead: Int32;
+    end record;
+
+    HealthProbeState = record
+        service_name: String;
+        version: String;
+        started_epoch: Int64;
+        db_ready: Bool;
+        cache_ready: Bool;
+        draining: Bool;
+    end record;
+
+    TraceContext = record
+        version: String;
+        trace_id: String;
+        span_id: String;
+        trace_flags: String;
+        sampled: Bool;
+    end record;
+
+    SpanRecord = record
+        trace_id: String;
+        span_id: String;
+        parent_span_id: String;
+        name: String;
+        service_name: String;
+        start_time_ns: Int64;
+        end_time_ns: Int64;
+        http_status: Int32;
+        attributes_json: String;
+    end record;
+
+function NewMetricsRegistry(borrow service_name: String) return MetricsRegistry;
+procedure DestroyMetricsRegistry(mut borrow m: MetricsRegistry);
+procedure IncHttpInFlight(mut borrow m: MetricsRegistry; delta: Int64);
+procedure RecordHttpMetric(mut borrow m: MetricsRegistry; borrow method: String; status: Int32; latency_ms: Float64);
+procedure SetDbPoolMetrics(mut borrow m: MetricsRegistry; active_c, idle_c, max_c: Int32);
+procedure SetWsActiveConnections(mut borrow m: MetricsRegistry; active_c: Int32);
+procedure SetJobQueueMetrics(mut borrow m: MetricsRegistry; pending_c, dead_c: Int32);
+function RenderPrometheusMetrics(mut borrow m: MetricsRegistry) return String;
+
+function NewHealthProbeState(borrow service_name, version: String; started_epoch: Int64) return HealthProbeState;
+function HandleHealthLive(borrow st: HealthProbeState; now_epoch: Int64) return Response;
+function HandleHealthReady(borrow st: HealthProbeState) return Response;
+
+function ParseTraceparent(borrow header_val: String) return Result<TraceContext, String>;
+function FormatTraceparent(borrow tc: TraceContext) return String;
+function ExtractTraceparentFromRequest(borrow req: Request) return Option<TraceContext>;
+function StartChildSpan(borrow parent: Option<TraceContext>; borrow span_name, service_name: String; start_ns: Int64; borrow new_span_id_hex, fallback_trace_id_hex: String) return SpanRecord;
+procedure FinishSpan(mut borrow sp: SpanRecord; end_ns: Int64; http_status: Int32; borrow attributes_json: String);
+function BuildOtlpTracesJson(borrow service_name: String; borrow spans: array of SpanRecord) return String;
+function ExportOtlpTracesHttp(borrow otlp_traces_url, service_name: String; borrow spans: array of SpanRecord; timeout_ms: Int32) return Result<Int32, String>;
+
+implementation
+
+function NewMetricsRegistry(borrow service_name: String) return MetricsRegistry is
+var
+    bounds: array of Float64;
+    counts: array of Int64;
+    i: Int32;
+begin
+    SetLength(bounds, 10);
+    bounds[0] := 1.0;
+    bounds[1] := 5.0;
+    bounds[2] := 10.0;
+    bounds[3] := 25.0;
+    bounds[4] := 50.0;
+    bounds[5] := 100.0;
+    bounds[6] := 250.0;
+    bounds[7] := 500.0;
+    bounds[8] := 1000.0;
+    bounds[9] := 5000.0;
+    SetLength(counts, 10);
+    i := 0;
+    while i < 10 do
+        counts[i] := 0;
+        i := i + 1;
+    end while;
+    return MetricsRegistry(
+        lock: Sync.NewMutex(),
+        service_name: service_name,
+        requests_total: 0,
+        status_2xx: 0,
+        status_3xx: 0,
+        status_4xx: 0,
+        status_5xx: 0,
+        in_flight: 0,
+        latency_sum_ms: 0.0,
+        latency_count: 0,
+        bucket_bounds_ms: bounds,
+        bucket_counts: counts,
+        db_pool_active: 0,
+        db_pool_idle: 0,
+        db_pool_max: 0,
+        ws_active_conns: 0,
+        jobs_pending: 0,
+        jobs_dead: 0
+    );
+end NewMetricsRegistry;
+
+procedure DestroyMetricsRegistry(mut borrow m: MetricsRegistry) is
+begin
+    Sync.MutexDestroy(mut borrow m.lock);
+    SetLength(m.bucket_bounds_ms, 0);
+    SetLength(m.bucket_counts, 0);
+end DestroyMetricsRegistry;
+
+procedure IncHttpInFlight(mut borrow m: MetricsRegistry; delta: Int64) is
+begin
+    Sync.MutexLock(mut borrow m.lock);
+    m.in_flight := m.in_flight + delta;
+    if m.in_flight < 0 then m.in_flight := 0; end if;
+    Sync.MutexUnlock(mut borrow m.lock);
+end IncHttpInFlight;
+
+procedure RecordHttpMetric(mut borrow m: MetricsRegistry; borrow method: String; status: Int32; latency_ms: Float64) is
+var
+    i, n: Int32;
+    eff_lat: Float64;
+begin
+    eff_lat := if latency_ms >= 0.0 then latency_ms else 0.0;
+    Sync.MutexLock(mut borrow m.lock);
+    m.requests_total := m.requests_total + 1;
+    if (status >= 200) and (status < 300) then
+        m.status_2xx := m.status_2xx + 1;
+    else if (status >= 300) and (status < 400) then
+        m.status_3xx := m.status_3xx + 1;
+    else if (status >= 400) and (status < 500) then
+        m.status_4xx := m.status_4xx + 1;
+    else if status >= 500 then
+        m.status_5xx := m.status_5xx + 1;
+    end if;
+
+    m.latency_sum_ms := m.latency_sum_ms + eff_lat;
+    m.latency_count := m.latency_count + 1;
+    n := Int32(Length(borrow m.bucket_bounds_ms));
+    i := 0;
+    while i < n do
+        if eff_lat <= m.bucket_bounds_ms[i] then
+            m.bucket_counts[i] := m.bucket_counts[i] + 1;
+        end if;
+        i := i + 1;
+    end while;
+    Sync.MutexUnlock(mut borrow m.lock);
+end RecordHttpMetric;
+
+procedure SetDbPoolMetrics(mut borrow m: MetricsRegistry; active_c, idle_c, max_c: Int32) is
+begin
+    Sync.MutexLock(mut borrow m.lock);
+    m.db_pool_active := active_c;
+    m.db_pool_idle := idle_c;
+    m.db_pool_max := max_c;
+    Sync.MutexUnlock(mut borrow m.lock);
+end SetDbPoolMetrics;
+
+procedure SetWsActiveConnections(mut borrow m: MetricsRegistry; active_c: Int32) is
+begin
+    Sync.MutexLock(mut borrow m.lock);
+    m.ws_active_conns := active_c;
+    Sync.MutexUnlock(mut borrow m.lock);
+end SetWsActiveConnections;
+
+procedure SetJobQueueMetrics(mut borrow m: MetricsRegistry; pending_c, dead_c: Int32) is
+begin
+    Sync.MutexLock(mut borrow m.lock);
+    m.jobs_pending := pending_c;
+    m.jobs_dead := dead_c;
+    Sync.MutexUnlock(mut borrow m.lock);
+end SetJobQueueMetrics;
+
+function RenderPrometheusMetrics(mut borrow m: MetricsRegistry) return String is
+var
+    out_s: String;
+    i, n: Int32;
+begin
+    Sync.MutexLock(mut borrow m.lock);
+    out_s := "# HELP zephyr_http_requests_total Total HTTP requests handled by Zephyr\n" +
+             "# TYPE zephyr_http_requests_total counter\n" +
+             "zephyr_http_requests_total{service=\"" + m.service_name + "\",class=\"2xx\"} " + IntToStr(m.status_2xx) + "\n" +
+             "zephyr_http_requests_total{service=\"" + m.service_name + "\",class=\"3xx\"} " + IntToStr(m.status_3xx) + "\n" +
+             "zephyr_http_requests_total{service=\"" + m.service_name + "\",class=\"4xx\"} " + IntToStr(m.status_4xx) + "\n" +
+             "zephyr_http_requests_total{service=\"" + m.service_name + "\",class=\"5xx\"} " + IntToStr(m.status_5xx) + "\n" +
+             "# HELP zephyr_http_requests_in_flight Active in-flight HTTP requests\n" +
+             "# TYPE zephyr_http_requests_in_flight gauge\n" +
+             "zephyr_http_requests_in_flight{service=\"" + m.service_name + "\"} " + IntToStr(m.in_flight) + "\n" +
+             "# HELP zephyr_http_request_duration_ms HTTP request duration histogram in milliseconds\n" +
+             "# TYPE zephyr_http_request_duration_ms histogram\n";
+
+    n := Int32(Length(borrow m.bucket_bounds_ms));
+    i := 0;
+    while i < n do
+        out_s := out_s + "zephyr_http_request_duration_ms_bucket{service=\"" + m.service_name + "\",le=\"" + IntToStr(Int64(m.bucket_bounds_ms[i])) + "\"} " + IntToStr(m.bucket_counts[i]) + "\n";
+        i := i + 1;
+    end while;
+    out_s := out_s + "zephyr_http_request_duration_ms_bucket{service=\"" + m.service_name + "\",le=\"+Inf\"} " + IntToStr(m.latency_count) + "\n" +
+             "zephyr_http_request_duration_ms_sum{service=\"" + m.service_name + "\"} " + FloatToStr(m.latency_sum_ms) + "\n" +
+             "zephyr_http_request_duration_ms_count{service=\"" + m.service_name + "\"} " + IntToStr(m.latency_count) + "\n" +
+             "# HELP zephyr_db_pool_connections Database connection pool metrics\n" +
+             "# TYPE zephyr_db_pool_connections gauge\n" +
+             "zephyr_db_pool_connections{service=\"" + m.service_name + "\",state=\"active\"} " + IntToStr(m.db_pool_active) + "\n" +
+             "zephyr_db_pool_connections{service=\"" + m.service_name + "\",state=\"idle\"} " + IntToStr(m.db_pool_idle) + "\n" +
+             "zephyr_db_pool_connections{service=\"" + m.service_name + "\",state=\"max\"} " + IntToStr(m.db_pool_max) + "\n" +
+             "# HELP zephyr_ws_active_connections Active WebSocket connections\n" +
+             "# TYPE zephyr_ws_active_connections gauge\n" +
+             "zephyr_ws_active_connections{service=\"" + m.service_name + "\"} " + IntToStr(m.ws_active_conns) + "\n" +
+             "# HELP zephyr_jobs_queue Background job queue counts\n" +
+             "# TYPE zephyr_jobs_queue gauge\n" +
+             "zephyr_jobs_queue{service=\"" + m.service_name + "\",status=\"pending\"} " + IntToStr(m.jobs_pending) + "\n" +
+             "zephyr_jobs_queue{service=\"" + m.service_name + "\",status=\"dead\"} " + IntToStr(m.jobs_dead) + "\n";
+    Sync.MutexUnlock(mut borrow m.lock);
+    return out_s;
+end RenderPrometheusMetrics;
+
+// ---------------------------------------------------------------------------
+// Kubernetes / Reverse-Proxy Health Probes (/health/live & /health/ready)
+// ---------------------------------------------------------------------------
+
+function NewHealthProbeState(borrow service_name, version: String; started_epoch: Int64) return HealthProbeState is
+begin
+    return HealthProbeState(
+        service_name: service_name,
+        version: version,
+        started_epoch: started_epoch,
+        db_ready: true,
+        cache_ready: true,
+        draining: false
+    );
+end NewHealthProbeState;
+
+function HandleHealthLive(borrow st: HealthProbeState; now_epoch: Int64) return Response is
+var
+    up_s: Int64;
+begin
+    up_s := if now_epoch >= st.started_epoch then (now_epoch - st.started_epoch) else 0;
+    return Status(200).Json("{\"status\":\"alive\",\"service\":\"" + st.service_name + "\",\"version\":\"" + st.version + "\",\"uptime_s\":" + IntToStr(up_s) + "}");
+end HandleHealthLive;
+
+function HandleHealthReady(borrow st: HealthProbeState) return Response is
+var
+    ready_b: Bool;
+    j_s: String;
+begin
+    ready_b := (not st.draining) and st.db_ready and st.cache_ready;
+    j_s := "{\"status\":\"" + (if ready_b then "ready" else "not_ready") + "\"," +
+           "\"service\":\"" + st.service_name + "\"," +
+           "\"draining\":" + (if st.draining then "true" else "false") + "," +
+           "\"db\":" + (if st.db_ready then "true" else "false") + "," +
+           "\"cache\":" + (if st.cache_ready then "true" else "false") + "}";
+    if ready_b then
+        return Status(200).Json(borrow j_s);
+    end if;
+    return Status(503).Json(borrow j_s);
+end HandleHealthReady;
+
+// ---------------------------------------------------------------------------
+// W3C traceparent Propagation & OpenTelemetry OTLP/HTTP JSON Exporter
+// ---------------------------------------------------------------------------
+
+function ZTelIsLowerHex(borrow s: String) return Bool is
+var
+    i, n, b: Int32;
+begin
+    n := Int32(Length(borrow s));
+    if n = 0 then return false; end if;
+    i := 0;
+    while i < n do
+        b := ByteAt(s, i);
+        if not (((b >= 48) and (b <= 57)) or ((b >= 97) and (b <= 102))) then
+            return false;
+        end if;
+        i := i + 1;
+    end while;
+    return true;
+end ZTelIsLowerHex;
+
+function ZTelIsAllZero(borrow s: String) return Bool is
+var
+    i, n: Int32;
+begin
+    n := Int32(Length(borrow s));
+    i := 0;
+    while i < n do
+        if ByteAt(s, i) <> 48 then
+            return false;
+        end if;
+        i := i + 1;
+    end while;
+    return true;
+end ZTelIsAllZero;
+
+function ParseTraceparent(borrow header_val: String) return Result<TraceContext, String> is
+var
+    parts: array of String;
+    ver_s, tid_s, sid_s, flg_s: String;
+begin
+    parts := Split(LowerCase(Trim(header_val)), "-");
+    if Int32(Length(parts)) <> 4 then
+        return Err("Invalid W3C traceparent format (expected 4 '-' fields)");
+    end if;
+    ver_s := parts[0];
+    tid_s := parts[1];
+    sid_s := parts[2];
+    flg_s := parts[3];
+
+    if (Int32(Length(borrow ver_s)) <> 2) or (not ZTelIsLowerHex(borrow ver_s)) or (ver_s = "ff") then
+        return Err("Invalid W3C traceparent version");
+    end if;
+    if (Int32(Length(borrow tid_s)) <> 32) or (not ZTelIsLowerHex(borrow tid_s)) or ZTelIsAllZero(borrow tid_s) then
+        return Err("Invalid W3C trace_id");
+    end if;
+    if (Int32(Length(borrow sid_s)) <> 16) or (not ZTelIsLowerHex(borrow sid_s)) or ZTelIsAllZero(borrow sid_s) then
+        return Err("Invalid W3C parent_id");
+    end if;
+    if (Int32(Length(borrow flg_s)) <> 2) or (not ZTelIsLowerHex(borrow flg_s)) then
+        return Err("Invalid W3C trace_flags");
+    end if;
+
+    return Ok(TraceContext(
+        version: ver_s,
+        trace_id: tid_s,
+        span_id: sid_s,
+        trace_flags: flg_s,
+        sampled: (ByteAt(flg_s, 1) and 1) = 1
+    ));
+end ParseTraceparent;
+
+function FormatTraceparent(borrow tc: TraceContext) return String is
+begin
+    return tc.version + "-" + tc.trace_id + "-" + tc.span_id + "-" + tc.trace_flags;
+end FormatTraceparent;
+
+function ExtractTraceparentFromRequest(borrow req: Request) return Option<TraceContext> is
+var
+    raw: String;
+    pr: Result<TraceContext, String>;
+begin
+    raw := Trim(GetHeaderRaw(borrow req.headers_raw, "traceparent"));
+    if Length(borrow raw) = 0 then
+        return None;
+    end if;
+    pr := ParseTraceparent(borrow raw);
+    if pr.is_err then
+        return None;
+    end if;
+    return Some(pr.value);
+end ExtractTraceparentFromRequest;
+
+function StartChildSpan(borrow parent: Option<TraceContext>; borrow span_name, service_name: String; start_ns: Int64; borrow new_span_id_hex, fallback_trace_id_hex: String) return SpanRecord is
+var
+    tid, pid: String;
+begin
+    if parent.is_some then
+        tid := parent.value.trace_id;
+        pid := parent.value.span_id;
+    else
+        tid := fallback_trace_id_hex;
+        pid := "";
+    end if;
+    return SpanRecord(
+        trace_id: tid,
+        span_id: new_span_id_hex,
+        parent_span_id: pid,
+        name: span_name,
+        service_name: service_name,
+        start_time_ns: start_ns,
+        end_time_ns: start_ns,
+        http_status: 200,
+        attributes_json: "[]"
+    );
+end StartChildSpan;
+
+procedure FinishSpan(mut borrow sp: SpanRecord; end_ns: Int64; http_status: Int32; borrow attributes_json: String) is
+begin
+    sp.end_time_ns := if end_ns >= sp.start_time_ns then end_ns else sp.start_time_ns;
+    sp.http_status := http_status;
+    if Length(borrow attributes_json) > 0 then
+        sp.attributes_json := attributes_json;
+    end if;
+end FinishSpan;
+
+function ZTelEscapeJson(borrow s: String) return String is
+var
+    r: String;
+begin
+    r := Replace(s, "\\", "\\\\");
+    r := Replace(r, "\"", "\\\"");
+    return r;
+end ZTelEscapeJson;
+
+function BuildOtlpTracesJson(borrow service_name: String; borrow spans: array of SpanRecord) return String is
+var
+    spans_arr_s, sp_j: String;
+    i, n: Int32;
+    sp: SpanRecord;
+    st_code: Int32;
+begin
+    spans_arr_s := "";
+    n := Int32(Length(borrow spans));
+    i := 0;
+    while i < n do
+        sp := spans[i];
+        st_code := if sp.http_status >= 500 then 2 else 1; // OTLP STATUS_CODE_ERROR=2, OK=1
+        sp_j := "{\"traceId\":\"" + sp.trace_id + "\"," +
+                "\"spanId\":\"" + sp.span_id + "\"," +
+                (if Length(borrow sp.parent_span_id) > 0 then ("\"parentSpanId\":\"" + sp.parent_span_id + "\",") else "") +
+                "\"name\":\"" + ZTelEscapeJson(borrow sp.name) + "\"," +
+                "\"kind\":2," +
+                "\"startTimeUnixNano\":\"" + IntToStr(sp.start_time_ns) + "\"," +
+                "\"endTimeUnixNano\":\"" + IntToStr(sp.end_time_ns) + "\"," +
+                "\"attributes\":" + sp.attributes_json + "," +
+                "\"status\":{\"code\":" + IntToStr(st_code) + "}}";
+        if i > 0 then spans_arr_s := spans_arr_s + ","; end if;
+        spans_arr_s := spans_arr_s + sp_j;
+        i := i + 1;
+    end while;
+
+    return "{\"resourceSpans\":[{\"resource\":{\"attributes\":[{\"key\":\"service.name\",\"value\":{\"stringValue\":\"" +
+           ZTelEscapeJson(borrow service_name) + "\"}}]},\"scopeSpans\":[{\"scope\":{\"name\":\"zephyr.telemetry\",\"version\":\"0.8.0\"},\"spans\":[" +
+           spans_arr_s + "]}]}]}";
+end BuildOtlpTracesJson;
+
+function ExportOtlpTracesHttp(borrow otlp_traces_url, service_name: String; borrow spans: array of SpanRecord; timeout_ms: Int32) return Result<Int32, String> is
+var
+    cli: ZephyrHttpClient;
+    payload: String;
+    resp_r: Result<ClientResponse, String>;
+begin
+    payload := BuildOtlpTracesJson(borrow service_name, borrow spans);
+    cli := NewHttpClient("")
+        .WithTimeout(if timeout_ms > 0 then timeout_ms else 3000)
+        .WithRetries(1, 20);
+    resp_r := ClientPostJson(borrow cli, borrow otlp_traces_url, borrow payload);
+    if resp_r.is_err then
+        return Err(resp_r.error);
+    end if;
+    return Ok(resp_r.value.status_code);
+end ExportOtlpTracesHttp;
+
+end ZephyrTelemetry.

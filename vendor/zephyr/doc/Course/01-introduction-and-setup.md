@@ -29,7 +29,8 @@ Traditional C/C++ servers are fast but easy to crash with use-after-free or buff
 **DelSafe** gives you Pascal readability **plus** compile-time ownership checks **plus** two native backends:
 - **Zero garbage collector:** No stop-the-world pauses.
 - **`borrow` vs `mut borrow`:** Functions declare whether they only read data (`borrow req: Request`) or modify it (`mut borrow srv: ZephyrServer`). The compiler refuses dangling references before producing a single machine instruction!
-- **Dual Compilation:** The exact same `.dels` program compiles via **GCC C99** (peak `-O3 -flto` performance) or **Free Pascal** (`ppcx64`).
+- **Dual Compilation:** The exact same `.dels` program compiles via **GCC C99** (the default for `bv zephyr` / `delsafe.json`, with peak `-O3 -flto` performance) or **Free Pascal** (`ppcx64`, via `--target=pascal` / `--backend=pascal`).
+- **Audited Native C Libraries on Both Backends:** Whether you compile with GCC or Free Pascal, Zephyr's SQLite3, PostgreSQL (`libpq`), OpenSSL cryptography/TLS (`libcrypto`/`libssl`) modules bind directly to the system's C libraries via `extern c` (no `clang` needed for Zephyr itself — on Windows, MSYS2 UCRT64 provides both `gcc` and those DLLs cleanly).
 
 > [!NOTE]
 > Think of `borrow` like **letting a friend read your book without ripping pages out**, and `mut borrow` like **lending a whiteboard marker so they can update the score cleanly**.

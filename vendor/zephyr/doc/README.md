@@ -5,7 +5,9 @@ Welcome to the **Zephyr** (`vendor/zephyr`) documentation! Zephyr is a security-
 | If you are... | Start here | What you will find |
 | :--- | :--- | :--- |
 | **New to Zephyr or Backend Dev** | 👉 **[Zephyr Complete Course (Zero to Production)](Course/README.md)** | 12 step-by-step modules with everyday analogies, diagrams, runnable DelSafe code, and hands-on exercises. |
-| **Planning architecture or checking milestones** | 🗺️ **[Zephyr Roadmap](../ROADMAP.md)** | Evolution plan from `v0.1.0` to `v1.0.0` (delivered through `v0.7.0`). |
+| **Coming from Horse or mORMot 2** | 🐎 **[Zephyr for Horse](Guides/zephyr-for-horse-developers.md)** · 🏛️ **[Zephyr for mORMot 2](Guides/zephyr-for-mormot2-developers.md)** | Side-by-side Rosetta Stone migration guides and architectural patterns. |
+| **Production Security & API Contract** | 🔒 **[API Stability (v1.x)](../API_STABILITY.md)** · 🛡️ **[Security Audit](../SECURITY_AUDIT.md)** | SemVer `1.x` compatibility freeze across 25 modules and protocol fuzzing audit. |
+| **Planning architecture or checking milestones** | 🗺️ **[Zephyr Roadmap](../ROADMAP.md)** | Evolution plan from `v0.1.0` to `v1.0.0` (LTS delivered). |
 | **Checking API additions & releases** | 📝 **[Zephyr Changelog](../CHANGELOG.md)** | Release-by-release record of modules, APIs, and fixes. |
 | **Using BlaiseVue frontend + `bv zephyr` CLI** | 🛡️ **[BlaiseVue DelSafe & Zephyr Guide](../../../doc/Documentation/59-delsafe-integration-and-zephyr-backend.md)** | How `.bv` `<script lang="delsafe">`, `server-zephyr/`, and `bv zephyr` integrate with the frontend. |
 

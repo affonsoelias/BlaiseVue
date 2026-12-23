@@ -1,0 +1,755 @@
+module ZephyrTls;
+
+import Bytes;
+import Zephyr;
+import ZephyrHttp;
+import ZephyrCrypto;
+
+interface
+
+type
+    TlsMinVersion = enum
+        Tls12,
+        Tls13
+    end enum;
+
+    TlsCertPair = record
+        cert_pem: String;
+        key_pem: String;
+    end record;
+
+    TlsConfig = record
+        cert_file: String;
+        key_file: String;
+        cert_pem: String;
+        key_pem: String;
+        min_version: TlsMinVersion;
+        enable_http2: Bool;
+        alpn_protocols: String;
+    end record;
+
+    TlsServerContext = record
+        ctx: Pointer;
+        cfg: TlsConfig;
+    end record;
+
+    H2Frame = record
+        payload_len: Int32;
+        frame_type: UInt8;
+        flags: UInt8;
+        stream_id: UInt32;
+        payload: array of UInt8;
+        next_offset: Int32;
+    end record;
+
+const
+    H2_CLIENT_PREFACE = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+
+    H2_TYPE_DATA: UInt8 = 0;
+    H2_TYPE_HEADERS: UInt8 = 1;
+    H2_TYPE_PRIORITY: UInt8 = 2;
+    H2_TYPE_RST_STREAM: UInt8 = 3;
+    H2_TYPE_SETTINGS: UInt8 = 4;
+    H2_TYPE_PUSH_PROMISE: UInt8 = 5;
+    H2_TYPE_PING: UInt8 = 6;
+    H2_TYPE_GOAWAY: UInt8 = 7;
+    H2_TYPE_WINDOW_UPDATE: UInt8 = 8;
+    H2_TYPE_CONTINUATION: UInt8 = 9;
+
+    H2_FLAG_ACK: UInt8 = 1;
+    H2_FLAG_END_STREAM: UInt8 = 1;
+    H2_FLAG_END_HEADERS: UInt8 = 4;
+
+function DefaultTlsConfig(borrow cert_file, key_file: String) return TlsConfig;
+function GenerateSelfSignedCertPem(borrow common_name: String; days_valid: Int32) return Result<TlsCertPair, String>;
+function NewTlsServerContext(borrow cfg: TlsConfig) return Result<TlsServerContext, String>;
+procedure DestroyTlsServerContext(mut borrow tctx: TlsServerContext);
+function ServeSingleTlsConnection(borrow tctx: TlsServerContext; mut borrow srv: ZephyrServer; listen_fd: Int32) return Result<String, String>;
+function TlsLoopbackClientExchange(borrow host: String; port: Int32; borrow payload_s: String; tls13_only: Bool) return Result<String, String>;
+
+function H2PrefaceString() return String;
+function IsHttp2Preface(borrow raw: String) return Bool;
+function EncodeH2Frame(frame_type, flags: UInt8; stream_id: UInt32; borrow payload: array of UInt8) return array of UInt8;
+function DecodeH2Frame(borrow wire: array of UInt8; offset: Int32) return Result<H2Frame, String>;
+function BuildH2SettingsAckFrame() return array of UInt8;
+function BuildH2SettingsFrame(max_concurrent_streams, initial_window_size: UInt32) return array of UInt8;
+function BuildH2PingFrame(ack: Bool; borrow opaque_8: array of UInt8) return array of UInt8;
+function BuildH2GoAwayFrame(last_stream_id, error_code: UInt32; borrow debug_msg: String) return array of UInt8;
+function BuildH2DataFrame(stream_id: UInt32; end_stream: Bool; borrow data_bytes: array of UInt8) return array of UInt8;
+function BuildH2HeadersFrame(stream_id: UInt32; end_stream, end_headers: Bool; borrow header_block: array of UInt8) return array of UInt8;
+
+implementation
+
+const
+    ZTLS_SSL_CTRL_SET_MIN_PROTO_VERSION: CInt = 123;
+    ZTLS_TLS1_2_VERSION: CLong = 771; // 0x0303
+    ZTLS_TLS1_3_VERSION: CLong = 772; // 0x0304
+    ZTLS_SSL_VERIFY_NONE: CInt = 0;
+    ZTLS_MBSTRING_ASC: CInt = 4097; // 0x1001
+
+@link_name("BIO_s_mem")
+extern c "libcrypto" function ZTlsBioSMem() return Pointer;
+
+@link_name("BIO_new")
+extern c "libcrypto" function ZTlsBioNew(meth: Pointer) return Pointer;
+
+@link_name("BIO_new_mem_buf")
+extern c "libcrypto" function ZTlsBioNewMemBuf(buf: CStr; len: CInt) return Pointer;
+
+@link_name("BIO_ctrl_pending")
+extern c "libcrypto" function ZTlsBioCtrlPending(b: Pointer) return USize;
+
+@link_name("BIO_read")
+extern c "libcrypto" function ZTlsBioRead(b, data: Pointer; dlen: CInt) return CInt;
+
+@link_name("BIO_free")
+extern c "libcrypto" function ZTlsBioFree(a: Pointer) return CInt;
+
+@link_name("EVP_sha256")
+extern c "libcrypto" function ZTlsEvpSha256() return Pointer;
+
+@link_name("EVP_PKEY_free")
+extern c "libcrypto" procedure ZTlsEvpPkeyFree(pkey: Pointer);
+
+@link_name("PEM_read_bio_PrivateKey")
+extern c "libcrypto" function ZTlsPemReadBioPrivKey(bp, x, cb, u: Pointer) return Pointer;
+
+@link_name("PEM_read_bio_X509")
+extern c "libcrypto" function ZTlsPemReadBioX509(bp, x, cb, u: Pointer) return Pointer;
+
+@link_name("PEM_write_bio_X509")
+extern c "libcrypto" function ZTlsPemWriteBioX509(bp, x: Pointer) return CInt;
+
+@link_name("X509_new")
+extern c "libcrypto" function ZTlsX509New() return Pointer;
+
+@link_name("X509_free")
+extern c "libcrypto" procedure ZTlsX509Free(a: Pointer);
+
+@link_name("X509_set_version")
+extern c "libcrypto" function ZTlsX509SetVersion(x: Pointer; version: CLong) return CInt;
+
+@link_name("X509_get_serialNumber")
+extern c "libcrypto" function ZTlsX509GetSerial(x: Pointer) return Pointer;
+
+@link_name("ASN1_INTEGER_set")
+extern c "libcrypto" function ZTlsAsn1IntSet(a: Pointer; v: CLong) return CInt;
+
+@link_name("X509_getm_notBefore")
+extern c "libcrypto" function ZTlsX509GetmNotBefore(x: Pointer) return Pointer;
+
+@link_name("X509_getm_notAfter")
+extern c "libcrypto" function ZTlsX509GetmNotAfter(x: Pointer) return Pointer;
+
+@link_name("X509_gmtime_adj")
+extern c "libcrypto" function ZTlsX509GmtimeAdj(s: Pointer; adj: CLong) return Pointer;
+
+@link_name("X509_set_pubkey")
+extern c "libcrypto" function ZTlsX509SetPubkey(x, pkey: Pointer) return CInt;
+
+@link_name("X509_get_subject_name")
+extern c "libcrypto" function ZTlsX509GetSubjectName(x: Pointer) return Pointer;
+
+@link_name("X509_set_issuer_name")
+extern c "libcrypto" function ZTlsX509SetIssuerName(x, name: Pointer) return CInt;
+
+@link_name("X509_NAME_add_entry_by_txt")
+extern c "libcrypto" function ZTlsX509NameAddEntry(name: Pointer; field: CStr; ntype: CInt; bytes_p: CStr; len, loc, nset: CInt) return CInt;
+
+@link_name("X509_sign")
+extern c "libcrypto" function ZTlsX509Sign(x, pkey, md: Pointer) return CInt;
+
+@link_name("TLS_server_method")
+extern c "libssl" function ZTlsServerMethod() return Pointer;
+
+@link_name("TLS_client_method")
+extern c "libssl" function ZTlsClientMethod() return Pointer;
+
+@link_name("SSL_CTX_new")
+extern c "libssl" function ZTlsSslCtxNew(meth: Pointer) return Pointer;
+
+@link_name("SSL_CTX_free")
+extern c "libssl" procedure ZTlsSslCtxFree(ctx: Pointer);
+
+@link_name("SSL_CTX_ctrl")
+extern c "libssl" function ZTlsSslCtxCtrl(ctx: Pointer; cmd: CInt; larg: CLong; parg: Pointer) return CLong;
+
+@link_name("SSL_CTX_set_verify")
+extern c "libssl" procedure ZTlsSslCtxSetVerify(ctx: Pointer; mode: CInt; cb: Pointer);
+
+@link_name("SSL_CTX_use_certificate_chain_file")
+extern c "libssl" function ZTlsSslCtxUseCertChainFile(ctx: Pointer; fpath: CStr) return CInt;
+
+@link_name("SSL_CTX_use_PrivateKey_file")
+extern c "libssl" function ZTlsSslCtxUsePrivKeyFile(ctx: Pointer; fpath: CStr; ktype: CInt) return CInt;
+
+@link_name("SSL_CTX_use_certificate")
+extern c "libssl" function ZTlsSslCtxUseCert(ctx, x: Pointer) return CInt;
+
+@link_name("SSL_CTX_use_PrivateKey")
+extern c "libssl" function ZTlsSslCtxUsePrivKey(ctx, pkey: Pointer) return CInt;
+
+@link_name("SSL_CTX_check_private_key")
+extern c "libssl" function ZTlsSslCtxCheckPrivKey(ctx: Pointer) return CInt;
+
+@link_name("SSL_new")
+extern c "libssl" function ZTlsSslNew(ctx: Pointer) return Pointer;
+
+@link_name("SSL_free")
+extern c "libssl" procedure ZTlsSslFree(ssl: Pointer);
+
+@link_name("SSL_set_fd")
+extern c "libssl" function ZTlsSslSetFd(ssl: Pointer; fd: CInt) return CInt;
+
+@link_name("SSL_accept")
+extern c "libssl" function ZTlsSslAccept(ssl: Pointer) return CInt;
+
+@link_name("SSL_connect")
+extern c "libssl" function ZTlsSslConnect(ssl: Pointer) return CInt;
+
+@link_name("SSL_read")
+extern c "libssl" function ZTlsSslRead(ssl, buf: Pointer; num: CInt) return CInt;
+
+@link_name("SSL_write")
+extern c "libssl" function ZTlsSslWrite(ssl, buf: Pointer; num: CInt) return CInt;
+
+@link_name("SSL_shutdown")
+extern c "libssl" function ZTlsSslShutdown(ssl: Pointer) return CInt;
+
+@link_name("SSL_get_version")
+extern c "libssl" function ZTlsSslGetVersion(ssl: Pointer) return CStr;
+
+function ZTlsBioDrainToString(bio: Pointer) return String is
+var
+    pend: Int32;
+    buf: array of UInt8;
+    got: CInt;
+begin
+    pend := Int32(ZTlsBioCtrlPending(bio));
+    if pend <= 0 then
+        return "";
+    end if;
+    SetLength(buf, pend);
+    got := ZTlsBioRead(bio, @buf[0], CInt(pend));
+    if got <= 0 then
+        return "";
+    end if;
+    SetLength(buf, Int32(got));
+    return Bytes.ToStr(borrow buf);
+end ZTlsBioDrainToString;
+
+function DefaultTlsConfig(borrow cert_file, key_file: String) return TlsConfig is
+begin
+    return TlsConfig(
+        cert_file: cert_file,
+        key_file: key_file,
+        cert_pem: "",
+        key_pem: "",
+        min_version: TlsMinVersion.Tls12,
+        enable_http2: true,
+        alpn_protocols: "h2,http/1.1"
+    );
+end DefaultTlsConfig;
+
+function GenerateSelfSignedCertPem(borrow common_name: String; days_valid: Int32) return Result<TlsCertPair, String> is
+var
+    kp_r: Result<PemKeyPair, String>;
+    priv_pem, cn, cert_pem: String;
+    k_bio, pkey, x509, subj, out_bio: Pointer;
+    eff_days: CLong;
+begin
+    kp_r := CryptoEcP256KeyGenPem();
+    if kp_r.is_err then
+        return Err("Failed to generate EC P-256 keypair: " + kp_r.error);
+    end if;
+    priv_pem := kp_r.value.private_pem;
+    cn := if Length(borrow common_name) > 0 then common_name else "localhost";
+    eff_days := CLong(if days_valid > 0 then days_valid else 365);
+
+    k_bio := ZTlsBioNewMemBuf(CStr(priv_pem), CInt(Length(borrow priv_pem)));
+    if k_bio = nil then
+        return Err("BIO_new_mem_buf failed");
+    end if;
+    pkey := ZTlsPemReadBioPrivKey(k_bio, nil, nil, nil);
+    _ := ZTlsBioFree(k_bio);
+    if pkey = nil then
+        return Err("PEM_read_bio_PrivateKey failed");
+    end if;
+
+    x509 := ZTlsX509New();
+    if x509 = nil then
+        ZTlsEvpPkeyFree(pkey);
+        return Err("X509_new failed");
+    end if;
+
+    _ := ZTlsX509SetVersion(x509, CLong(2));
+    _ := ZTlsAsn1IntSet(ZTlsX509GetSerial(x509), CLong(1));
+    _ := ZTlsX509GmtimeAdj(ZTlsX509GetmNotBefore(x509), CLong(0));
+    _ := ZTlsX509GmtimeAdj(ZTlsX509GetmNotAfter(x509), eff_days * CLong(86400));
+    _ := ZTlsX509SetPubkey(x509, pkey);
+
+    subj := ZTlsX509GetSubjectName(x509);
+    _ := ZTlsX509NameAddEntry(subj, CStr("CN"), ZTLS_MBSTRING_ASC, CStr(cn), CInt(-1), CInt(-1), CInt(0));
+    _ := ZTlsX509SetIssuerName(x509, subj);
+
+    if ZTlsX509Sign(x509, pkey, ZTlsEvpSha256()) <= 0 then
+        ZTlsX509Free(x509);
+        ZTlsEvpPkeyFree(pkey);
+        return Err("X509_sign failed");
+    end if;
+
+    out_bio := ZTlsBioNew(ZTlsBioSMem());
+    if out_bio = nil then
+        ZTlsX509Free(x509);
+        ZTlsEvpPkeyFree(pkey);
+        return Err("BIO_new failed");
+    end if;
+    if ZTlsPemWriteBioX509(out_bio, x509) <> 1 then
+        _ := ZTlsBioFree(out_bio);
+        ZTlsX509Free(x509);
+        ZTlsEvpPkeyFree(pkey);
+        return Err("PEM_write_bio_X509 failed");
+    end if;
+    cert_pem := ZTlsBioDrainToString(out_bio);
+    _ := ZTlsBioFree(out_bio);
+    ZTlsX509Free(x509);
+    ZTlsEvpPkeyFree(pkey);
+
+    return Ok(TlsCertPair(cert_pem: cert_pem, key_pem: priv_pem));
+end GenerateSelfSignedCertPem;
+
+function NewTlsServerContext(borrow cfg: TlsConfig) return Result<TlsServerContext, String> is
+var
+    meth, ctx, c_bio, k_bio, x509, pkey: Pointer;
+    min_ver: CLong;
+begin
+    meth := ZTlsServerMethod();
+    if meth = nil then
+        return Err("TLS_server_method failed");
+    end if;
+    ctx := ZTlsSslCtxNew(meth);
+    if ctx = nil then
+        return Err("SSL_CTX_new failed");
+    end if;
+
+    min_ver := if cfg.min_version = TlsMinVersion.Tls13 then ZTLS_TLS1_3_VERSION else ZTLS_TLS1_2_VERSION;
+    _ := ZTlsSslCtxCtrl(ctx, ZTLS_SSL_CTRL_SET_MIN_PROTO_VERSION, min_ver, nil);
+
+    if (Length(borrow cfg.cert_file) > 0) and (Length(borrow cfg.key_file) > 0) then
+        if ZTlsSslCtxUseCertChainFile(ctx, CStr(cfg.cert_file)) <> 1 then
+            ZTlsSslCtxFree(ctx);
+            return Err("Failed to load TLS cert file: " + cfg.cert_file);
+        end if;
+        if ZTlsSslCtxUsePrivKeyFile(ctx, CStr(cfg.key_file), CInt(1)) <> 1 then
+            ZTlsSslCtxFree(ctx);
+            return Err("Failed to load TLS key file: " + cfg.key_file);
+        end if;
+    else if (Length(borrow cfg.cert_pem) > 0) and (Length(borrow cfg.key_pem) > 0) then
+        c_bio := ZTlsBioNewMemBuf(CStr(cfg.cert_pem), CInt(Length(borrow cfg.cert_pem)));
+        x509 := ZTlsPemReadBioX509(c_bio, nil, nil, nil);
+        _ := ZTlsBioFree(c_bio);
+        if x509 = nil then
+            ZTlsSslCtxFree(ctx);
+            return Err("Invalid in-memory certificate PEM");
+        end if;
+
+        k_bio := ZTlsBioNewMemBuf(CStr(cfg.key_pem), CInt(Length(borrow cfg.key_pem)));
+        pkey := ZTlsPemReadBioPrivKey(k_bio, nil, nil, nil);
+        _ := ZTlsBioFree(k_bio);
+        if pkey = nil then
+            ZTlsX509Free(x509);
+            ZTlsSslCtxFree(ctx);
+            return Err("Invalid in-memory private key PEM");
+        end if;
+
+        if ZTlsSslCtxUseCert(ctx, x509) <> 1 then
+            ZTlsX509Free(x509);
+            ZTlsEvpPkeyFree(pkey);
+            ZTlsSslCtxFree(ctx);
+            return Err("SSL_CTX_use_certificate failed");
+        end if;
+        if ZTlsSslCtxUsePrivKey(ctx, pkey) <> 1 then
+            ZTlsX509Free(x509);
+            ZTlsEvpPkeyFree(pkey);
+            ZTlsSslCtxFree(ctx);
+            return Err("SSL_CTX_use_PrivateKey failed");
+        end if;
+        ZTlsX509Free(x509);
+        ZTlsEvpPkeyFree(pkey);
+    else
+        ZTlsSslCtxFree(ctx);
+        return Err("Missing TLS certificate/key paths or PEM strings");
+    end if;
+
+    if ZTlsSslCtxCheckPrivKey(ctx) <> 1 then
+        ZTlsSslCtxFree(ctx);
+        return Err("TLS certificate and private key do not match");
+    end if;
+
+    return Ok(TlsServerContext(ctx: ctx, cfg: cfg));
+end NewTlsServerContext;
+
+procedure DestroyTlsServerContext(mut borrow tctx: TlsServerContext) is
+begin
+    if tctx.ctx <> nil then
+        ZTlsSslCtxFree(tctx.ctx);
+        tctx.ctx := nil;
+    end if;
+end DestroyTlsServerContext;
+
+function ZTlsSslReadString(ssl: Pointer; max_bytes: Int32) return String is
+var
+    buf: array of UInt8;
+    got: CInt;
+begin
+    SetLength(buf, max_bytes);
+    got := ZTlsSslRead(ssl, @buf[0], CInt(max_bytes));
+    if got <= 0 then
+        return "";
+    end if;
+    SetLength(buf, Int32(got));
+    return Bytes.ToStr(borrow buf);
+end ZTlsSslReadString;
+
+function ZTlsSslWriteString(ssl: Pointer; borrow s: String) return Int32 is
+var
+    b: array of UInt8;
+    wrote: CInt;
+begin
+    if Length(borrow s) = 0 then return 0; end if;
+    b := Bytes.FromStr(borrow s);
+    wrote := ZTlsSslWrite(ssl, @b[0], CInt(Length(borrow b)));
+    return Int32(wrote);
+end ZTlsSslWriteString;
+
+function ZTlsParseHttp1Req(borrow raw: String) return Request is
+var
+    hdr_end, first_crlf: Int32;
+    req_line, headers_s, body_s: String;
+    parts: array of String;
+    meth_s, full_target, path_s, query_s, ver_s: String;
+    q_idx: Int32;
+begin
+    hdr_end := FindHeaderEnd(borrow raw);
+    if hdr_end >= 0 then
+        headers_s := Substring(borrow raw, UInt32(0), UInt32(hdr_end));
+        body_s := Substring(borrow raw, UInt32(hdr_end + 4), UInt32(Int32(Length(borrow raw)) - hdr_end - 4));
+    else
+        headers_s := raw;
+        body_s := "";
+    end if;
+
+    first_crlf := IndexOf(headers_s, "\r\n");
+    if first_crlf >= 0 then
+        req_line := Substring(borrow headers_s, UInt32(0), UInt32(first_crlf));
+        headers_s := Substring(borrow headers_s, UInt32(first_crlf + 2), UInt32(Int32(Length(borrow headers_s)) - first_crlf - 2));
+    else
+        req_line := headers_s;
+        headers_s := "";
+    end if;
+
+    parts := Split(req_line, " ");
+    meth_s := if Int32(Length(parts)) >= 1 then parts[0] else "GET";
+    full_target := if Int32(Length(parts)) >= 2 then parts[1] else "/";
+    ver_s := if Int32(Length(parts)) >= 3 then parts[2] else "HTTP/1.1";
+
+    q_idx := IndexOf(full_target, "?");
+    if q_idx >= 0 then
+        path_s := Substring(borrow full_target, UInt32(0), UInt32(q_idx));
+        query_s := Substring(borrow full_target, UInt32(q_idx + 1), UInt32(Int32(Length(borrow full_target)) - q_idx - 1));
+    else
+        path_s := full_target;
+        query_s := "";
+    end if;
+
+    return Request(
+        method: meth_s,
+        path: path_s,
+        query: query_s,
+        http_version: ver_s,
+        headers_raw: headers_s,
+        body: body_s,
+        client_ip: "127.0.0.1",
+        auth_token: GetHeaderRaw(borrow headers_s, "Authorization"),
+        keep_alive: false,
+        is_websocket: false,
+        ws_key: "",
+        content_length: Int32(Length(borrow body_s))
+    );
+end ZTlsParseHttp1Req;
+
+function ServeSingleTlsConnection(borrow tctx: TlsServerContext; mut borrow srv: ZephyrServer; listen_fd: Int32) return Result<String, String> is
+var
+    cfd: Int32;
+    ssl: Pointer;
+    raw_in, ver_s, wire_out: String;
+    req: Request;
+    res: Response;
+    s_ack: array of UInt8;
+begin
+    if tctx.ctx = nil then
+        return Err("TLS context is null");
+    end if;
+    cfd := SocketAccept(listen_fd);
+    if cfd < 0 then
+        return Err("SocketAccept failed");
+    end if;
+    SocketSetTimeout(cfd, 3000, 3000);
+
+    ssl := ZTlsSslNew(tctx.ctx);
+    if ssl = nil then
+        SocketClose(cfd);
+        return Err("SSL_new failed");
+    end if;
+    _ := ZTlsSslSetFd(ssl, CInt(cfd));
+    if ZTlsSslAccept(ssl) <= 0 then
+        ZTlsSslFree(ssl);
+        SocketClose(cfd);
+        return Err("TLS handshake failed (SSL_accept)");
+    end if;
+
+    ver_s := String(ZTlsSslGetVersion(ssl));
+    raw_in := ZTlsSslReadString(ssl, 16384);
+    if Length(borrow raw_in) = 0 then
+        _ := ZTlsSslShutdown(ssl);
+        ZTlsSslFree(ssl);
+        SocketClose(cfd);
+        return Err("Empty TLS read");
+    end if;
+
+    if IsHttp2Preface(borrow raw_in) then
+        s_ack := BuildH2SettingsAckFrame();
+        _ := ZTlsSslWrite(ssl, @s_ack[0], CInt(Length(borrow s_ack)));
+        _ := ZTlsSslShutdown(ssl);
+        ZTlsSslFree(ssl);
+        SocketClose(cfd);
+        return Ok(ver_s + "|h2");
+    end if;
+
+    req := ZTlsParseHttp1Req(borrow raw_in);
+    res := DispatchRequest(mut borrow srv, borrow req);
+    wire_out := FormatHttpResponse(res.status, borrow res.content_type, borrow res.body, borrow res.extra_headers, "", false);
+    _ := ZTlsSslWriteString(ssl, borrow wire_out);
+    _ := ZTlsSslShutdown(ssl);
+    ZTlsSslFree(ssl);
+    SocketClose(cfd);
+    return Ok(ver_s + "|http/1.1");
+end ServeSingleTlsConnection;
+
+function TlsLoopbackClientExchange(borrow host: String; port: Int32; borrow payload_s: String; tls13_only: Bool) return Result<String, String> is
+var
+    fd: Int32;
+    meth, ctx, ssl: Pointer;
+    ver_s, resp_s: String;
+begin
+    fd := SocketConnect(host, UInt32(port));
+    if fd < 0 then
+        return Err("SocketConnect failed");
+    end if;
+    SocketSetTimeout(fd, 3000, 3000);
+
+    meth := ZTlsClientMethod();
+    ctx := ZTlsSslCtxNew(meth);
+    if ctx = nil then
+        SocketClose(fd);
+        return Err("Client SSL_CTX_new failed");
+    end if;
+    ZTlsSslCtxSetVerify(ctx, ZTLS_SSL_VERIFY_NONE, nil);
+    if tls13_only then
+        _ := ZTlsSslCtxCtrl(ctx, ZTLS_SSL_CTRL_SET_MIN_PROTO_VERSION, ZTLS_TLS1_3_VERSION, nil);
+    else
+        _ := ZTlsSslCtxCtrl(ctx, ZTLS_SSL_CTRL_SET_MIN_PROTO_VERSION, ZTLS_TLS1_2_VERSION, nil);
+    end if;
+
+    ssl := ZTlsSslNew(ctx);
+    _ := ZTlsSslSetFd(ssl, CInt(fd));
+    if ZTlsSslConnect(ssl) <> 1 then
+        ZTlsSslFree(ssl);
+        ZTlsSslCtxFree(ctx);
+        SocketClose(fd);
+        return Err("Client SSL_connect failed");
+    end if;
+
+    ver_s := String(ZTlsSslGetVersion(ssl));
+    _ := ZTlsSslWriteString(ssl, borrow payload_s);
+    resp_s := ZTlsSslReadString(ssl, 16384);
+    _ := ZTlsSslShutdown(ssl);
+    ZTlsSslFree(ssl);
+    ZTlsSslCtxFree(ctx);
+    SocketClose(fd);
+    return Ok(ver_s + "|" + resp_s);
+end TlsLoopbackClientExchange;
+
+// ---------------------------------------------------------------------------
+// RFC 9113 HTTP/2 Preface & Frame Codec
+// ---------------------------------------------------------------------------
+
+function H2PrefaceString() return String is
+begin
+    return H2_CLIENT_PREFACE;
+end H2PrefaceString;
+
+function IsHttp2Preface(borrow raw: String) return Bool is
+begin
+    return StartsWith(raw, H2_CLIENT_PREFACE);
+end IsHttp2Preface;
+
+function EncodeH2Frame(frame_type, flags: UInt8; stream_id: UInt32; borrow payload: array of UInt8) return array of UInt8 is
+var
+    plen, i: Int32;
+    sid_masked: UInt32;
+    out_arr: array of UInt8;
+begin
+    plen := Int32(Length(borrow payload));
+    SetLength(out_arr, 9 + plen);
+
+    // 24-bit big-endian length
+    out_arr[0] := UInt8((UInt32(plen) shr 16) and UInt32(255));
+    out_arr[1] := UInt8((UInt32(plen) shr 8) and UInt32(255));
+    out_arr[2] := UInt8(UInt32(plen) and UInt32(255));
+
+    // Type (8-bit) and Flags (8-bit)
+    out_arr[3] := frame_type;
+    out_arr[4] := flags;
+
+    // 31-bit big-endian Stream Identifier (R bit = 0)
+    sid_masked := stream_id and UInt32(2147483647);
+    out_arr[5] := UInt8((sid_masked shr 24) and UInt32(255));
+    out_arr[6] := UInt8((sid_masked shr 16) and UInt32(255));
+    out_arr[7] := UInt8((sid_masked shr 8) and UInt32(255));
+    out_arr[8] := UInt8(sid_masked and UInt32(255));
+
+    i := 0;
+    while i < plen do
+        out_arr[9 + i] := payload[i];
+        i := i + 1;
+    end while;
+    return out_arr;
+end EncodeH2Frame;
+
+function DecodeH2Frame(borrow wire: array of UInt8; offset: Int32) return Result<H2Frame, String> is
+var
+    n, plen, i: Int32;
+    ftype, fflags: UInt8;
+    sid: UInt32;
+    pl: array of UInt8;
+begin
+    n := Int32(Length(borrow wire));
+    if (offset < 0) or ((offset + 9) > n) then
+        return Err("Incomplete HTTP/2 frame header");
+    end if;
+
+    plen := (Int32(wire[offset]) shl 16) or (Int32(wire[offset + 1]) shl 8) or Int32(wire[offset + 2]);
+    ftype := wire[offset + 3];
+    fflags := wire[offset + 4];
+    sid := ((UInt32(wire[offset + 5]) and UInt32(127)) shl 24) or
+           (UInt32(wire[offset + 6]) shl 16) or
+           (UInt32(wire[offset + 7]) shl 8) or
+           UInt32(wire[offset + 8]);
+
+    if (offset + 9 + plen) > n then
+        return Err("Truncated HTTP/2 frame payload");
+    end if;
+
+    SetLength(pl, plen);
+    i := 0;
+    while i < plen do
+        pl[i] := wire[offset + 9 + i];
+        i := i + 1;
+    end while;
+
+    return Ok(H2Frame(
+        payload_len: plen,
+        frame_type: ftype,
+        flags: fflags,
+        stream_id: sid,
+        payload: pl,
+        next_offset: offset + 9 + plen
+    ));
+end DecodeH2Frame;
+
+function BuildH2SettingsAckFrame() return array of UInt8 is
+var
+    empty_pl: array of UInt8;
+begin
+    SetLength(empty_pl, 0);
+    return EncodeH2Frame(H2_TYPE_SETTINGS, H2_FLAG_ACK, UInt32(0), borrow empty_pl);
+end BuildH2SettingsAckFrame;
+
+procedure ZTlsPushU16BE(mut borrow arr: array of UInt8; val: UInt32) is
+begin
+    arr.Push(UInt8((val shr 8) and UInt32(255)));
+    arr.Push(UInt8(val and UInt32(255)));
+end ZTlsPushU16BE;
+
+procedure ZTlsPushU32BE(mut borrow arr: array of UInt8; val: UInt32) is
+begin
+    arr.Push(UInt8((val shr 24) and UInt32(255)));
+    arr.Push(UInt8((val shr 16) and UInt32(255)));
+    arr.Push(UInt8((val shr 8) and UInt32(255)));
+    arr.Push(UInt8(val and UInt32(255)));
+end ZTlsPushU32BE;
+
+function BuildH2SettingsFrame(max_concurrent_streams, initial_window_size: UInt32) return array of UInt8 is
+var
+    pl: array of UInt8;
+begin
+    SetLength(pl, 0);
+    // SETTINGS_MAX_CONCURRENT_STREAMS = 0x3
+    ZTlsPushU16BE(mut borrow pl, UInt32(3));
+    ZTlsPushU32BE(mut borrow pl, max_concurrent_streams);
+    // SETTINGS_INITIAL_WINDOW_SIZE = 0x4
+    ZTlsPushU16BE(mut borrow pl, UInt32(4));
+    ZTlsPushU32BE(mut borrow pl, initial_window_size);
+    return EncodeH2Frame(H2_TYPE_SETTINGS, UInt8(0), UInt32(0), borrow pl);
+end BuildH2SettingsFrame;
+
+function BuildH2PingFrame(ack: Bool; borrow opaque_8: array of UInt8) return array of UInt8 is
+var
+    pl: array of UInt8;
+    i: Int32;
+begin
+    SetLength(pl, 8);
+    i := 0;
+    while i < 8 do
+        pl[i] := if i < Int32(Length(borrow opaque_8)) then opaque_8[i] else UInt8(0);
+        i := i + 1;
+    end while;
+    return EncodeH2Frame(H2_TYPE_PING, if ack then H2_FLAG_ACK else UInt8(0), UInt32(0), borrow pl);
+end BuildH2PingFrame;
+
+function BuildH2GoAwayFrame(last_stream_id, error_code: UInt32; borrow debug_msg: String) return array of UInt8 is
+var
+    pl, dbg: array of UInt8;
+    i: Int32;
+begin
+    SetLength(pl, 0);
+    ZTlsPushU32BE(mut borrow pl, last_stream_id and UInt32(2147483647));
+    ZTlsPushU32BE(mut borrow pl, error_code);
+    if Length(borrow debug_msg) > 0 then
+        dbg := Bytes.FromStr(borrow debug_msg);
+        i := 0;
+        while i < Int32(Length(borrow dbg)) do
+            pl.Push(dbg[i]);
+            i := i + 1;
+        end while;
+    end if;
+    return EncodeH2Frame(H2_TYPE_GOAWAY, UInt8(0), UInt32(0), borrow pl);
+end BuildH2GoAwayFrame;
+
+function BuildH2DataFrame(stream_id: UInt32; end_stream: Bool; borrow data_bytes: array of UInt8) return array of UInt8 is
+begin
+    return EncodeH2Frame(H2_TYPE_DATA, if end_stream then H2_FLAG_END_STREAM else UInt8(0), stream_id, borrow data_bytes);
+end BuildH2DataFrame;
+
+function BuildH2HeadersFrame(stream_id: UInt32; end_stream, end_headers: Bool; borrow header_block: array of UInt8) return array of UInt8 is
+var
+    fl: UInt8;
+begin
+    fl := UInt8(0);
+    if end_stream then fl := fl or H2_FLAG_END_STREAM; end if;
+    if end_headers then fl := fl or H2_FLAG_END_HEADERS; end if;
+    return EncodeH2Frame(H2_TYPE_HEADERS, fl, stream_id, borrow header_block);
+end BuildH2HeadersFrame;
+
+end ZephyrTls.

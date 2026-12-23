@@ -7,6 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-22
+
+### Added
+- **Public API Freeze & SemVer `1.x` Compatibility Contract ([API_STABILITY.md](API_STABILITY.md)):** froze all **25** `Zephyr*` public modules with SemVer `1.x` compatibility guarantees across Free Pascal and GCC C99.
+- **Deterministic Protocol Fuzzing & Security Audit Suite ([tests/zephyr_fuzz_audit_test.dels](tests/zephyr_fuzz_audit_test.dels), [SECURITY_AUDIT.md](SECURITY_AUDIT.md)):** added 480+ adversarial fuzz checks across HTTP/1.1 framing, `ByteRange`, `Multipart`, W3C `traceparent`, RFC 6455 WebSocket frames & fragmentation state machine, binary `ZRPC v1`, HTTP/2 frames, RESP2 Redis replies, JSON nesting depth DoS, CRLF injection, trusted proxy spoofing, JWT `alg:none` rejection, and HMAC webhook tampering.
+- **Migration & Quickstart Guides:** added [Zephyr for Horse Developers](doc/Guides/zephyr-for-horse-developers.md) and [Zephyr for mORMot 2 Developers](doc/Guides/zephyr-for-mormot2-developers.md).
+
+### Security & CI
+- **Path Traversal & Null-Byte Hardening ([src/zephyr_security.dels](src/zephyr_security.dels)):** added `ZSecHasNullByte` and `%00` / `%5c` rejection in `IsSafePath` and `IsSafeFilePath`.
+- **Cross-Platform CI Matrix ([.github/workflows/zephyr-ci.yml](../../.github/workflows/zephyr-ci.yml)):** upgraded Linux, macOS, and Windows runners to execute `delsafec check`, dual-backend fuzz & unit suites, differential `--diff`, release/FPC demo builds, and benchmark self-tests.
+- Bumped package version in [delsafe.json](delsafe.json) to `1.0.0` and marked `v1.0.0` delivered in [ROADMAP.md](ROADMAP.md).
+
+## [0.9.0] - 2026-12-22
+
+### Added
+- **Clustering, Discovery, Reverse Proxy & DB Read/Write Splitting (`src/zephyr_cluster.dels`):** added `CircuitBreaker` (`CbClosed`/`CbOpen`/`CbHalfOpen`), `ServiceRegistry` (TTL sweeps, heartbeats, health markers), `LoadBalancer` (`LbRoundRobin`, `LbWeightedRoundRobin`, `LbLeastConn`, `LbIpHash`), health-checked `ProxyForwardRequest`, cluster Redis Pub/Sub envelopes for `ZephyrCache` tag/key invalidation (`ApplyClusterCacheInvalidation`) & `WsHub` room fanout (`ApplyClusterWsFanout`), and `DbClusterRouter` (`SqliteClusterQuery`/`SqliteClusterExec` with Read-Your-Own-Writes pinning and replica circuit-breaker failover).
+- **Optional OpenSSL 4.1 TLS 1.2/1.3 & HTTP/2 Frame Codec (`src/zephyr_tls.dels`):** added `NewTlsServerContext`, `GenerateSelfSignedCertPem`, `ServeSingleTlsConnection`, `TlsLoopbackClientExchange`, and RFC 9113 HTTP/2 preface & binary frame codec (`EncodeH2Frame`, `DecodeH2Frame`, `BuildH2SettingsFrame`/`Ack`/`Headers`/`Data`/`Ping`/`GoAway`).
+- **Reverse-Proxy First Production Templates (`src/zephyr_deploy.dels` & `deploy/`):** added `ZephyrDeploy` (`RenderCaddyfile`, `RenderNginxConf`, `RenderSystemdUnit`, `RenderWindowsServiceScript`, `RenderDockerfile`, `WriteDeployBundleTemplates`), static production templates in [deploy/](deploy/README.md), and automatic generation inside `bv zephyr deploy`.
+
+### Changed & Verified
+- Added tests 53–58 in `tests/zephyr_test.dels` covering service discovery, load-balancer strategies, live health-checked proxy forwarding, cluster cache/WS sync, RW DB splitting with replica circuit breaking, live OpenSSL TLS 1.3 loopback + HTTP/2 frame codec, and production deploy templates.
+- Bumped package version in [delsafe.json](delsafe.json) to `0.9.0` and marked `v0.9.0` delivered in [ROADMAP.md](ROADMAP.md).
+
+## [0.8.0] - 2026-12-22
+
+### Added
+- **High-Throughput Structured Ring Logger (`src/zephyr_log.dels`):** added `DefaultLogConfig`, `NewZephyrLogger`, `DestroyZephyrLogger`, `LogLevelName`, `FormatLogTimestampUtc`, `FormatLogDateKeyUtc`, `ExtractRequestCorrelationId`, `FormatLogRecord`, `LogWrite`, `LogInfoMsg`, `LogWarnMsg`, `LogErrorMsg`, `LogHttpAccess`, `FlushLogBuffer`, and `SnapshotLogRing` with mutex-guarded non-blocking ring wrap/overwrite, UTC date & size rotation, RFC 1952 `.log.gz` compression (`ZephyrCompress`), and `max_archives` retention pruning.
+- **Prometheus Metrics, Health Probes & OTLP Tracing (`src/zephyr_telemetry.dels`):** added `MetricsRegistry` (`NewMetricsRegistry`, `DestroyMetricsRegistry`, `IncHttpInFlight`, `RecordHttpMetric`, `SetDbPoolMetrics`, `SetWsActiveConnections`, `SetJobQueueMetrics`, `RenderPrometheusMetrics`), `HealthProbeState` (`NewHealthProbeState`, `HandleHealthLive`, `HandleHealthReady`), W3C `traceparent` (`ParseTraceparent`, `FormatTraceparent`, `ExtractTraceparentFromRequest`, `StartChildSpan`, `FinishSpan`), and OTLP/HTTP JSON exporter (`BuildOtlpTracesJson`, `ExportOtlpTracesHttp`).
+- **Official Benchmark Suite (`benchmarks/`):** added `zephyr_bench_server.dels`, `run_benchmarks.ps1`, `run_benchmarks.sh`, and `benchmarks/README.md` to benchmark GCC C99 (`-O3 -flto -s`) vs Free Pascal across `/plaintext`, `/json`, `/db/items/:id`, `/health/live`, `/metrics`, and `WS /ws/echo`.
+
+### Changed & Verified
+- Added tests 49–52 in `tests/zephyr_test.dels` covering ring overwrite, `.gz` rotation/pruning, Prometheus `/metrics`, `/health/live` & `/health/ready`, W3C `traceparent`, OTLP HTTP export, and end-to-end correlation IDs.
+- Bumped package version in [delsafe.json](delsafe.json) to `0.8.0` and marked `v0.8.0` delivered in [ROADMAP.md](ROADMAP.md).
+
 ## [0.7.0] - 2026-12-22
 
 ### Added

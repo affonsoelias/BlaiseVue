@@ -1,0 +1,21 @@
+# Caddyfile - Reverse-Proxy First Production Config for BlaiseVue + Zephyr
+# Automatic TLS 1.2/1.3 (Let's Encrypt), HTTP/2 & HTTP/3, WebSockets, SSE & Health Checks
+
+api.example.com {
+    encode zstd gzip
+
+    reverse_proxy 127.0.0.1:8091 {
+        lb_policy least_conn
+        health_uri /health/ready
+        health_interval 10s
+        health_timeout 2s
+        header_up X-Real-IP {http.request.header.CF-Connecting-IP}
+        header_up X-Forwarded-Proto https
+    }
+
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+    }
+}

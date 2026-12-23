@@ -1,0 +1,520 @@
+module ZephyrLog;
+
+import Sync;
+import Bytes;
+import FS;
+import ZephyrCompress;
+import Zephyr;
+import ZephyrHttp;
+
+interface
+
+type
+    LogLevel = enum
+        LogTrace,
+        LogDebug,
+        LogInfo,
+        LogWarn,
+        LogError,
+        LogFatal
+    end enum;
+
+    LogFormat = enum
+        LogJson,
+        LogText
+    end enum;
+
+    LogEntry = record
+        ts_epoch: Int64;
+        level: LogLevel;
+        msg: String;
+        req_id: String;
+        trace_id: String;
+        fields_json: String;
+    end record;
+
+    LogConfig = record
+        base_dir: String;
+        file_prefix: String;
+        format: LogFormat;
+        min_level: LogLevel;
+        ring_capacity: Int32;
+        max_file_bytes: Int64;
+        compress_gz: Bool;
+        max_archives: Int32;
+    end record;
+
+    ZephyrLogger = record
+        lock: Sync.Mutex;
+        cfg: LogConfig;
+        ring: array of String;
+        ring_head: Int32;
+        ring_count: Int32;
+        dropped_total: Int64;
+        written_total: Int64;
+        flushed_total: Int64;
+        rotations_total: Int64;
+        cur_date_key: String;
+        cur_file_path: String;
+        cur_file_bytes: Int64;
+        archive_seq: Int32;
+        archives: array of String;
+    end record;
+
+function DefaultLogConfig(borrow base_dir, file_prefix: String) return LogConfig;
+function NewZephyrLogger(cfg: LogConfig) return ZephyrLogger;
+procedure DestroyZephyrLogger(mut borrow lg: ZephyrLogger);
+function LogLevelName(lvl: LogLevel) return String;
+function FormatLogTimestampUtc(epoch_sec: Int64) return String;
+function FormatLogDateKeyUtc(epoch_sec: Int64) return String;
+function ExtractRequestCorrelationId(borrow req: Request) return String;
+function FormatLogRecord(borrow cfg: LogConfig; borrow entry: LogEntry) return String;
+
+procedure LogWrite(mut borrow lg: ZephyrLogger; lvl: LogLevel; borrow msg, req_id, trace_id, fields_json: String; now_epoch: Int64);
+procedure LogInfoMsg(mut borrow lg: ZephyrLogger; borrow msg: String; now_epoch: Int64);
+procedure LogWarnMsg(mut borrow lg: ZephyrLogger; borrow msg: String; now_epoch: Int64);
+procedure LogErrorMsg(mut borrow lg: ZephyrLogger; borrow msg: String; now_epoch: Int64);
+procedure LogHttpAccess(mut borrow lg: ZephyrLogger; borrow method, path, req_id, trace_id: String; status: Int32; latency_us: Int64; now_epoch: Int64);
+function FlushLogBuffer(mut borrow lg: ZephyrLogger; now_epoch: Int64) return Result<Int32, String>;
+function SnapshotLogRing(mut borrow lg: ZephyrLogger) return array of String;
+
+implementation
+
+function ZLogTwoDigits(v: Int32) return String is
+begin
+    if v < 10 then
+        return "0" + IntToStr(v);
+    end if;
+    return IntToStr(v);
+end ZLogTwoDigits;
+
+function ZLogPad4(v: Int32) return String is
+var
+    s: String;
+begin
+    s := IntToStr(v);
+    while Int32(Length(borrow s)) < 4 do
+        s := "0" + s;
+    end while;
+    return s;
+end ZLogPad4;
+
+procedure ZLogEpochToUtcParts(epoch_sec: Int64; mut borrow out_y, out_m, out_d, out_hh, out_mm, out_ss: Int32) is
+var
+    days, rem, z, era, doe, yoe, doy, mp, d, m, y: Int64;
+begin
+    days := epoch_sec div 86400;
+    rem := epoch_sec mod 86400;
+    if rem < 0 then
+        rem := rem + 86400;
+        days := days - 1;
+    end if;
+    out_hh := Int32(rem div 3600);
+    out_mm := Int32((rem mod 3600) div 60);
+    out_ss := Int32(rem mod 60);
+
+    z := days + 719468;
+    era := (if z >= 0 then z else (z - 146096)) div 146097;
+    doe := z - (era * 146097);
+    yoe := (doe - (doe div 1460) + (doe div 36524) - (doe div 146096)) div 365;
+    y := yoe + (era * 400);
+    doy := doe - ((365 * yoe) + (yoe div 4) - (yoe div 100));
+    mp := ((5 * doy) + 2) div 153;
+    d := doy - (((153 * mp) + 2) div 5) + 1;
+    m := mp + (if mp < 10 then 3 else -9);
+    if m <= 2 then y := y + 1; end if;
+    out_y := Int32(y);
+    out_m := Int32(m);
+    out_d := Int32(d);
+end ZLogEpochToUtcParts;
+
+function FormatLogDateKeyUtc(epoch_sec: Int64) return String is
+var
+    yy, mm, dd, hh, mi, ss: Int32;
+begin
+    yy := 1970; mm := 1; dd := 1; hh := 0; mi := 0; ss := 0;
+    ZLogEpochToUtcParts(epoch_sec, mut borrow yy, mut borrow mm, mut borrow dd, mut borrow hh, mut borrow mi, mut borrow ss);
+    return ZLogPad4(yy) + "-" + ZLogTwoDigits(mm) + "-" + ZLogTwoDigits(dd);
+end FormatLogDateKeyUtc;
+
+function FormatLogTimestampUtc(epoch_sec: Int64) return String is
+var
+    yy, mm, dd, hh, mi, ss: Int32;
+begin
+    yy := 1970; mm := 1; dd := 1; hh := 0; mi := 0; ss := 0;
+    ZLogEpochToUtcParts(epoch_sec, mut borrow yy, mut borrow mm, mut borrow dd, mut borrow hh, mut borrow mi, mut borrow ss);
+    return ZLogPad4(yy) + "-" + ZLogTwoDigits(mm) + "-" + ZLogTwoDigits(dd) + "T" +
+           ZLogTwoDigits(hh) + ":" + ZLogTwoDigits(mi) + ":" + ZLogTwoDigits(ss) + "Z";
+end FormatLogTimestampUtc;
+
+function ZLogEscapeJson(borrow s: String) return String is
+var
+    r: String;
+begin
+    r := Replace(s, "\\", "\\\\");
+    r := Replace(r, "\"", "\\\"");
+    r := Replace(r, "\r", "\\r");
+    r := Replace(r, "\n", "\\n");
+    r := Replace(r, "\t", "\\t");
+    return r;
+end ZLogEscapeJson;
+
+function LogLevelName(lvl: LogLevel) return String is
+begin
+    match lvl do
+        LogLevel.LogTrace: return "TRACE";
+        LogLevel.LogDebug: return "DEBUG";
+        LogLevel.LogInfo:  return "INFO";
+        LogLevel.LogWarn:  return "WARN";
+        LogLevel.LogError: return "ERROR";
+        LogLevel.LogFatal: return "FATAL";
+    end match;
+    return "INFO";
+end LogLevelName;
+
+function ZLogLevelRank(lvl: LogLevel) return Int32 is
+begin
+    match lvl do
+        LogLevel.LogTrace: return 0;
+        LogLevel.LogDebug: return 1;
+        LogLevel.LogInfo:  return 2;
+        LogLevel.LogWarn:  return 3;
+        LogLevel.LogError: return 4;
+        LogLevel.LogFatal: return 5;
+    end match;
+    return 2;
+end ZLogLevelRank;
+
+function DefaultLogConfig(borrow base_dir, file_prefix: String) return LogConfig is
+begin
+    return LogConfig(
+        base_dir: base_dir,
+        file_prefix: if Length(borrow file_prefix) > 0 then file_prefix else "zephyr",
+        format: LogFormat.LogJson,
+        min_level: LogLevel.LogInfo,
+        ring_capacity: 1024,
+        max_file_bytes: 10485760,
+        compress_gz: true,
+        max_archives: 7
+    );
+end DefaultLogConfig;
+
+function NewZephyrLogger(cfg: LogConfig) return ZephyrLogger is
+var
+    cap_i, i: Int32;
+    ring_arr, arch_arr: array of String;
+    eff_cfg: LogConfig;
+begin
+    eff_cfg := cfg;
+    cap_i := if eff_cfg.ring_capacity > 0 then eff_cfg.ring_capacity else 256;
+    eff_cfg.ring_capacity := cap_i;
+    SetLength(ring_arr, cap_i);
+    i := 0;
+    while i < cap_i do
+        ring_arr[i] := "";
+        i := i + 1;
+    end while;
+    SetLength(arch_arr, 0);
+    return ZephyrLogger(
+        lock: Sync.NewMutex(),
+        cfg: eff_cfg,
+        ring: ring_arr,
+        ring_head: 0,
+        ring_count: 0,
+        dropped_total: 0,
+        written_total: 0,
+        flushed_total: 0,
+        rotations_total: 0,
+        cur_date_key: "",
+        cur_file_path: "",
+        cur_file_bytes: 0,
+        archive_seq: 0,
+        archives: arch_arr
+    );
+end NewZephyrLogger;
+
+procedure DestroyZephyrLogger(mut borrow lg: ZephyrLogger) is
+begin
+    Sync.MutexDestroy(mut borrow lg.lock);
+    SetLength(lg.ring, 0);
+    SetLength(lg.archives, 0);
+    lg.ring_count := 0;
+end DestroyZephyrLogger;
+
+function ExtractRequestCorrelationId(borrow req: Request) return String is
+var
+    rid: String;
+begin
+    rid := Trim(GetHeaderRaw(borrow req.headers_raw, "X-Request-Id"));
+    if Length(borrow rid) > 0 then return rid; end if;
+    rid := Trim(GetHeaderRaw(borrow req.headers_raw, "X-Correlation-Id"));
+    if Length(borrow rid) > 0 then return rid; end if;
+    return "";
+end ExtractRequestCorrelationId;
+
+function FormatLogRecord(borrow cfg: LogConfig; borrow entry: LogEntry) return String is
+var
+    ts_s, lvl_s, f_s, s_out: String;
+begin
+    ts_s := FormatLogTimestampUtc(entry.ts_epoch);
+    lvl_s := LogLevelName(entry.level);
+    if cfg.format = LogFormat.LogJson then
+        f_s := Trim(entry.fields_json);
+        if Length(borrow f_s) = 0 then f_s := "{}"; end if;
+        s_out := "{\"ts\":\"" + ts_s + "\",\"level\":\"" + lvl_s + "\",\"msg\":\"" + ZLogEscapeJson(borrow entry.msg) + "\"";
+        if Length(borrow entry.req_id) > 0 then
+            s_out := s_out + ",\"req_id\":\"" + ZLogEscapeJson(borrow entry.req_id) + "\"";
+        end if;
+        if Length(borrow entry.trace_id) > 0 then
+            s_out := s_out + ",\"trace_id\":\"" + ZLogEscapeJson(borrow entry.trace_id) + "\"";
+        end if;
+        s_out := s_out + ",\"fields\":" + f_s + "}";
+        return s_out;
+    end if;
+
+    s_out := ts_s + " " + lvl_s;
+    if Length(borrow entry.req_id) > 0 then
+        s_out := s_out + " [" + entry.req_id + "]";
+    end if;
+    if Length(borrow entry.trace_id) > 0 then
+        s_out := s_out + " [trace=" + entry.trace_id + "]";
+    end if;
+    s_out := s_out + " " + entry.msg;
+    if Length(borrow entry.fields_json) > 0 then
+        s_out := s_out + " " + entry.fields_json;
+    end if;
+    return s_out;
+end FormatLogRecord;
+
+procedure ZLogPushRingLocked(mut borrow lg: ZephyrLogger; borrow line: String) is
+var
+    cap_i, idx: Int32;
+begin
+    cap_i := Int32(Length(borrow lg.ring));
+    if cap_i <= 0 then
+        return;
+    end if;
+    if lg.ring_count < cap_i then
+        idx := (lg.ring_head + lg.ring_count) mod cap_i;
+        lg.ring[idx] := line;
+        lg.ring_count := lg.ring_count + 1;
+    else
+        // Non-blocking ring overwrite: overwrite oldest entry and bump dropped counter
+        lg.ring[lg.ring_head] := line;
+        lg.ring_head := (lg.ring_head + 1) mod cap_i;
+        lg.dropped_total := lg.dropped_total + 1;
+    end if;
+    lg.written_total := lg.written_total + 1;
+end ZLogPushRingLocked;
+
+procedure LogWrite(mut borrow lg: ZephyrLogger; lvl: LogLevel; borrow msg, req_id, trace_id, fields_json: String; now_epoch: Int64) is
+var
+    line: String;
+    entry: LogEntry;
+begin
+    if ZLogLevelRank(lvl) < ZLogLevelRank(lg.cfg.min_level) then
+        return;
+    end if;
+    entry := LogEntry(
+        ts_epoch: now_epoch,
+        level: lvl,
+        msg: msg,
+        req_id: req_id,
+        trace_id: trace_id,
+        fields_json: fields_json
+    );
+    line := FormatLogRecord(borrow lg.cfg, borrow entry);
+    Sync.MutexLock(mut borrow lg.lock);
+    ZLogPushRingLocked(mut borrow lg, borrow line);
+    Sync.MutexUnlock(mut borrow lg.lock);
+end LogWrite;
+
+procedure LogInfoMsg(mut borrow lg: ZephyrLogger; borrow msg: String; now_epoch: Int64) is
+begin
+    LogWrite(mut borrow lg, LogLevel.LogInfo, borrow msg, "", "", "{}", now_epoch);
+end LogInfoMsg;
+
+procedure LogWarnMsg(mut borrow lg: ZephyrLogger; borrow msg: String; now_epoch: Int64) is
+begin
+    LogWrite(mut borrow lg, LogLevel.LogWarn, borrow msg, "", "", "{}", now_epoch);
+end LogWarnMsg;
+
+procedure LogErrorMsg(mut borrow lg: ZephyrLogger; borrow msg: String; now_epoch: Int64) is
+begin
+    LogWrite(mut borrow lg, LogLevel.LogError, borrow msg, "", "", "{}", now_epoch);
+end LogErrorMsg;
+
+procedure LogHttpAccess(mut borrow lg: ZephyrLogger; borrow method, path, req_id, trace_id: String; status: Int32; latency_us: Int64; now_epoch: Int64) is
+var
+    fields_j: String;
+    lvl: LogLevel;
+begin
+    lvl := if status >= 500 then LogLevel.LogError else (if status >= 400 then LogLevel.LogWarn else LogLevel.LogInfo);
+    fields_j := "{\"method\":\"" + ZLogEscapeJson(borrow method) + "\",\"path\":\"" + ZLogEscapeJson(borrow path) + "\",\"status\":" + IntToStr(status) + ",\"latency_us\":" + IntToStr(latency_us) + "}";
+    LogWrite(mut borrow lg, lvl, "http_request", borrow req_id, borrow trace_id, borrow fields_j, now_epoch);
+end LogHttpAccess;
+
+function SnapshotLogRing(mut borrow lg: ZephyrLogger) return array of String is
+var
+    out_arr: array of String;
+    i, cap_i, idx: Int32;
+begin
+    Sync.MutexLock(mut borrow lg.lock);
+    cap_i := Int32(Length(borrow lg.ring));
+    SetLength(out_arr, lg.ring_count);
+    i := 0;
+    while i < lg.ring_count do
+        idx := (lg.ring_head + i) mod cap_i;
+        out_arr[i] := lg.ring[idx];
+        i := i + 1;
+    end while;
+    Sync.MutexUnlock(mut borrow lg.lock);
+    return out_arr;
+end SnapshotLogRing;
+
+function ZLogJoinDirFile(borrow dir_path, file_name: String) return String is
+var
+    d: String;
+begin
+    d := Trim(dir_path);
+    if Length(borrow d) = 0 then
+        return file_name;
+    end if;
+    if EndsWith(d, "/") or EndsWith(d, "\\") then
+        return d + file_name;
+    end if;
+    return d + "/" + file_name;
+end ZLogJoinDirFile;
+
+function ZLogRotateActiveFileLocked(mut borrow lg: ZephyrLogger; borrow old_date: String) return Result<Bool, String> is
+var
+    cur_data_r: Result<array of UInt8, FS.FsError>;
+    gz_bytes: array of UInt8;
+    arch_name, arch_path, old_path: String;
+    wr_r: Result<Bool, FS.FsError>;
+begin
+    if (Length(borrow lg.cur_file_path) = 0) or (lg.cur_file_bytes <= 0) then
+        return Ok(true);
+    end if;
+    cur_data_r := FS.ReadBytes(borrow lg.cur_file_path);
+    if cur_data_r.is_err then
+        return Ok(false);
+    end if;
+    lg.archive_seq := lg.archive_seq + 1;
+    arch_name := lg.cfg.file_prefix + "-" + old_date + "-" + IntToStr(lg.archive_seq) + ".log";
+    if lg.cfg.compress_gz then
+        arch_name := arch_name + ".gz";
+        arch_path := ZLogJoinDirFile(borrow lg.cfg.base_dir, borrow arch_name);
+        gz_bytes := GzipCompressBytes(borrow cur_data_r.value);
+        wr_r := FS.WriteBytes(borrow arch_path, borrow gz_bytes);
+    else
+        arch_path := ZLogJoinDirFile(borrow lg.cfg.base_dir, borrow arch_name);
+        wr_r := FS.WriteBytes(borrow arch_path, borrow cur_data_r.value);
+    end if;
+    if wr_r.is_err then
+        return Err("Failed to write rotated log archive: " + arch_path);
+    end if;
+
+    _ := FS.RemoveFile(borrow lg.cur_file_path);
+    lg.cur_file_bytes := 0;
+    lg.rotations_total := lg.rotations_total + 1;
+    lg.archives.Push(arch_path);
+
+    if lg.cfg.max_archives > 0 then
+        while Int32(Length(borrow lg.archives)) > lg.cfg.max_archives do
+            old_path := lg.archives[0];
+            lg.archives.Delete(0);
+            _ := FS.RemoveFile(borrow old_path);
+        end while;
+    end if;
+    return Ok(true);
+end ZLogRotateActiveFileLocked;
+
+function FlushLogBuffer(mut borrow lg: ZephyrLogger; now_epoch: Int64) return Result<Int32, String> is
+var
+    drained: array of String;
+    cap_i, i, idx, cnt: Int32;
+    date_key, prev_date_key, active_path, batch, existing_txt, line_s: String;
+    rot_r: Result<Bool, String>;
+    rd_r: Result<String, FS.FsError>;
+    wr_r: Result<Bool, FS.FsError>;
+    need_rotate: Bool;
+    batch_bytes: Int64;
+begin
+    date_key := FormatLogDateKeyUtc(now_epoch);
+
+    Sync.MutexLock(mut borrow lg.lock);
+    cnt := lg.ring_count;
+    if cnt = 0 then
+        Sync.MutexUnlock(mut borrow lg.lock);
+        return Ok(0);
+    end if;
+
+    cap_i := Int32(Length(borrow lg.ring));
+    SetLength(drained, cnt);
+    batch := "";
+    i := 0;
+    while i < cnt do
+        idx := (lg.ring_head + i) mod cap_i;
+        line_s := lg.ring[idx];
+        drained[i] := line_s;
+        batch := batch + line_s + "\n";
+        lg.ring[idx] := "";
+        i := i + 1;
+    end while;
+    lg.ring_head := 0;
+    lg.ring_count := 0;
+    lg.flushed_total := lg.flushed_total + Int64(cnt);
+
+    if Length(borrow lg.cfg.base_dir) = 0 then
+        Sync.MutexUnlock(mut borrow lg.lock);
+        return Ok(cnt);
+    end if;
+
+    _ := FS.EnsureDir(borrow lg.cfg.base_dir);
+    if Length(borrow lg.cur_date_key) = 0 then
+        lg.cur_date_key := date_key;
+    end if;
+    active_path := ZLogJoinDirFile(borrow lg.cfg.base_dir, borrow (lg.cfg.file_prefix + "-" + date_key + ".log"));
+    if Length(borrow lg.cur_file_path) = 0 then
+        lg.cur_file_path := active_path;
+    end if;
+
+    batch_bytes := Int64(Length(borrow batch));
+    need_rotate := false;
+    if (lg.cur_date_key <> date_key) and (lg.cur_file_bytes > 0) then
+        need_rotate := true;
+    else if (lg.cfg.max_file_bytes > 0) and (lg.cur_file_bytes > 0) and ((lg.cur_file_bytes + batch_bytes) > lg.cfg.max_file_bytes) then
+        need_rotate := true;
+    end if;
+
+    if need_rotate then
+        prev_date_key := lg.cur_date_key;
+        rot_r := ZLogRotateActiveFileLocked(mut borrow lg, borrow prev_date_key);
+        if rot_r.is_err then
+            Sync.MutexUnlock(mut borrow lg.lock);
+            return Err(rot_r.error);
+        end if;
+        lg.cur_date_key := date_key;
+        lg.cur_file_path := active_path;
+    end if;
+
+    existing_txt := "";
+    if lg.cur_file_bytes > 0 then
+        rd_r := FS.ReadText(borrow lg.cur_file_path);
+        if rd_r.is_ok then
+            existing_txt := rd_r.value;
+        end if;
+    end if;
+    existing_txt := existing_txt + batch;
+    wr_r := FS.WriteText(borrow lg.cur_file_path, borrow existing_txt);
+    if wr_r.is_err then
+        Sync.MutexUnlock(mut borrow lg.lock);
+        return Err("Failed to write log file: " + lg.cur_file_path);
+    end if;
+    lg.cur_file_bytes := Int64(Length(borrow existing_txt));
+    Sync.MutexUnlock(mut borrow lg.lock);
+    return Ok(cnt);
+end FlushLogBuffer;
+
+end ZephyrLog.

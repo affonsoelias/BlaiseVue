@@ -94,21 +94,24 @@ jobs:
             Pop-Location
           }
 
-      - name: Run Zephyr tests & differential parity (Linux / macOS)
+      - name: Run Zephyr tests, fuzz audit & parity (Linux / macOS)
         if: runner.os != 'Windows'
         run: |
           DELSAFEC_BIN="${GITHUB_WORKSPACE}/_delsafe/bin/delsafec"
           cd vendor/zephyr
           "${DELSAFEC_BIN}" --version
           "${DELSAFEC_BIN}" --doctor
-          "${DELSAFEC_BIN}" test --target=all
+          "${DELSAFEC_BIN}" check
+          "${DELSAFEC_BIN}" test --target=all --no-cache
           "${DELSAFEC_BIN}" test --diff
           "${DELSAFEC_BIN}" build --backend=pascal -o bin/zephyr_demo_pas
           ./bin/zephyr_demo_pas --self-test
           "${DELSAFEC_BIN}" build --release -o bin/zephyr_demo_rel
           ./bin/zephyr_demo_rel --self-test
+          chmod +x benchmarks/run_benchmarks.sh
+          ./benchmarks/run_benchmarks.sh --self-test-only
 
-      - name: Run Zephyr tests & differential parity (Windows)
+      - name: Run Zephyr tests, fuzz audit & parity (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -116,7 +119,9 @@ jobs:
           try {
             delsafec --version
             delsafec --doctor
-            delsafec test --target=all
+            delsafec check
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            delsafec test --target=all --no-cache
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             delsafec test --diff
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -127,6 +132,8 @@ jobs:
             delsafec build --release
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             .\bin\zephyr_demo.exe --self-test
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            .\benchmarks\run_benchmarks.ps1 -SelfTestOnly
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } finally {
             Pop-Location

@@ -17,7 +17,7 @@
 | **Multiplatform Targets & Backends** | ✅ Delivered | Desktop (WebUI + Lazarus), Mobile (Capacitor), mORMot backend (multi-DB, CRUD, `$auth` JWT/RBAC, Swagger, Docker, RPC), DelSafe + Zephyr foundation |
 | **Ecosystem, Packages & Tooling** | ✅ Delivered | Official UI/report/chart packages, `BVPascalDX`, `bv repo` / `bv lib`, `--lib [--delsafe] [--npm]`, `bv tool`, Cockpit `bv enter`, `bv doctor`, `bv self-update` |
 | **Bidirectional npm Integration (`bv npm`)** | ✅ Delivered | `bv npm` (`install`, `sync`, `dts`, `build`, `pack`, `publish`) + `bv install`: `.d.ts` -> `.pas` bindings, CJS->ESM shims, hybrid `.pas`/`.dels` discovery, isolated ESM/CJS & `index.d.ts` |
-| **Zephyr Native Backend Evolution** | 🚧 In Progress | Evolving the DelSafe server toward dynamic routing, middleware pipelines, ORM/SOA, auth, caching, logging, and clustering |
+| **Zephyr Native Backend (`v1.0.0 LTS`)** | ✅ Delivered | Full DelSafe server (`vendor/zephyr/`): dynamic router, middlewares, WS/SSE, SQLite3/PostgreSQL ORM & Auto-REST, SOA/ZRPC/OpenAPI, OpenSSL 4 crypto/JWT/RBAC, cache/jobs/DDD/PDF, ring logger, Prometheus/OTLP, clustering/proxy/TLS, SemVer `1.x` freeze & fuzz audit |
 | **Dynamic Server-Side Rendering (mORMot SSR)** | 🗺️ Planned | On-demand native Pascal HTML rendering (`<3ms`, `<25MB` RAM) with SEO meta tags and zero-flicker Pas2JS hydration |
 | **BlaiseVue Studio Cockpit & DB Modeler** | 🗺️ Planned | Visual ER database schema designer, code generation, time-travel state inspector, and live RPC/DB telemetry |
 
@@ -62,7 +62,7 @@
 - **Desktop (`bv desktop`)**: Native desktop executables wrapping the BlaiseVue UI via WebUI + Lazarus IDE.
 - **Hybrid Mobile (`bv capacitor` / `bv mobile`)**: Capacitor project scaffolding, asset synchronization, self-healing Gradle configuration, and Android APK/AAB builds.
 - **Full-Stack mORMot Backend (`bv mormot`)**: Multi-database ORM (SQLite, PostgreSQL, MySQL, Firebird), relational master-detail CRUD generation (`bv mormot crud`), JWT/RBAC authentication (`$auth`), Swagger/OpenAPI docs, end-to-end Pascal SOA/RPC (`bv mormot rpc`), and Alpine Docker micro-containers (`bv mormot docker`).
-- **DelSafe & Zephyr Native Backend (`bv zephyr`)**: Optional `<script lang="delsafe">` SFCs, `.test.dels` dual-backend test runner integration, and initial Zephyr HTTP/1.1 + RFC 6455 WebSocket server foundation.
+- **DelSafe & Zephyr Native Backend (`bv zephyr`, `v1.0.0 LTS`)**: Optional `<script lang="delsafe">` SFCs, `.test.dels` dual-backend test runner integration, and full enterprise Zephyr HTTP/1.1, HTTP/2, TLS 1.3, RFC 6455 WebSocket, Multi-DB ORM/Auto-REST, SOA/ZRPC, OpenSSL Auth/RBAC, Observability, Clustering, and production deploy targets (`Caddyfile`, `nginx.conf`, `systemd`, Windows Service, distroless Docker).
 
 ### Ecosystem, Packages & Developer Tooling
 - **Official Packages (`packages/core/`)**: Production widgets and utilities across `blaise-ui`, `blaise-ui-mobile`, `blaise-themes`, `blaise-icons`, `blaise-charts`, `blaise-reports` (`TBVReport` PDF/Excel/CSV), and `blaise-studio`.
@@ -74,16 +74,6 @@
 - **Consuming npm Packages (`npm -> Pascal / DelSafe`)**: `bv npm <install|remove|list|sync|dts [--eject]>`, automatic `<script type="importmap">` + browser JS/CSS vendor bundling into `dist/js/vendor/` and `dist/css/vendor/` (plus browser ESM shims for pure CJS packages), typed `generated/npm/uNpm_<Pkg>.pas` wrappers parsed from `.d.ts` (interoperable with Object Pascal and `<script lang="delsafe" uses="...">`), and automatic hybrid `"blaisevue"` package resolution inside `node_modules/` (`-Fu`, DelSafe `-I`, `.bv`, `.css`).
 - **Publishing Hybrid Pascal / DelSafe Libraries to npm (`Pascal / DelSafe -> npm`)**: `bv create <name> --lib [--delsafe] --npm` and `bv npm <build|pack|publish>` compiling `.pas` + `.dels` modules into RTL-isolated ESM (`dist/index.mjs`) and CommonJS (`dist/index.cjs`) bundles with source maps, auto-generated `dist/index.d.ts` TypeScript declarations derived from Pascal/DelSafe `interface` blocks, and dual-ecosystem `package.json` exports.
 - **Unified Project Bootstrap (`bv install`)**: Single reproducible command restoring `node_modules/` (`dependencies`/`devDependencies`), `lib/` (`blaisevue.libraries`), and synced `generated/npm/` bindings from the project's `package.json`.
-
----
-
-## 🚧 In Progress
-
-### Zephyr Native Backend Evolution
-Evolving the DelSafe-native Zephyr backend (`vendor/zephyr`) from its HTTP/1.1 + WebSocket foundation into a unified backend combining expressive routing ergonomics with enterprise capabilities, compiled natively to both GCC C99 and Free Pascal:
-- **Next Active Milestone**: Dynamic segmented router (`/users/:id`, wildcards, route groups), composable middleware pipeline (`Use` / `Next`, Logger, Recovery, Gzip, `ETag`, Body Limit), cookies, `multipart/form-data` uploads, and fluent Request/Response helpers.
-- **Subsequent Backend Pillars**: Async multi-threaded I/O (`IOCP`/`epoll`/`kqueue`) + TLS/HTTP2/SSE, compile-time ORM (`[derive(ORM)]`) & multi-DB Auto-REST + migrations, interface-based SOA/RPC + OpenAPI, JWT/OAuth2/RBAC & modern cryptography, caching/queues/DDD/PDF reporting, structured ring-buffered logging + Prometheus/OpenTelemetry, and clustering.
-- See [`vendor/zephyr/ROADMAP.md`](../../vendor/zephyr/ROADMAP.md) for the dedicated Zephyr milestone plan.
 
 ---
 

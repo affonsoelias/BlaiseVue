@@ -1,0 +1,1233 @@
+module ZephyrCluster;
+
+import Sync;
+import Zephyr;
+import ZephyrHttp;
+import ZephyrClient;
+import ZephyrCache;
+import ZephyrWs;
+import ZephyrDb;
+import ZephyrSqlite;
+
+interface
+
+type
+    CircuitState = enum
+        CbClosed,
+        CbOpen,
+        CbHalfOpen
+    end enum;
+
+    CircuitBreaker = record
+        lock: Sync.Mutex;
+        name: String;
+        state: CircuitState;
+        failure_threshold: Int32;
+        open_cooldown_secs: Int64;
+        half_open_max_calls: Int32;
+        failures: Int32;
+        half_open_calls: Int32;
+        opened_at_epoch: Int64;
+        total_trips: Int64;
+    end record;
+
+    ServiceInstance = record
+        id: String;
+        service_name: String;
+        host: String;
+        port: Int32;
+        weight: Int32;
+        healthy: Bool;
+        last_seen_epoch: Int64;
+        active_conns: Int32;
+        failures: Int32;
+        circuit_state: CircuitState;
+        opened_at_epoch: Int64;
+        metadata_json: String;
+    end record;
+
+    ServiceRegistry = record
+        lock: Sync.Mutex;
+        heartbeat_ttl_secs: Int64;
+        instances: array of ServiceInstance;
+    end record;
+
+    LbStrategy = enum
+        LbRoundRobin,
+        LbWeightedRoundRobin,
+        LbLeastConn,
+        LbIpHash
+    end enum;
+
+    LoadBalancer = record
+        lock: Sync.Mutex;
+        service_name: String;
+        strategy: LbStrategy;
+        rr_index: Int32;
+        wrr_cursor: Int32;
+        wrr_counter: Int32;
+        failure_threshold: Int32;
+        cooldown_secs: Int64;
+        backends: array of ServiceInstance;
+    end record;
+
+    ClusterSyncMessage = record
+        node_id: String;
+        topic: String;
+        kind: String;
+        target: String;
+        payload: String;
+        ts_epoch: Int64;
+    end record;
+
+    DbReplicaNode = record
+        name: String;
+        dsn: String;
+        weight: Int32;
+        healthy: Bool;
+        failures: Int32;
+        circuit_state: CircuitState;
+        opened_at_epoch: Int64;
+    end record;
+
+    DbRouteDecision = record
+        target_name: String;
+        dsn: String;
+        is_primary: Bool;
+        replica_index: Int32;
+        fallback_to_primary: Bool;
+    end record;
+
+    DbClusterRouter = record
+        lock: Sync.Mutex;
+        primary_dsn: String;
+        rr_cursor: Int32;
+        failure_threshold: Int32;
+        cooldown_secs: Int64;
+        replicas: array of DbReplicaNode;
+        primary_reads_total: Int64;
+        primary_writes_total: Int64;
+        replica_reads_total: Int64;
+    end record;
+
+function CbStateName(st: CircuitState) return String;
+function NewCircuitBreaker(borrow name: String; failure_threshold: Int32; open_cooldown_secs: Int64; half_open_max_calls: Int32) return CircuitBreaker;
+procedure DestroyCircuitBreaker(mut borrow cb: CircuitBreaker);
+function CbAllowRequest(mut borrow cb: CircuitBreaker; now_epoch: Int64) return Bool;
+procedure CbRecordSuccess(mut borrow cb: CircuitBreaker);
+procedure CbRecordFailure(mut borrow cb: CircuitBreaker; now_epoch: Int64);
+
+function NewServiceRegistry(heartbeat_ttl_secs: Int64) return ServiceRegistry;
+procedure DestroyServiceRegistry(mut borrow reg: ServiceRegistry);
+procedure RegisterServiceInstance(mut borrow reg: ServiceRegistry; borrow id, service_name, host: String; port, weight: Int32; borrow metadata_json: String; now_epoch: Int64);
+function DeregisterServiceInstance(mut borrow reg: ServiceRegistry; borrow id: String) return Bool;
+function HeartbeatServiceInstance(mut borrow reg: ServiceRegistry; borrow id: String; now_epoch: Int64) return Bool;
+procedure MarkServiceHealth(mut borrow reg: ServiceRegistry; borrow id: String; healthy: Bool);
+function SweepExpiredInstances(mut borrow reg: ServiceRegistry; now_epoch: Int64) return Int32;
+function DiscoverServiceInstances(mut borrow reg: ServiceRegistry; borrow service_name: String; only_healthy: Bool) return array of ServiceInstance;
+
+function NewLoadBalancer(borrow service_name: String; strategy: LbStrategy; failure_threshold: Int32; cooldown_secs: Int64) return LoadBalancer;
+procedure DestroyLoadBalancer(mut borrow lb: LoadBalancer);
+procedure LbAddBackend(mut borrow lb: LoadBalancer; borrow inst: ServiceInstance);
+procedure LbSyncFromRegistry(mut borrow lb: LoadBalancer; mut borrow reg: ServiceRegistry);
+function LbPickBackend(mut borrow lb: LoadBalancer; borrow client_ip: String; now_epoch: Int64) return Option<ServiceInstance>;
+function LbAcquireBackend(mut borrow lb: LoadBalancer; borrow client_ip: String; now_epoch: Int64) return Option<ServiceInstance>;
+procedure LbReleaseBackend(mut borrow lb: LoadBalancer; borrow backend_id: String; success: Bool; now_epoch: Int64);
+function ProbeInstanceHealth(borrow inst: ServiceInstance; borrow health_path: String; timeout_ms: Int32) return Bool;
+function LbProbeAllBackends(mut borrow lb: LoadBalancer; borrow health_path: String; timeout_ms: Int32; now_epoch: Int64) return Int32;
+function ProxyForwardRequest(mut borrow lb: LoadBalancer; borrow req: Request; timeout_ms: Int32; now_epoch: Int64) return Response;
+
+function EncodeClusterSyncJson(borrow msg: ClusterSyncMessage) return String;
+function DecodeClusterSyncJson(borrow raw_json: String) return Result<ClusterSyncMessage, String>;
+function BroadcastCacheInvalidation(mut borrow cli: RedisClient; borrow channel, node_id, kind, target: String; now_epoch: Int64) return Result<Int64, String>;
+function ApplyClusterCacheInvalidation(mut borrow cache: ZephyrCache; borrow raw_json, self_node_id: String; now_epoch: Int64) return Result<Int32, String>;
+function BroadcastWsRoomFanout(mut borrow cli: RedisClient; borrow channel, node_id, room, text_payload: String; now_epoch: Int64) return Result<Int64, String>;
+function ApplyClusterWsFanout(mut borrow hub: WsHub; borrow raw_json, self_node_id: String) return Result<Int32, String>;
+
+function NewDbClusterRouter(borrow primary_dsn: String; failure_threshold: Int32; cooldown_secs: Int64) return DbClusterRouter;
+procedure DestroyDbClusterRouter(mut borrow router: DbClusterRouter);
+procedure AddDbReplica(mut borrow router: DbClusterRouter; borrow name, dsn: String; weight: Int32);
+function IsWriteSqlStatement(borrow sql: String) return Bool;
+function SelectDbTarget(mut borrow router: DbClusterRouter; borrow sql: String; force_primary_until_epoch, now_epoch: Int64) return DbRouteDecision;
+procedure ReportDbReplicaOutcome(mut borrow router: DbClusterRouter; borrow replica_name: String; success: Bool; now_epoch: Int64);
+function SqliteClusterQuery(mut borrow router: DbClusterRouter; borrow sql: String; borrow params: array of DbValue; force_primary_until_epoch, now_epoch: Int64) return Result<DbQueryResult, String>;
+function SqliteClusterExec(mut borrow router: DbClusterRouter; borrow sql: String; borrow params: array of DbValue) return Result<DbQueryResult, String>;
+
+implementation
+
+function ZClEscapeJson(borrow s: String) return String is
+var
+    r: String;
+begin
+    r := Replace(s, "\\", "\\\\");
+    r := Replace(r, "\"", "\\\"");
+    r := Replace(r, "\r", "\\r");
+    r := Replace(r, "\n", "\\n");
+    r := Replace(r, "\t", "\\t");
+    return r;
+end ZClEscapeJson;
+
+function ZClUnescapeJson(borrow s: String) return String is
+var
+    r: String;
+begin
+    r := Replace(s, "\\\"", "\"");
+    r := Replace(r, "\\n", "\n");
+    r := Replace(r, "\\r", "\r");
+    r := Replace(r, "\\t", "\t");
+    r := Replace(r, "\\\\", "\\");
+    return r;
+end ZClUnescapeJson;
+
+function ZClJsonStringField(borrow json_s, key: String) return String is
+var
+    pat, rest: String;
+    idx, i, n, b: Int32;
+    escaped: Bool;
+    out_raw: String;
+begin
+    pat := "\"" + key + "\":\"";
+    idx := IndexOf(json_s, pat);
+    if idx < 0 then
+        pat := "\"" + key + "\": \"";
+        idx := IndexOf(json_s, pat);
+    end if;
+    if idx < 0 then return ""; end if;
+    rest := Substring(borrow json_s, UInt32(idx + Int32(Length(borrow pat))), UInt32(Int32(Length(borrow json_s)) - idx - Int32(Length(borrow pat))));
+    n := Int32(Length(borrow rest));
+    i := 0;
+    escaped := false;
+    out_raw := "";
+    while i < n do
+        b := ByteAt(rest, i);
+        if escaped then
+            out_raw := out_raw + Substring(borrow rest, UInt32(i), UInt32(1));
+            escaped := false;
+        else if b = 92 then // '\'
+            out_raw := out_raw + "\\";
+            escaped := true;
+        else if b = 34 then // '"'
+            break;
+        else
+            out_raw := out_raw + Substring(borrow rest, UInt32(i), UInt32(1));
+        end if;
+        i := i + 1;
+    end while;
+    return ZClUnescapeJson(borrow out_raw);
+end ZClJsonStringField;
+
+function ZClParseInt64Str(borrow digits: String) return Int64 is
+var
+    i, n, b: Int32;
+    neg: Bool;
+    acc: Int64;
+begin
+    n := Int32(Length(borrow digits));
+    if n = 0 then return 0; end if;
+    i := 0;
+    neg := false;
+    if ByteAt(digits, 0) = 45 then
+        neg := true;
+        i := 1;
+    end if;
+    acc := 0;
+    while i < n do
+        b := ByteAt(digits, i);
+        if (b >= 48) and (b <= 57) then
+            acc := (acc * 10) + Int64(b - 48);
+        else
+            break;
+        end if;
+        i := i + 1;
+    end while;
+    if neg then return -acc; end if;
+    return acc;
+end ZClParseInt64Str;
+
+function ZClJsonIntField(borrow json_s, key: String) return Int64 is
+var
+    pat, rest, digits: String;
+    idx, i, n, b: Int32;
+begin
+    pat := "\"" + key + "\":";
+    idx := IndexOf(json_s, pat);
+    if idx < 0 then return 0; end if;
+    rest := Trim(Substring(borrow json_s, UInt32(idx + Int32(Length(borrow pat))), UInt32(Int32(Length(borrow json_s)) - idx - Int32(Length(borrow pat)))));
+    n := Int32(Length(borrow rest));
+    i := 0;
+    digits := "";
+    while i < n do
+        b := ByteAt(rest, i);
+        if ((b >= 48) and (b <= 57)) or ((i = 0) and (b = 45)) then
+            digits := digits + Substring(borrow rest, UInt32(i), UInt32(1));
+        else
+            break;
+        end if;
+        i := i + 1;
+    end while;
+    if Length(borrow digits) = 0 then return 0; end if;
+    return ZClParseInt64Str(borrow digits);
+end ZClJsonIntField;
+
+function ZClFnvHash(borrow s: String) return UInt32 is
+var
+    h: UInt32;
+    i, n, b: Int32;
+begin
+    h := 2166136261;
+    n := Int32(Length(borrow s));
+    i := 0;
+    while i < n do
+        b := ByteAt(s, i);
+        h := h xor UInt32(b);
+        h := WrappingMul(h, UInt32(16777619));
+        i := i + 1;
+    end while;
+    return h;
+end ZClFnvHash;
+
+// ---------------------------------------------------------------------------
+// 1. Connection Circuit Breaker
+// ---------------------------------------------------------------------------
+
+function CbStateName(st: CircuitState) return String is
+begin
+    match st do
+        CircuitState.CbClosed:   return "closed";
+        CircuitState.CbOpen:     return "open";
+        CircuitState.CbHalfOpen: return "half_open";
+    end match;
+    return "closed";
+end CbStateName;
+
+function NewCircuitBreaker(borrow name: String; failure_threshold: Int32; open_cooldown_secs: Int64; half_open_max_calls: Int32) return CircuitBreaker is
+begin
+    return CircuitBreaker(
+        lock: Sync.NewMutex(),
+        name: name,
+        state: CircuitState.CbClosed,
+        failure_threshold: if failure_threshold > 0 then failure_threshold else 3,
+        open_cooldown_secs: if open_cooldown_secs > 0 then open_cooldown_secs else 15,
+        half_open_max_calls: if half_open_max_calls > 0 then half_open_max_calls else 1,
+        failures: 0,
+        half_open_calls: 0,
+        opened_at_epoch: 0,
+        total_trips: 0
+    );
+end NewCircuitBreaker;
+
+procedure DestroyCircuitBreaker(mut borrow cb: CircuitBreaker) is
+begin
+    Sync.MutexDestroy(mut borrow cb.lock);
+end DestroyCircuitBreaker;
+
+function CbAllowRequest(mut borrow cb: CircuitBreaker; now_epoch: Int64) return Bool is
+var
+    allow_b: Bool;
+begin
+    Sync.MutexLock(mut borrow cb.lock);
+    allow_b := false;
+    match cb.state do
+        CircuitState.CbClosed:
+            allow_b := true;
+        CircuitState.CbOpen:
+            if (now_epoch - cb.opened_at_epoch) >= cb.open_cooldown_secs then
+                cb.state := CircuitState.CbHalfOpen;
+                cb.half_open_calls := 1;
+                allow_b := true;
+            else
+                allow_b := false;
+            end if;
+        CircuitState.CbHalfOpen:
+            if cb.half_open_calls < cb.half_open_max_calls then
+                cb.half_open_calls := cb.half_open_calls + 1;
+                allow_b := true;
+            else
+                allow_b := false;
+            end if;
+    end match;
+    Sync.MutexUnlock(mut borrow cb.lock);
+    return allow_b;
+end CbAllowRequest;
+
+procedure CbRecordSuccess(mut borrow cb: CircuitBreaker) is
+begin
+    Sync.MutexLock(mut borrow cb.lock);
+    cb.state := CircuitState.CbClosed;
+    cb.failures := 0;
+    cb.half_open_calls := 0;
+    Sync.MutexUnlock(mut borrow cb.lock);
+end CbRecordSuccess;
+
+procedure CbRecordFailure(mut borrow cb: CircuitBreaker; now_epoch: Int64) is
+begin
+    Sync.MutexLock(mut borrow cb.lock);
+    cb.failures := cb.failures + 1;
+    if (cb.state = CircuitState.CbHalfOpen) or (cb.failures >= cb.failure_threshold) then
+        if cb.state <> CircuitState.CbOpen then
+            cb.total_trips := cb.total_trips + 1;
+        end if;
+        cb.state := CircuitState.CbOpen;
+        cb.opened_at_epoch := now_epoch;
+        cb.half_open_calls := 0;
+    end if;
+    Sync.MutexUnlock(mut borrow cb.lock);
+end CbRecordFailure;
+
+// ---------------------------------------------------------------------------
+// 2. Service Registry & Discovery
+// ---------------------------------------------------------------------------
+
+function NewServiceRegistry(heartbeat_ttl_secs: Int64) return ServiceRegistry is
+var
+    arr: array of ServiceInstance;
+begin
+    SetLength(arr, 0);
+    return ServiceRegistry(
+        lock: Sync.NewMutex(),
+        heartbeat_ttl_secs: if heartbeat_ttl_secs > 0 then heartbeat_ttl_secs else 30,
+        instances: arr
+    );
+end NewServiceRegistry;
+
+procedure DestroyServiceRegistry(mut borrow reg: ServiceRegistry) is
+begin
+    Sync.MutexDestroy(mut borrow reg.lock);
+    SetLength(reg.instances, 0);
+end DestroyServiceRegistry;
+
+procedure RegisterServiceInstance(mut borrow reg: ServiceRegistry; borrow id, service_name, host: String; port, weight: Int32; borrow metadata_json: String; now_epoch: Int64) is
+var
+    i, n: Int32;
+    eff_w: Int32;
+    eff_meta: String;
+    inst: ServiceInstance;
+begin
+    eff_w := if weight > 0 then weight else 1;
+    eff_meta := if Length(borrow metadata_json) > 0 then metadata_json else "{}";
+
+    Sync.MutexLock(mut borrow reg.lock);
+    n := Int32(Length(borrow reg.instances));
+    i := 0;
+    while i < n do
+        if reg.instances[i].id = id then
+            reg.instances[i].service_name := service_name;
+            reg.instances[i].host := host;
+            reg.instances[i].port := port;
+            reg.instances[i].weight := eff_w;
+            reg.instances[i].healthy := true;
+            reg.instances[i].last_seen_epoch := now_epoch;
+            reg.instances[i].metadata_json := eff_meta;
+            reg.instances[i].failures := 0;
+            reg.instances[i].circuit_state := CircuitState.CbClosed;
+            Sync.MutexUnlock(mut borrow reg.lock);
+            return;
+        end if;
+        i := i + 1;
+    end while;
+
+    inst := ServiceInstance(
+        id: id,
+        service_name: service_name,
+        host: host,
+        port: port,
+        weight: eff_w,
+        healthy: true,
+        last_seen_epoch: now_epoch,
+        active_conns: 0,
+        failures: 0,
+        circuit_state: CircuitState.CbClosed,
+        opened_at_epoch: 0,
+        metadata_json: eff_meta
+    );
+    reg.instances.Push(inst);
+    Sync.MutexUnlock(mut borrow reg.lock);
+end RegisterServiceInstance;
+
+function DeregisterServiceInstance(mut borrow reg: ServiceRegistry; borrow id: String) return Bool is
+var
+    i, n: Int32;
+begin
+    Sync.MutexLock(mut borrow reg.lock);
+    n := Int32(Length(borrow reg.instances));
+    i := 0;
+    while i < n do
+        if reg.instances[i].id = id then
+            reg.instances.Delete(i);
+            Sync.MutexUnlock(mut borrow reg.lock);
+            return true;
+        end if;
+        i := i + 1;
+    end while;
+    Sync.MutexUnlock(mut borrow reg.lock);
+    return false;
+end DeregisterServiceInstance;
+
+function HeartbeatServiceInstance(mut borrow reg: ServiceRegistry; borrow id: String; now_epoch: Int64) return Bool is
+var
+    i, n: Int32;
+begin
+    Sync.MutexLock(mut borrow reg.lock);
+    n := Int32(Length(borrow reg.instances));
+    i := 0;
+    while i < n do
+        if reg.instances[i].id = id then
+            reg.instances[i].last_seen_epoch := now_epoch;
+            reg.instances[i].healthy := true;
+            reg.instances[i].failures := 0;
+            reg.instances[i].circuit_state := CircuitState.CbClosed;
+            Sync.MutexUnlock(mut borrow reg.lock);
+            return true;
+        end if;
+        i := i + 1;
+    end while;
+    Sync.MutexUnlock(mut borrow reg.lock);
+    return false;
+end HeartbeatServiceInstance;
+
+procedure MarkServiceHealth(mut borrow reg: ServiceRegistry; borrow id: String; healthy: Bool) is
+var
+    i, n: Int32;
+begin
+    Sync.MutexLock(mut borrow reg.lock);
+    n := Int32(Length(borrow reg.instances));
+    i := 0;
+    while i < n do
+        if reg.instances[i].id = id then
+            reg.instances[i].healthy := healthy;
+            if healthy then
+                reg.instances[i].failures := 0;
+                reg.instances[i].circuit_state := CircuitState.CbClosed;
+            end if;
+            break;
+        end if;
+        i := i + 1;
+    end while;
+    Sync.MutexUnlock(mut borrow reg.lock);
+end MarkServiceHealth;
+
+function SweepExpiredInstances(mut borrow reg: ServiceRegistry; now_epoch: Int64) return Int32 is
+var
+    i, evicted: Int32;
+begin
+    evicted := 0;
+    Sync.MutexLock(mut borrow reg.lock);
+    i := Int32(Length(borrow reg.instances)) - 1;
+    while i >= 0 do
+        if (now_epoch - reg.instances[i].last_seen_epoch) > reg.heartbeat_ttl_secs then
+            reg.instances.Delete(i);
+            evicted := evicted + 1;
+        end if;
+        i := i - 1;
+    end while;
+    Sync.MutexUnlock(mut borrow reg.lock);
+    return evicted;
+end SweepExpiredInstances;
+
+function DiscoverServiceInstances(mut borrow reg: ServiceRegistry; borrow service_name: String; only_healthy: Bool) return array of ServiceInstance is
+var
+    out_arr: array of ServiceInstance;
+    i, n: Int32;
+begin
+    SetLength(out_arr, 0);
+    Sync.MutexLock(mut borrow reg.lock);
+    n := Int32(Length(borrow reg.instances));
+    i := 0;
+    while i < n do
+        if reg.instances[i].service_name = service_name then
+            if (not only_healthy) or reg.instances[i].healthy then
+                out_arr.Push(reg.instances[i]);
+            end if;
+        end if;
+        i := i + 1;
+    end while;
+    Sync.MutexUnlock(mut borrow reg.lock);
+    return out_arr;
+end DiscoverServiceInstances;
+
+// ---------------------------------------------------------------------------
+// 3. Health-Checked Load Balancer & HTTP Reverse Proxy
+// ---------------------------------------------------------------------------
+
+function NewLoadBalancer(borrow service_name: String; strategy: LbStrategy; failure_threshold: Int32; cooldown_secs: Int64) return LoadBalancer is
+var
+    arr: array of ServiceInstance;
+begin
+    SetLength(arr, 0);
+    return LoadBalancer(
+        lock: Sync.NewMutex(),
+        service_name: service_name,
+        strategy: strategy,
+        rr_index: 0,
+        wrr_cursor: 0,
+        wrr_counter: 0,
+        failure_threshold: if failure_threshold > 0 then failure_threshold else 3,
+        cooldown_secs: if cooldown_secs > 0 then cooldown_secs else 10,
+        backends: arr
+    );
+end NewLoadBalancer;
+
+procedure DestroyLoadBalancer(mut borrow lb: LoadBalancer) is
+begin
+    Sync.MutexDestroy(mut borrow lb.lock);
+    SetLength(lb.backends, 0);
+end DestroyLoadBalancer;
+
+procedure LbAddBackend(mut borrow lb: LoadBalancer; borrow inst: ServiceInstance) is
+var
+    i, n: Int32;
+begin
+    Sync.MutexLock(mut borrow lb.lock);
+    n := Int32(Length(borrow lb.backends));
+    i := 0;
+    while i < n do
+        if lb.backends[i].id = inst.id then
+            lb.backends[i] := inst;
+            Sync.MutexUnlock(mut borrow lb.lock);
+            return;
+        end if;
+        i := i + 1;
+    end while;
+    lb.backends.Push(inst);
+    Sync.MutexUnlock(mut borrow lb.lock);
+end LbAddBackend;
+
+procedure LbSyncFromRegistry(mut borrow lb: LoadBalancer; mut borrow reg: ServiceRegistry) is
+var
+    svc_name: String;
+    list: array of ServiceInstance;
+begin
+    Sync.MutexLock(mut borrow lb.lock);
+    svc_name := lb.service_name;
+    Sync.MutexUnlock(mut borrow lb.lock);
+
+    list := DiscoverServiceInstances(mut borrow reg, borrow svc_name, false);
+
+    Sync.MutexLock(mut borrow lb.lock);
+    lb.backends := list;
+    Sync.MutexUnlock(mut borrow lb.lock);
+end LbSyncFromRegistry;
+
+function ZClIsBackendEligible(mut borrow inst: ServiceInstance; now_epoch, cooldown_secs: Int64) return Bool is
+begin
+    if not inst.healthy then
+        return false;
+    end if;
+    if inst.circuit_state = CircuitState.CbOpen then
+        if (now_epoch - inst.opened_at_epoch) >= cooldown_secs then
+            inst.circuit_state := CircuitState.CbHalfOpen;
+            return true;
+        end if;
+        return false;
+    end if;
+    return true;
+end ZClIsBackendEligible;
+
+function ZClPickIndexLocked(mut borrow lb: LoadBalancer; borrow client_ip: String; now_epoch: Int64) return Int32 is
+var
+    n, i, cand_idx, best_idx, best_conns: Int32;
+    elig: array of Int32;
+    h: UInt32;
+    slot, w_sum, total_w: Int32;
+begin
+    n := Int32(Length(borrow lb.backends));
+    if n = 0 then return -1; end if;
+
+    SetLength(elig, 0);
+    i := 0;
+    while i < n do
+        if ZClIsBackendEligible(mut borrow lb.backends[i], now_epoch, lb.cooldown_secs) then
+            elig.Push(i);
+        end if;
+        i := i + 1;
+    end while;
+    if Int32(Length(borrow elig)) = 0 then
+        return -1;
+    end if;
+
+    match lb.strategy do
+        LbStrategy.LbRoundRobin:
+            cand_idx := lb.rr_index mod Int32(Length(borrow elig));
+            lb.rr_index := lb.rr_index + 1;
+            return elig[cand_idx];
+
+        LbStrategy.LbLeastConn:
+            best_idx := elig[0];
+            best_conns := lb.backends[best_idx].active_conns;
+            i := 1;
+            while i < Int32(Length(borrow elig)) do
+                cand_idx := elig[i];
+                if lb.backends[cand_idx].active_conns < best_conns then
+                    best_idx := cand_idx;
+                    best_conns := lb.backends[cand_idx].active_conns;
+                end if;
+                i := i + 1;
+            end while;
+            return best_idx;
+
+        LbStrategy.LbIpHash:
+            h := ZClFnvHash(borrow client_ip);
+            cand_idx := Int32(h mod UInt32(Length(borrow elig)));
+            return elig[cand_idx];
+
+        LbStrategy.LbWeightedRoundRobin:
+            total_w := 0;
+            i := 0;
+            while i < Int32(Length(borrow elig)) do
+                cand_idx := elig[i];
+                total_w := total_w + (if lb.backends[cand_idx].weight > 0 then lb.backends[cand_idx].weight else 1);
+                i := i + 1;
+            end while;
+            if total_w <= 0 then
+                return elig[0];
+            end if;
+            slot := lb.wrr_counter mod total_w;
+            lb.wrr_counter := lb.wrr_counter + 1;
+            w_sum := 0;
+            i := 0;
+            while i < Int32(Length(borrow elig)) do
+                cand_idx := elig[i];
+                w_sum := w_sum + (if lb.backends[cand_idx].weight > 0 then lb.backends[cand_idx].weight else 1);
+                if slot < w_sum then
+                    return cand_idx;
+                end if;
+                i := i + 1;
+            end while;
+            return elig[0];
+    end match;
+    return elig[0];
+end ZClPickIndexLocked;
+
+function LbPickBackend(mut borrow lb: LoadBalancer; borrow client_ip: String; now_epoch: Int64) return Option<ServiceInstance> is
+var
+    idx: Int32;
+    chosen: ServiceInstance;
+begin
+    Sync.MutexLock(mut borrow lb.lock);
+    idx := ZClPickIndexLocked(mut borrow lb, borrow client_ip, now_epoch);
+    if idx < 0 then
+        Sync.MutexUnlock(mut borrow lb.lock);
+        return None;
+    end if;
+    chosen := lb.backends[idx];
+    Sync.MutexUnlock(mut borrow lb.lock);
+    return Some(chosen);
+end LbPickBackend;
+
+function LbAcquireBackend(mut borrow lb: LoadBalancer; borrow client_ip: String; now_epoch: Int64) return Option<ServiceInstance> is
+var
+    idx: Int32;
+    chosen: ServiceInstance;
+begin
+    Sync.MutexLock(mut borrow lb.lock);
+    idx := ZClPickIndexLocked(mut borrow lb, borrow client_ip, now_epoch);
+    if idx < 0 then
+        Sync.MutexUnlock(mut borrow lb.lock);
+        return None;
+    end if;
+    lb.backends[idx].active_conns := lb.backends[idx].active_conns + 1;
+    chosen := lb.backends[idx];
+    Sync.MutexUnlock(mut borrow lb.lock);
+    return Some(chosen);
+end LbAcquireBackend;
+
+procedure LbReleaseBackend(mut borrow lb: LoadBalancer; borrow backend_id: String; success: Bool; now_epoch: Int64) is
+var
+    i, n: Int32;
+begin
+    Sync.MutexLock(mut borrow lb.lock);
+    n := Int32(Length(borrow lb.backends));
+    i := 0;
+    while i < n do
+        if lb.backends[i].id = backend_id then
+            if lb.backends[i].active_conns > 0 then
+                lb.backends[i].active_conns := lb.backends[i].active_conns - 1;
+            end if;
+            if success then
+                lb.backends[i].failures := 0;
+                lb.backends[i].circuit_state := CircuitState.CbClosed;
+                lb.backends[i].healthy := true;
+            else
+                lb.backends[i].failures := lb.backends[i].failures + 1;
+                if (lb.backends[i].circuit_state = CircuitState.CbHalfOpen) or (lb.backends[i].failures >= lb.failure_threshold) then
+                    lb.backends[i].circuit_state := CircuitState.CbOpen;
+                    lb.backends[i].opened_at_epoch := now_epoch;
+                end if;
+            end if;
+            break;
+        end if;
+        i := i + 1;
+    end while;
+    Sync.MutexUnlock(mut borrow lb.lock);
+end LbReleaseBackend;
+
+function ProbeInstanceHealth(borrow inst: ServiceInstance; borrow health_path: String; timeout_ms: Int32) return Bool is
+var
+    base_u, eff_path: String;
+    cli: ZephyrHttpClient;
+    resp_r: Result<ClientResponse, String>;
+begin
+    base_u := "http://" + inst.host + ":" + IntToStr(inst.port);
+    eff_path := if Length(borrow health_path) > 0 then health_path else "/health/live";
+    cli := NewHttpClient(base_u)
+        .WithTimeout(if timeout_ms > 0 then timeout_ms else 1000)
+        .WithRetries(0, 0);
+    resp_r := ClientGet(borrow cli, borrow eff_path);
+    if resp_r.is_err then
+        return false;
+    end if;
+    return (resp_r.value.status_code >= 200) and (resp_r.value.status_code < 400);
+end ProbeInstanceHealth;
+
+function LbProbeAllBackends(mut borrow lb: LoadBalancer; borrow health_path: String; timeout_ms: Int32; now_epoch: Int64) return Int32 is
+var
+    snap: array of ServiceInstance;
+    results: array of Bool;
+    i, n, healthy_cnt: Int32;
+begin
+    Sync.MutexLock(mut borrow lb.lock);
+    snap := lb.backends;
+    Sync.MutexUnlock(mut borrow lb.lock);
+
+    n := Int32(Length(borrow snap));
+    SetLength(results, n);
+    healthy_cnt := 0;
+    i := 0;
+    while i < n do
+        results[i] := ProbeInstanceHealth(borrow snap[i], borrow health_path, timeout_ms);
+        if results[i] then
+            healthy_cnt := healthy_cnt + 1;
+        end if;
+        i := i + 1;
+    end while;
+
+    Sync.MutexLock(mut borrow lb.lock);
+    i := 0;
+    while (i < n) and (i < Int32(Length(borrow lb.backends))) do
+        lb.backends[i].healthy := results[i];
+        if results[i] then
+            lb.backends[i].failures := 0;
+            lb.backends[i].circuit_state := CircuitState.CbClosed;
+            lb.backends[i].last_seen_epoch := now_epoch;
+        end if;
+        i := i + 1;
+    end while;
+    Sync.MutexUnlock(mut borrow lb.lock);
+    return healthy_cnt;
+end LbProbeAllBackends;
+
+function ProxyForwardRequest(mut borrow lb: LoadBalancer; borrow req: Request; timeout_ms: Int32; now_epoch: Int64) return Response is
+var
+    picked: Option<ServiceInstance>;
+    inst: ServiceInstance;
+    target_path, base_u, ctype, fwd_hdrs, resp_ct, extra_h: String;
+    cli: ZephyrHttpClient;
+    resp_r: Result<ClientResponse, String>;
+    is_ok_upstream: Bool;
+begin
+    picked := LbAcquireBackend(mut borrow lb, borrow req.client_ip, now_epoch);
+    if picked.is_none then
+        return Status(503).Json("{\"error\":\"Service Unavailable\",\"reason\":\"no_healthy_upstream\"}");
+    end if;
+    inst := picked.value;
+
+    target_path := req.path;
+    if Length(borrow req.query) > 0 then
+        target_path := target_path + "?" + req.query;
+    end if;
+
+    base_u := "http://" + inst.host + ":" + IntToStr(inst.port);
+    ctype := GetHeaderRaw(borrow req.headers_raw, "Content-Type");
+    if Length(borrow ctype) = 0 then
+        ctype := "application/json";
+    end if;
+
+    fwd_hdrs := "X-Forwarded-For: " + (if Length(borrow req.client_ip) > 0 then req.client_ip else "127.0.0.1") + "\r\n" +
+                "X-Forwarded-Proto: http\r\n" +
+                "X-Zephyr-Upstream: " + inst.id + "\r\n";
+    if Length(borrow req.auth_token) > 0 then
+        fwd_hdrs := fwd_hdrs + "Authorization: " + req.auth_token + "\r\n";
+    end if;
+
+    cli := NewHttpClient(base_u)
+        .WithTimeout(if timeout_ms > 0 then timeout_ms else 3000)
+        .WithRetries(0, 0)
+        .WithMaxRedirects(0);
+
+    resp_r := ClientRequestRaw(borrow cli, borrow req.method, borrow target_path, borrow ctype, borrow req.body, borrow fwd_hdrs);
+    if resp_r.is_err then
+        LbReleaseBackend(mut borrow lb, borrow inst.id, false, now_epoch);
+        return Status(502).Json("{\"error\":\"Bad Gateway\",\"upstream\":\"" + ZClEscapeJson(borrow inst.id) + "\",\"detail\":\"" + ZClEscapeJson(borrow resp_r.error) + "\"}");
+    end if;
+
+    is_ok_upstream := resp_r.value.status_code < 500;
+    LbReleaseBackend(mut borrow lb, borrow inst.id, is_ok_upstream, now_epoch);
+
+    resp_ct := ClientHeaderValue(borrow resp_r.value, "Content-Type");
+    if Length(borrow resp_ct) = 0 then
+        resp_ct := "text/plain; charset=utf-8";
+    end if;
+    extra_h := "X-Zephyr-Upstream: " + inst.id + "\r\n";
+    return Status(resp_r.value.status_code)
+        .Header("X-Zephyr-Upstream", borrow inst.id)
+        .Send(borrow resp_ct, borrow resp_r.value.body);
+end ProxyForwardRequest;
+
+// ---------------------------------------------------------------------------
+// 4. Distributed Cache Invalidation & WebSocket Room Pub/Sub Synchronization
+// ---------------------------------------------------------------------------
+
+function EncodeClusterSyncJson(borrow msg: ClusterSyncMessage) return String is
+begin
+    return "{\"node\":\"" + ZClEscapeJson(borrow msg.node_id) + "\"," +
+           "\"topic\":\"" + ZClEscapeJson(borrow msg.topic) + "\"," +
+           "\"kind\":\"" + ZClEscapeJson(borrow msg.kind) + "\"," +
+           "\"target\":\"" + ZClEscapeJson(borrow msg.target) + "\"," +
+           "\"payload\":\"" + ZClEscapeJson(borrow msg.payload) + "\"," +
+           "\"ts\":" + IntToStr(msg.ts_epoch) + "}";
+end EncodeClusterSyncJson;
+
+function DecodeClusterSyncJson(borrow raw_json: String) return Result<ClusterSyncMessage, String> is
+var
+    n_s, t_s, k_s, tgt_s, p_s: String;
+    ts_v: Int64;
+begin
+    n_s := ZClJsonStringField(borrow raw_json, "node");
+    t_s := ZClJsonStringField(borrow raw_json, "topic");
+    k_s := ZClJsonStringField(borrow raw_json, "kind");
+    tgt_s := ZClJsonStringField(borrow raw_json, "target");
+    p_s := ZClJsonStringField(borrow raw_json, "payload");
+    ts_v := ZClJsonIntField(borrow raw_json, "ts");
+
+    if (Length(borrow n_s) = 0) or (Length(borrow k_s) = 0) then
+        return Err("Invalid cluster sync envelope: missing node or kind");
+    end if;
+
+    return Ok(ClusterSyncMessage(
+        node_id: n_s,
+        topic: t_s,
+        kind: k_s,
+        target: tgt_s,
+        payload: p_s,
+        ts_epoch: ts_v
+    ));
+end DecodeClusterSyncJson;
+
+function BroadcastCacheInvalidation(mut borrow cli: RedisClient; borrow channel, node_id, kind, target: String; now_epoch: Int64) return Result<Int64, String> is
+var
+    ch_s, env: String;
+begin
+    ch_s := if Length(borrow channel) > 0 then channel else "zephyr:cache:inv";
+    env := EncodeClusterSyncJson(borrow ClusterSyncMessage(
+        node_id: node_id,
+        topic: "cache",
+        kind: kind,
+        target: target,
+        payload: "",
+        ts_epoch: now_epoch
+    ));
+    return RedisPublish(mut borrow cli, borrow ch_s, borrow env);
+end BroadcastCacheInvalidation;
+
+function ApplyClusterCacheInvalidation(mut borrow cache: ZephyrCache; borrow raw_json, self_node_id: String; now_epoch: Int64) return Result<Int32, String> is
+var
+    dec_r: Result<ClusterSyncMessage, String>;
+    msg: ClusterSyncMessage;
+    n_del: Int32;
+begin
+    dec_r := DecodeClusterSyncJson(borrow raw_json);
+    if dec_r.is_err then
+        return Err(dec_r.error);
+    end if;
+    msg := dec_r.value;
+    if msg.node_id = self_node_id then
+        return Ok(0); // ignore own node echo
+    end if;
+    if msg.kind = "tag" then
+        n_del := CacheInvalidateTag(mut borrow cache, borrow msg.target, now_epoch);
+        return Ok(n_del);
+    else if msg.kind = "key" then
+        if CacheDelete(mut borrow cache, borrow msg.target) then
+            return Ok(1);
+        end if;
+        return Ok(0);
+    end if;
+    return Err("Unknown cache invalidation kind: " + msg.kind);
+end ApplyClusterCacheInvalidation;
+
+function BroadcastWsRoomFanout(mut borrow cli: RedisClient; borrow channel, node_id, room, text_payload: String; now_epoch: Int64) return Result<Int64, String> is
+var
+    ch_s, env: String;
+begin
+    ch_s := if Length(borrow channel) > 0 then channel else "zephyr:ws:fanout";
+    env := EncodeClusterSyncJson(borrow ClusterSyncMessage(
+        node_id: node_id,
+        topic: "ws",
+        kind: "room_text",
+        target: room,
+        payload: text_payload,
+        ts_epoch: now_epoch
+    ));
+    return RedisPublish(mut borrow cli, borrow ch_s, borrow env);
+end BroadcastWsRoomFanout;
+
+function ApplyClusterWsFanout(mut borrow hub: WsHub; borrow raw_json, self_node_id: String) return Result<Int32, String> is
+var
+    dec_r: Result<ClusterSyncMessage, String>;
+    msg: ClusterSyncMessage;
+    sent: Int32;
+begin
+    dec_r := DecodeClusterSyncJson(borrow raw_json);
+    if dec_r.is_err then
+        return Err(dec_r.error);
+    end if;
+    msg := dec_r.value;
+    if msg.node_id = self_node_id then
+        return Ok(0);
+    end if;
+    if msg.kind = "room_text" then
+        sent := WsBroadcastText(mut borrow hub, borrow msg.target, borrow msg.payload);
+        return Ok(sent);
+    end if;
+    return Err("Unsupported cluster WS fanout kind: " + msg.kind);
+end ApplyClusterWsFanout;
+
+// ---------------------------------------------------------------------------
+// 5. Database Read/Write Splitting & Replica Circuit Breakers
+// ---------------------------------------------------------------------------
+
+function NewDbClusterRouter(borrow primary_dsn: String; failure_threshold: Int32; cooldown_secs: Int64) return DbClusterRouter is
+var
+    reps: array of DbReplicaNode;
+begin
+    SetLength(reps, 0);
+    return DbClusterRouter(
+        lock: Sync.NewMutex(),
+        primary_dsn: primary_dsn,
+        rr_cursor: 0,
+        failure_threshold: if failure_threshold > 0 then failure_threshold else 2,
+        cooldown_secs: if cooldown_secs > 0 then cooldown_secs else 15,
+        replicas: reps,
+        primary_reads_total: 0,
+        primary_writes_total: 0,
+        replica_reads_total: 0
+    );
+end NewDbClusterRouter;
+
+procedure DestroyDbClusterRouter(mut borrow router: DbClusterRouter) is
+begin
+    Sync.MutexDestroy(mut borrow router.lock);
+    SetLength(router.replicas, 0);
+end DestroyDbClusterRouter;
+
+procedure AddDbReplica(mut borrow router: DbClusterRouter; borrow name, dsn: String; weight: Int32) is
+var
+    node: DbReplicaNode;
+begin
+    node := DbReplicaNode(
+        name: name,
+        dsn: dsn,
+        weight: if weight > 0 then weight else 1,
+        healthy: true,
+        failures: 0,
+        circuit_state: CircuitState.CbClosed,
+        opened_at_epoch: 0
+    );
+    Sync.MutexLock(mut borrow router.lock);
+    router.replicas.Push(node);
+    Sync.MutexUnlock(mut borrow router.lock);
+end AddDbReplica;
+
+function IsWriteSqlStatement(borrow sql: String) return Bool is
+var
+    up: String;
+begin
+    up := UpperCase(Trim(sql));
+    if StartsWith(up, "SELECT ") or StartsWith(up, "EXPLAIN ") or StartsWith(up, "PRAGMA ") then
+        return false;
+    end if;
+    if StartsWith(up, "WITH ") then
+        if Contains(up, " INSERT ") or Contains(up, " UPDATE ") or Contains(up, " DELETE ") then
+            return true;
+        end if;
+        return false;
+    end if;
+    return true;
+end IsWriteSqlStatement;
+
+function SelectDbTarget(mut borrow router: DbClusterRouter; borrow sql: String; force_primary_until_epoch, now_epoch: Int64) return DbRouteDecision is
+var
+    is_write, ryow_pin: Bool;
+    elig: array of Int32;
+    i, n, idx, rep_idx: Int32;
+    out_dec: DbRouteDecision;
+begin
+    is_write := IsWriteSqlStatement(borrow sql);
+    ryow_pin := (force_primary_until_epoch > 0) and (now_epoch <= force_primary_until_epoch);
+
+    Sync.MutexLock(mut borrow router.lock);
+    if is_write then
+        router.primary_writes_total := router.primary_writes_total + 1;
+        out_dec := DbRouteDecision(
+            target_name: "primary",
+            dsn: router.primary_dsn,
+            is_primary: true,
+            replica_index: -1,
+            fallback_to_primary: false
+        );
+        Sync.MutexUnlock(mut borrow router.lock);
+        return out_dec;
+    end if;
+
+    if ryow_pin then
+        router.primary_reads_total := router.primary_reads_total + 1;
+        out_dec := DbRouteDecision(
+            target_name: "primary",
+            dsn: router.primary_dsn,
+            is_primary: true,
+            replica_index: -1,
+            fallback_to_primary: false
+        );
+        Sync.MutexUnlock(mut borrow router.lock);
+        return out_dec;
+    end if;
+
+    SetLength(elig, 0);
+    n := Int32(Length(borrow router.replicas));
+    i := 0;
+    while i < n do
+        if router.replicas[i].healthy then
+            if router.replicas[i].circuit_state = CircuitState.CbOpen then
+                if (now_epoch - router.replicas[i].opened_at_epoch) >= router.cooldown_secs then
+                    router.replicas[i].circuit_state := CircuitState.CbHalfOpen;
+                    elig.Push(i);
+                end if;
+            else
+                elig.Push(i);
+            end if;
+        end if;
+        i := i + 1;
+    end while;
+
+    if Int32(Length(borrow elig)) = 0 then
+        router.primary_reads_total := router.primary_reads_total + 1;
+        out_dec := DbRouteDecision(
+            target_name: "primary",
+            dsn: router.primary_dsn,
+            is_primary: true,
+            replica_index: -1,
+            fallback_to_primary: n > 0
+        );
+        Sync.MutexUnlock(mut borrow router.lock);
+        return out_dec;
+    end if;
+
+    idx := router.rr_cursor mod Int32(Length(borrow elig));
+    router.rr_cursor := router.rr_cursor + 1;
+    rep_idx := elig[idx];
+    router.replica_reads_total := router.replica_reads_total + 1;
+    out_dec := DbRouteDecision(
+        target_name: router.replicas[rep_idx].name,
+        dsn: router.replicas[rep_idx].dsn,
+        is_primary: false,
+        replica_index: rep_idx,
+        fallback_to_primary: false
+    );
+    Sync.MutexUnlock(mut borrow router.lock);
+    return out_dec;
+end SelectDbTarget;
+
+procedure ReportDbReplicaOutcome(mut borrow router: DbClusterRouter; borrow replica_name: String; success: Bool; now_epoch: Int64) is
+var
+    i, n: Int32;
+begin
+    Sync.MutexLock(mut borrow router.lock);
+    n := Int32(Length(borrow router.replicas));
+    i := 0;
+    while i < n do
+        if router.replicas[i].name = replica_name then
+            if success then
+                router.replicas[i].failures := 0;
+                router.replicas[i].circuit_state := CircuitState.CbClosed;
+                router.replicas[i].healthy := true;
+            else
+                router.replicas[i].failures := router.replicas[i].failures + 1;
+                if (router.replicas[i].circuit_state = CircuitState.CbHalfOpen) or (router.replicas[i].failures >= router.failure_threshold) then
+                    router.replicas[i].circuit_state := CircuitState.CbOpen;
+                    router.replicas[i].opened_at_epoch := now_epoch;
+                end if;
+            end if;
+            break;
+        end if;
+        i := i + 1;
+    end while;
+    Sync.MutexUnlock(mut borrow router.lock);
+end ReportDbReplicaOutcome;
+
+function SqliteClusterQuery(mut borrow router: DbClusterRouter; borrow sql: String; borrow params: array of DbValue; force_primary_until_epoch, now_epoch: Int64) return Result<DbQueryResult, String> is
+var
+    dec: DbRouteDecision;
+    db_r: Result<SqliteDb, String>;
+    qr: Result<DbQueryResult, String>;
+    prim_dsn: String;
+begin
+    dec := SelectDbTarget(mut borrow router, borrow sql, force_primary_until_epoch, now_epoch);
+    db_r := SqliteOpen(borrow dec.dsn);
+    if db_r.is_err then
+        if not dec.is_primary then
+            ReportDbReplicaOutcome(mut borrow router, borrow dec.target_name, false, now_epoch);
+            Sync.MutexLock(mut borrow router.lock);
+            prim_dsn := router.primary_dsn;
+            router.primary_reads_total := router.primary_reads_total + 1;
+            Sync.MutexUnlock(mut borrow router.lock);
+            db_r := SqliteOpen(borrow prim_dsn);
+            if db_r.is_err then
+                return Err(db_r.error);
+            end if;
+            qr := SqliteQuery(borrow db_r.value, borrow sql, borrow params);
+            SqliteClose(mut borrow db_r.value);
+            return qr;
+        end if;
+        return Err(db_r.error);
+    end if;
+
+    qr := SqliteQuery(borrow db_r.value, borrow sql, borrow params);
+    SqliteClose(mut borrow db_r.value);
+    if not dec.is_primary then
+        ReportDbReplicaOutcome(mut borrow router, borrow dec.target_name, qr.is_ok, now_epoch);
+        if qr.is_err then
+            Sync.MutexLock(mut borrow router.lock);
+            prim_dsn := router.primary_dsn;
+            router.primary_reads_total := router.primary_reads_total + 1;
+            Sync.MutexUnlock(mut borrow router.lock);
+            db_r := SqliteOpen(borrow prim_dsn);
+            if db_r.is_ok then
+                qr := SqliteQuery(borrow db_r.value, borrow sql, borrow params);
+                SqliteClose(mut borrow db_r.value);
+            end if;
+        end if;
+    end if;
+    return qr;
+end SqliteClusterQuery;
+
+function SqliteClusterExec(mut borrow router: DbClusterRouter; borrow sql: String; borrow params: array of DbValue) return Result<DbQueryResult, String> is
+var
+    prim_dsn: String;
+    db_r: Result<SqliteDb, String>;
+    qr: Result<DbQueryResult, String>;
+begin
+    Sync.MutexLock(mut borrow router.lock);
+    prim_dsn := router.primary_dsn;
+    router.primary_writes_total := router.primary_writes_total + 1;
+    Sync.MutexUnlock(mut borrow router.lock);
+
+    db_r := SqliteOpen(borrow prim_dsn);
+    if db_r.is_err then
+        return Err(db_r.error);
+    end if;
+    qr := SqliteExec(borrow db_r.value, borrow sql, borrow params);
+    SqliteClose(mut borrow db_r.value);
+    return qr;
+end SqliteClusterExec;
+
+end ZephyrCluster.

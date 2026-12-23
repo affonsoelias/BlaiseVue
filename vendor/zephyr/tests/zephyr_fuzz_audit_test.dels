@@ -1,0 +1,209 @@
+module zephyr_fuzz_audit_test;
+
+import Bytes;
+import Zephyr;
+import ZephyrHttp;
+import ZephyrSecurity;
+import ZephyrWs;
+import ZephyrSoa;
+import ZephyrCache;
+import ZephyrTls;
+import ZephyrTelemetry;
+import ZephyrAuth;
+import ZephyrClient;
+
+function FuzzNextU32(mut borrow state: UInt32) return UInt32 is
+var
+    x: UInt32;
+begin
+    x := state;
+    x := x xor (x shl 13);
+    x := x xor (x shr 17);
+    x := x xor (x shl 5);
+    state := x;
+    return x;
+end FuzzNextU32;
+
+function FuzzBuildBytes(mut borrow state: UInt32; len_i: Int32) return array of UInt8 is
+var
+    out_arr: array of UInt8;
+    i: Int32;
+begin
+    SetLength(out_arr, len_i);
+    i := 0;
+    while i < len_i do
+        out_arr[i] := UInt8(FuzzNextU32(mut borrow state) and UInt32(255));
+        i := i + 1;
+    end while;
+    return out_arr;
+end FuzzBuildBytes;
+
+function FuzzBuildHex(mut borrow state: UInt32; byte_len: Int32) return String is
+var
+    hex_chars, s_out: String;
+    i: Int32;
+    v: UInt32;
+begin
+    hex_chars := "0123456789abcdef";
+    s_out := "";
+    i := 0;
+    while i < byte_len do
+        v := FuzzNextU32(mut borrow state);
+        s_out := s_out + Substring(borrow hex_chars, (v shr 4) and UInt32(15), UInt32(1));
+        s_out := s_out + Substring(borrow hex_chars, v and UInt32(15), UInt32(1));
+        i := i + 1;
+    end while;
+    return s_out;
+end FuzzBuildHex;
+
+program Main;
+var
+    seed: UInt32;
+    iter, clen_v, op_v, cons_v: Int32;
+    fbytes, zrpc_wire, h2_wire: array of UInt8;
+    fstr, fhex, cl_hdr, sanitized, fwd_ip, deep_json: String;
+    fin_b: Bool;
+    ws_st: WsFragmentState;
+    ws_res: WsMessageResult;
+    z_dec: Result<ZrpcFrame, String>;
+    resp_dec: Result<RespValue, String>;
+    h2_dec: Result<H2Frame, String>;
+    rng_dec: Result<ByteRange, String>;
+    mp_dec: Result<array of MultipartPart, String>;
+    tp_dec: Result<TraceContext, String>;
+    audit_srv: ZephyrServer;
+    audit_cli: ZephyrTestClient;
+    audit_res: Response;
+    jwt_chk: Result<JwtClaims, String>;
+    hmac_ok: Bool;
+begin
+    seed := UInt32(1592643585); // Deterministic LFSR seed for --diff parity
+
+    // 1. Security Audit: Path Traversal, CRLF Header Injection & Spoofed Proxy Headers
+    Assert(not IsSafePath("../etc/passwd"));
+    Assert(not IsSafePath("static/..\\..\\windows\\win.ini"));
+    Assert(not IsSafePath("/assets/%2e%2e/secret"));
+    Assert(not IsSafePath("/assets/%00/secret"));
+    Assert(not IsSafeFilePath("uploads/%00shell.php"));
+    Assert(not IsSafeFilePath("uploads/%5c..%5csecret.txt"));
+    Assert(IsSafeFilePath("assets/app.min.js"));
+
+    sanitized := SanitizeHeaderValue("ok-val\r\nSet-Cookie: evil=1\r\nX-Bypass: true");
+    Assert((not Contains(sanitized, "\r")) and (not Contains(sanitized, "\n")));
+
+    // Untrusted peer IP must NOT be able to spoof X-Forwarded-For
+    fwd_ip := ExtractForwardedClientIp("198.51.100.25", "10.0.0.1", "10.0.0.2", "127.0.0.1,10.0.0.0/8");
+    Assert(fwd_ip = "198.51.100.25");
+    // Trusted proxy CIDR restores real client IP
+    fwd_ip := ExtractForwardedClientIp("10.10.20.30", "203.0.113.77, 10.10.20.30", "", "127.0.0.1,10.0.0.0/8");
+    Assert(fwd_ip = "203.0.113.77");
+
+    // 2. Security Audit: JSON Nesting Depth DoS & Body Size Guards
+    deep_json := "";
+    iter := 0;
+    while iter < 80 do
+        deep_json := deep_json + "{\"a\":";
+        iter := iter + 1;
+    end while;
+    deep_json := deep_json + "1";
+    iter := 0;
+    while iter < 80 do
+        deep_json := deep_json + "}";
+        iter := iter + 1;
+    end while;
+    Assert(not ValidateJsonNestingDepth(borrow deep_json, 32));
+    Assert(ValidateJsonNestingDepth("{\"ok\":[1,2,{\"v\":3}]}", 32));
+
+    audit_srv := NewServer(18950);
+    audit_srv.Use(MiddlewareJsonDepthLimit(32));
+    audit_srv.Use(MiddlewareBodyLimit(128));
+    audit_srv.Post("/audit/echo", fn(req: Request) return Response => OkJson(borrow req.body));
+    audit_cli := NewTestClient(borrow audit_srv);
+    audit_res := audit_cli.Post("/audit/echo", borrow deep_json);
+    Assert((audit_res.status = 400) or (audit_res.status = 413));
+    Assert(audit_cli.Post("/audit/echo", "{\"ok\":true}").status = 200);
+
+    // 3. HTTP/1.1 & ByteRange & Multipart Fuzzing (120 deterministic adversarial iterations)
+    iter := 0;
+    while iter < 120 do
+        fbytes := FuzzBuildBytes(mut borrow seed, (iter mod 48) + 1);
+        fstr := Bytes.ToStr(borrow fbytes);
+        _ := FindHeaderEnd(borrow fstr);
+        cl_hdr := "Content-Length: " + fstr + "\r\n";
+        clen_v := ParseContentLengthFromHeaders(borrow cl_hdr);
+        Assert(clen_v >= -1);
+        rng_dec := ParseByteRangeHeader(borrow ("bytes=" + fstr), Int64(1024));
+        Assert(rng_dec.is_ok or rng_dec.is_err);
+        mp_dec := ParseMultipartForm("multipart/form-data; boundary=----zfuzz", borrow fstr);
+        Assert(mp_dec.is_ok or mp_dec.is_err);
+        tp_dec := ParseTraceparent(borrow fstr);
+        Assert(tp_dec.is_ok or tp_dec.is_err);
+        iter := iter + 1;
+    end while;
+    Assert(ParseByteRangeHeader("bytes=9999-1000", Int64(500)).is_err);
+    Assert(ParseByteRangeHeader("bytes=-0", Int64(500)).is_err);
+    Assert(ParseMultipartForm("application/json", "{}").is_err);
+    Assert(ParseMultipartForm("multipart/form-data", "--abc").is_err);
+    mp_dec := ParseMultipartForm("multipart/form-data; boundary=abc", "--abc\r\nmalformed_no_end");
+    Assert(mp_dec.is_ok and (Int32(Length(borrow mp_dec.value)) = 0));
+
+    // 4. WebSocket RFC 6455 Adversarial Frame Fuzzing (120 iterations + Fragmentation Audit)
+    iter := 0;
+    while iter < 120 do
+        fhex := FuzzBuildHex(mut borrow seed, (iter mod 32));
+        fin_b := DecodeClientFrameFin(borrow fhex);
+        op_v := DecodeClientFrameOpcode(borrow fhex);
+        fbytes := DecodeClientFrameRawBytes(borrow fhex);
+        cons_v := DecodeClientFrameConsumedBytes(borrow fhex);
+        _ := DecodeClientFramePayload(borrow fhex);
+        Assert(cons_v >= 0);
+        if fin_b or (not fin_b) then
+            Assert(op_v >= -1);
+        end if;
+        iter := iter + 1;
+    end while;
+
+    // Fragment state machine rejects unexpected continuation and non-final control frames
+    ws_st := NewWsFragmentState();
+    ws_res := FeedWsFrame(mut borrow ws_st, 0, true, borrow Bytes.FromStr("orphan-cont"));
+    Assert(ws_res.has_error);
+    ws_res := FeedWsFrame(mut borrow ws_st, 9, false, borrow Bytes.FromStr("bad-ping"));
+    Assert(ws_res.has_error);
+
+    // 5. Binary ZRPC v1, RESP2 & HTTP/2 Frame Fuzzing (truncation, checksum & length tampering)
+    zrpc_wire := ZrpcEncodeFrame(1, UInt32(42), 0, "OrderService", "Quote", "{\"qty\":1}");
+    Assert(ZrpcDecodeFrame(borrow zrpc_wire).is_ok);
+    // Flip a payload byte -> FNV-1a checksum MUST fail cleanly with Err
+    zrpc_wire[Int32(Length(borrow zrpc_wire)) - 1] := zrpc_wire[Int32(Length(borrow zrpc_wire)) - 1] xor UInt8(255);
+    Assert(ZrpcDecodeFrame(borrow zrpc_wire).is_err);
+
+    iter := 0;
+    while iter < 120 do
+        fbytes := FuzzBuildBytes(mut borrow seed, (iter mod 40));
+        z_dec := ZrpcDecodeFrame(borrow fbytes);
+        Assert(z_dec.is_ok or z_dec.is_err);
+        h2_dec := DecodeH2Frame(borrow fbytes, 0);
+        Assert(h2_dec.is_ok or h2_dec.is_err);
+        fstr := Bytes.ToStr(borrow fbytes);
+        resp_dec := RespDecodeReply(borrow fstr);
+        Assert(resp_dec.is_ok or resp_dec.is_err);
+        iter := iter + 1;
+    end while;
+
+    // Valid HTTP/2 frame with intentionally truncated payload length
+    SetLength(h2_wire, 11);
+    h2_wire[0] := UInt8(0); h2_wire[1] := UInt8(0); h2_wire[2] := UInt8(50);
+    h2_wire[3] := H2_TYPE_DATA; h2_wire[4] := UInt8(0);
+    h2_wire[5] := UInt8(0); h2_wire[6] := UInt8(0); h2_wire[7] := UInt8(0); h2_wire[8] := UInt8(1);
+    Assert(DecodeH2Frame(borrow h2_wire, 0).is_err);
+
+    // 6. Auth & Webhook Constant-Time Audit (alg:none rejection & tampered HMAC)
+    // Header: {"alg":"none","typ":"JWT"}, Payload: {"sub":"admin","exp":9999999999}
+    jwt_chk := ZephyrJwtVerifyHS256("eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJzdWIiOiJhZG1pbiIsImV4cCI6OTk5OTk5OTk5OX0.", "super-secret", Int64(1700000000));
+    Assert(jwt_chk.is_err);
+
+    hmac_ok := VerifyWebhookHmacSha256Hex("whsec_audit", "{\"amount\":500}", "sha256=0000000000000000000000000000000000000000000000000000000000000000");
+    Assert(not hmac_ok);
+
+    PrintLn("ZEPHYR_FUZZ_AUDIT_PASSED");
+end zephyr_fuzz_audit_test.

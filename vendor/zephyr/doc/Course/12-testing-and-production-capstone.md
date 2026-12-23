@@ -50,22 +50,39 @@ And from the BlaiseVue root repository, `bv test --sdk fullstack` runs **all 8 V
 
 ---
 
-## 🚀 3. Building & Deploying for Production (`bv zephyr`)
+## 🚀 3. Building & Deploying for Production (`bv zephyr`) — FPC vs. C99
 
-From inside your BlaiseVue app (`my-app/`):
+Both `bv zephyr` and `vendor/zephyr/delsafe.json` default to **`--target=c`** (`--release` GCC `-O3 -flto`), while **`--target=pascal`** (Free Pascal) is always available for faster local compiles:
 
 ```bash
-# Development (builds dist/ if missing + runs native Zephyr server):
-bv zephyr run --port 8091 --target=c
+# Fast local development (Free Pascal backend, optional) OR default C99:
+bv zephyr run --port 8091 --target=pascal
+bv zephyr run --port 8091                   # default: --target=c
 
 # Release native C99 executable (-O3 -flto -s) + dist/ bundle in deploy/server-zephyr/:
 bv zephyr deploy --zip --port 8091
 ```
 
-Look at what your `server-zephyr/deploy/` artifact contains:
+| Stage | Recommended Backend | Performance & Build Behavior |
+| :--- | :--- | :--- |
+| **Local Dev** | `--target=pascal` *(or default `c --debug`)* | Faster compile/link turnaround; nearly identical speed (~5–13% diff) on HTTP/SQLite/PostgreSQL I/O since both use native binaries and the same C DLLs. |
+| **Production** | `--target=c` *(with `--release` `-O3 -flto -s`)* | Best choice for heavy CPU loops, gzip compression, and large JSON/PDF workloads thanks to GCC LTO/vectorization. |
+
+Look at what your `deploy/server-zephyr/` artifact contains:
 - One tiny stripped native binary (`zephyr_server.exe` / `zephyr_server`)
 - Any auto-bundled runtime DLLs (`libsqlite3-0.dll`, `libcrypto-4-x64.dll`, `libssl-4-x64.dll`, `libpq.dll`)
 - Your compiled `dist/` BlaiseVue frontend static bundle
+
+### Running the Official Benchmark Comparison (`C99` vs. `Free Pascal`)
+Inside `vendor/zephyr/`:
+```powershell
+# Compile both binaries and verify parity self-tests:
+.\benchmarks\run_benchmarks.ps1 -SelfTestOnly
+
+# Run full throughput benchmark (uses bombardier/wrk if on PATH, else Node fallback):
+.\benchmarks\run_benchmarks.ps1 -Threads 4 -Connections 64 -Duration 10s
+```
+*(On Linux/macOS, run `./benchmarks/run_benchmarks.sh`. Full methodology and measured baseline tables are in [benchmarks/README.md](../../benchmarks/README.md).)*
 
 ---
 

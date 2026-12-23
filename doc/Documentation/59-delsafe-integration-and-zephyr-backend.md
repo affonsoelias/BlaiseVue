@@ -1,10 +1,54 @@
 # 59. DelSafe Language Integration & Zephyr Native Backend (`--delsafe`, `bv zephyr`)
 
-BlaiseVue integrates **DelSafe (DelSafe)** cleanly into both the reactive frontend workflow and native full-stack backend development, while keeping **Object Pascal** and **DelSafe** 100% interoperable in the same project.
+BlaiseVue integrates **DelSafe** cleanly into both the reactive frontend workflow and native full-stack backend development, while keeping **Object Pascal** and **DelSafe** 100% interoperable in the same project.
 
 ---
 
-## 1. Scaffolding an DelSafe Full-Stack Frontend (`bv create --delsafe`)
+## 0. Optional Toolchain Setup (DelSafe, MSYS2 / GCC / Clang & Zephyr)
+
+> [!NOTE]
+> **Optional for standard Object Pascal apps:** Standard `bv create`, `bv dev`, `bv build`, `bv npm`, `bv mormot`, and `bv desktop` projects work **without** `delsafec`, MSYS2, or Clang. You only need the tools below if you use `--delsafe`, `<script lang="delsafe" target="wasm">`, `.test.dels`, or `bv zephyr`.
+
+| Feature you want to use | Required tools |
+| :--- | :--- |
+| **`<script lang="delsafe">` (frontend JS via Pas2JS)** | `delsafec` (`DELSAFEC_PATH` or on `PATH`) |
+| **Native `.test.dels` tests & Zephyr `--target=c` (default)** | `delsafec` + **GCC** (`gcc`) + `pkg-config` *(does **not** need `fpc`)* |
+| **Zephyr `--target=pascal` builds** | `delsafec` + **Free Pascal** (`fpc`) *(does **not** need `gcc`)* |
+| **Browser WebAssembly (`<script lang="delsafe" target="wasm">`)** | `delsafec` + **Clang & LLD** (`clang --target=wasm32`, `lld`) |
+| **Zephyr DB, Auth/Crypto & HTTPS Client (`SQLite3`, `PostgreSQL`, `OpenSSL`)** | Native C shared libraries (`sqlite3`, `openssl`, `libpq`) — used by **both** `--target=c` and `--target=pascal` via `extern c` FFI |
+
+> [!TIP]
+> **GCC vs. Free Pascal in Zephyr:** `bv zephyr` uses **`--target=c` (GCC `-O3 -flto`) by default** for maximum server throughput, and also compiles 100% cleanly via **Free Pascal** with `bv zephyr build --target=pascal` / `bv zephyr run --target=pascal`. Even when choosing `--target=pascal`, Zephyr's database, OpenSSL crypto, and HTTPS client modules still call the audited native C libraries (`sqlite3`, `libpq`, `libcrypto`, `libssl`) — on Windows, **MSYS2 UCRT64** is simply the easiest way to install `gcc` and all of those compatible DLLs in one step.
+
+### Windows (Recommended: MSYS2 UCRT64)
+1. Install **[DelSafe (`delsafec`)](https://github.com/affonsoelias/DelSafe)** and ensure `delsafec.exe` is on your `PATH` (or set `DELSAFEC_PATH`).
+2. Install **[MSYS2](https://www.msys2.org/)**, open the **MSYS2 UCRT64** terminal, and install the C/Wasm/Zephyr toolchain in one command:
+   ```bash
+   pacman -S --needed mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-clang mingw-w64-ucrt-x86_64-lld mingw-w64-ucrt-x86_64-pkgconf mingw-w64-ucrt-x86_64-sqlite3 mingw-w64-ucrt-x86_64-openssl mingw-w64-ucrt-x86_64-postgresql
+   ```
+3. Add `C:\msys64\ucrt64\bin` to your Windows `PATH` (or leave it in the default MSYS2 path detected by `delsafec --doctor`).
+
+### Linux (Ubuntu / Debian)
+```bash
+sudo apt-get update
+sudo apt-get install -y fpc gcc build-essential clang lld pkg-config libsqlite3-dev libssl-dev libpq-dev
+```
+
+### macOS (Homebrew)
+```bash
+brew install fpc llvm lld pkg-config sqlite openssl@3 libpq
+```
+*(Clang also ships with Xcode Command Line Tools: `xcode-select --install`; Homebrew `llvm`/`lld` adds `wasm-ld` for `target="wasm"`.)*
+
+Verify both toolchains at any time:
+```bash
+delsafec --doctor
+bv doctor
+```
+
+---
+
+## 1. Scaffolding a DelSafe Full-Stack Frontend (`bv create --delsafe`)
 
 Create a new project where all `.bv` components/views use `<script lang="delsafe">` alongside an DelSafe domain module and an Object Pascal formatter consumed together:
 
@@ -162,12 +206,22 @@ server-zephyr/
 
 | Command | Flags / Options | Action / Output |
 |---|---|---|
-| `bv zephyr init` | - | Scaffolds isolated backend in `server-zephyr/` (port `8091`) |
-| `bv zephyr build` | `[--target=c\|pascal] [--release\|--debug]` | Compiles `server-zephyr/bin/zephyr_server[.exe]` |
-| `bv zephyr run` | `[--port <p>] [--target=c\|pascal]` | Auto-builds `dist/` if needed, compiles & launches server |
+| `bv zephyr init` | - | Scaffolds isolated backend in `server-zephyr/` (port `8091`, `backend: "c"` by default) |
+| `bv zephyr build` | `[--target=c\|pascal] [--release\|--debug]` | Compiles `server-zephyr/bin/zephyr_server[.exe]` (defaults to `c --release`) |
+| `bv zephyr run` | `[--port <p>] [--target=c\|pascal] [--debug]` | Auto-builds `dist/` if needed, compiles & launches server (defaults to `c`) |
 | `bv zephyr deploy` | `[--zip] [--port <p>] [--out <dir>]` | Builds `dist/` + release binary into `deploy/server-zephyr/` |
 | `bv zephyr status` | - | Displays SDK, `delsafec`, binary, and port status |
 | `bv zephyr remove` | `[-y\|--yes]` | Safely removes `server-zephyr/`, `bin/server-zephyr/`, and `deploy/server-zephyr/` |
+
+### Dev (`--target=pascal`) vs. Production (`--target=c --release`) & Benchmarks
+
+Although `bv zephyr` defaults to **`--target=c --release`** (`GCC -O3 -flto -s`), you can freely use **`--target=pascal`** during development and **`--target=c --release`** for production deployment:
+
+| Stage / Need | Command | Behavior & Measured Performance |
+| :--- | :--- | :--- |
+| **Fast Dev Build** | `bv zephyr run --target=pascal` | Faster compile/link turnaround; virtually tied on HTTP/SQLite/PostgreSQL I/O (~5–13% difference in local tests) because both produce native binaries calling the same C libraries (`sqlite3`, `libpq`, `openssl`). |
+| **Peak CPU / Prod** | `bv zephyr deploy` *(default `c --release`)* | Enables GCC `-O3 -flto -s` for peak CPU throughput on heavy JSON, gzip compression, and PDF generation. |
+| **Parity & Benchmarks** | `delsafec test --diff` · `benchmarks/run_benchmarks.ps1` | Reproduces C99 vs. Free Pascal throughput numbers locally (`--self-test-only` or full load via `bombardier`/`wrk`/Node fallback). See [Zephyr Benchmarks Guide](../../vendor/zephyr/benchmarks/README.md). |
 
 ---
 
@@ -177,4 +231,5 @@ Zephyr ships with its own dedicated documentation hub and **12-module Zero-to-Pr
 
 - 👉 **[Zephyr Documentation Hub](../../vendor/zephyr/doc/README.md)**
 - 🎓 **[Zephyr Complete Course (12 Modules)](../../vendor/zephyr/doc/Course/README.md)** — Covers HTTP/1.1 routing & groups, onion middleware, WebSockets & SSE, worker pools & reverse-proxy hardening, SQLite3 & PostgreSQL (`libpq`) Query Builder, fluent ORM & 1-line Auto-REST, interface-based SOA + JSON-RPC 2.0 / binary `ZRPC` + OpenAPI 3.1 / Swagger UI, audited OpenSSL 4.1 cryptography (`ZephyrCrypto`), enterprise JWT/JWKS/OIDC/RBAC/CSRF/audit chains (`ZephyrAuth`), and zero-socket testing (`ZephyrTestClient` + `--diff`).
-- 🗺️ **[Zephyr Roadmap](../../vendor/zephyr/ROADMAP.md)** · **[Zephyr Changelog](../../vendor/zephyr/CHANGELOG.md)**
+- 🐎 **[Zephyr for Horse Developers](../../vendor/zephyr/doc/Guides/zephyr-for-horse-developers.md)** · 🏛️ **[Zephyr for mORMot 2 Developers](../../vendor/zephyr/doc/Guides/zephyr-for-mormot2-developers.md)** — Side-by-side migration guides.
+- 🔒 **[API Stability (v1.0.0 LTS)](../../vendor/zephyr/API_STABILITY.md)** · 🛡️ **[Security Audit](../../vendor/zephyr/SECURITY_AUDIT.md)** · 🗺️ **[Zephyr Roadmap](../../vendor/zephyr/ROADMAP.md)** · **[Zephyr Changelog](../../vendor/zephyr/CHANGELOG.md)**

@@ -7382,77 +7382,295 @@ Var
   Line, Trimmed, LowTrim: string;
   Section: Integer;
   // 0=none, 1=template, 2=script, 3=style
-  TmplIndent: Integer;
-  InMethodBody: Boolean;
-  StyleIndent: Integer;
+  // Template HTML formatting state
+  TmplIndent, TemplateDepth, StyleIndent: Integer;
+  InHtmlComment, InHtmlTag, HtmlTagIsVoid, HtmlTagIsTemplate: Boolean;
+  HtmlQuote: Char;
   LastEmpty: Boolean;
 
+  // Script formatting state
+  BlockDepth, ParenDepth, SingleStmtDepth: Integer;
+  AsmBraceDepth, AsmBaseIndent, AsmRawOrigin: Integer;
+  InLocalDecl, InBraceComment, InParenComment, InString, InAsm, AsmJsBlockComment: Boolean;
+  AsmJsString: Char;
+  CurrentSection: string;
 
+  Function IsBVIdentChar(C: Char): Boolean;
+  Begin
+    Result := C in ['A'..'Z', 'a'..'z', '0'..'9', '_'];
+  End;
 
-{ Validates that all HTML opening tags have matching closing tags in the template. }
-Function CountUnclosedTags(Const S: String): Integer;
+  Function RepeatSpaces(Count: Integer): string;
+  Begin
+    If Count <= 0 Then
+      Result := ''
+    Else
+      Result := StringOfChar(' ', Count);
+  End;
 
-Var 
-  P, TagStart, TagEnd: Integer;
-  Tag: string;
-  Balance: Integer;
-  InQuotes: Boolean;
-  QuoteChar: Char;
-Begin
-  Balance := 0;
-  P := 1;
-  While P <= Length(S) Do
+  Function IsScriptSectionName(Const S: String): Boolean;
+  Var
+    L: string;
+  Begin
+    L := LowerCase(S);
+    Result := (L = 'props') Or (L = 'data') Or (L = 'computed') Or (L = 'watch') Or
+              (L = 'methods') Or (L = 'created') Or (L = 'mounted') Or (L = 'updated') Or
+              (L = 'unmounted') Or (L = 'beforemount') Or (L = 'beforeunmount') Or
+              (L = 'provide') Or (L = 'inject') Or (L = 'router') Or (L = 'routes') Or
+              (L = 'type') Or (L = 'const') Or (L = 'var');
+  End;
+
+  Function FirstWord(Const S: String): string;
+  Var
+    P: Integer;
+  Begin
+    Result := '';
+    P := 1;
+    While (P <= Length(S)) And (S[P] in [' ', #9]) Do Inc(P);
+    While (P <= Length(S)) And IsBVIdentChar(S[P]) Do
     Begin
-      If (S[P] = '<') And (P < Length(S)) Then
-        Begin
-          If Copy(S, P, 4) = '<!--' Then
-            Begin
-              P := Pos('-->', S);
-              If P = 0 Then P := Length(S) + 1
-              Else Inc(P, 3);
-              Continue;
-            End;
-
-          TagStart := P;
-          InQuotes := False;
-          QuoteChar := #0;
-          Inc(P);
-          While (P <= Length(S)) Do
-            Begin
-              If S[P] In ['"', ''''] Then
-                Begin
-                  If Not InQuotes Then
-                    Begin
-                      InQuotes := True;
-                      QuoteChar := S[P];
-                    End
-                  Else If S[P] = QuoteChar Then InQuotes := False;
-                End
-              Else If (S[P] = '>') And Not InQuotes Then Break;
-              Inc(P);
-            End;
-          TagEnd := P;
-          Tag := Copy(S, TagStart, TagEnd - TagStart + 1);
-          If (Length(Tag) >= 2) Then
-            Begin
-              If Copy(Tag, 1, 2) = '</' Then
-                Dec(Balance)
-              Else If (Copy(Tag, Length(Tag) - 1, 2) = '/>') Or
-                      (Copy(LowerCase(Tag), 1, 3) = '<br') Or
-                      (Copy(LowerCase(Tag), 1, 3) = '<hr') Or
-                      (Copy(LowerCase(Tag), 1, 4) = '<img') Or
-                      (Copy(LowerCase(Tag), 1, 6) = '<input') Or
-                      ((Copy(LowerCase(Tag), 1, 5) = '<slot') And (Pos('</slot>'
-                      , LowerCase(S)) = 0)) Then
-                     // self closing or void
-              Else
-                Inc(Balance);
-            End;
-        End;
+      Result := Result + S[P];
       Inc(P);
     End;
-  Result := Balance;
-End;
+    Result := LowerCase(Result);
+  End;
+
+  Function LastWord(Const S: String): string;
+  Var
+    P, EndP: Integer;
+  Begin
+    Result := '';
+    EndP := Length(S);
+    While (EndP >= 1) And (S[EndP] in [' ', #9]) Do Dec(EndP);
+    If (EndP < 1) Or (Not IsBVIdentChar(S[EndP])) Then Exit;
+    P := EndP;
+    While (P >= 1) And IsBVIdentChar(S[P]) Do Dec(P);
+    Result := LowerCase(Copy(S, P + 1, EndP - P));
+  End;
+
+  Procedure CountWordsOnLine(Const CodeStr: String; Out OpenedCount, ClosedCount: Integer);
+  Var
+    P, Len, StartP: Integer;
+    W: string;
+  Begin
+    OpenedCount := 0;
+    ClosedCount := 0;
+    P := 1;
+    Len := Length(CodeStr);
+    While P <= Len Do
+    Begin
+      If IsBVIdentChar(CodeStr[P]) And ((P = 1) Or (Not IsBVIdentChar(CodeStr[P - 1]))) Then
+      Begin
+        StartP := P;
+        While (P <= Len) And IsBVIdentChar(CodeStr[P]) Do Inc(P);
+        W := LowerCase(Copy(CodeStr, StartP, P - StartP));
+        If (W = 'begin') Or (W = 'try') Or (W = 'case') Or (W = 'repeat') Or (W = 'record') Then
+          Inc(OpenedCount)
+        Else If (W = 'end') Or (W = 'until') Then
+          Inc(ClosedCount);
+      End
+      Else
+        Inc(P);
+    End;
+  End;
+
+  Function ExtractSectionHeader(Const CodeStr: String; Out HeaderName, Remainder: String): Boolean;
+  Var
+    P, Len, ColonPos: Integer;
+  Begin
+    Result := False;
+    HeaderName := '';
+    Remainder := '';
+    P := 1;
+    Len := Length(CodeStr);
+    While (P <= Len) And (CodeStr[P] in [' ', #9]) Do Inc(P);
+    If (P > Len) Or (Not IsBVIdentChar(CodeStr[P])) Then Exit;
+    While (P <= Len) And IsBVIdentChar(CodeStr[P]) Do
+    Begin
+      HeaderName := HeaderName + CodeStr[P];
+      Inc(P);
+    End;
+    While (P <= Len) And (CodeStr[P] in [' ', #9]) Do Inc(P);
+    If (P > Len) Or (CodeStr[P] <> ':') Then Exit;
+    ColonPos := P;
+    Remainder := Trim(Copy(CodeStr, ColonPos + 1, Len - ColonPos));
+    Result := True;
+  End;
+
+  Function IsHtmlTagNameChar(C: Char): Boolean;
+  Begin
+    Result := C in ['A'..'Z', 'a'..'z', '0'..'9', '_', '-'];
+  End;
+
+  Function IsHtmlVoidTag(Const TagLower: String): Boolean;
+  Begin
+    Result := (TagLower = 'br') Or (TagLower = 'hr') Or (TagLower = 'img') Or
+              (TagLower = 'input') Or (TagLower = 'meta') Or (TagLower = 'link') Or
+              (TagLower = 'source') Or (TagLower = 'track') Or (TagLower = 'wbr') Or
+              (TagLower = 'area') Or (TagLower = 'base') Or (TagLower = 'col') Or
+              (TagLower = 'embed') Or (TagLower = 'param');
+  End;
+
+  Procedure ResetHtmlTemplateState(InitialDepth: Integer);
+  Begin
+    InHtmlComment := False;
+    InHtmlTag := False;
+    HtmlQuote := #0;
+    HtmlTagIsVoid := False;
+    HtmlTagIsTemplate := False;
+    TemplateDepth := InitialDepth;
+  End;
+
+  Function ScanHtmlTemplateLine(Const TrimmedStr: String): Integer;
+  Var
+    P, N, J, CloseMustache, GtPos: Integer;
+    Ch, NextCh: Char;
+    TagName: string;
+  Begin
+    Result := 0;
+    N := Length(TrimmedStr);
+    P := 1;
+    While P <= N Do
+    Begin
+      Ch := TrimmedStr[P];
+      If P < N Then NextCh := TrimmedStr[P + 1] Else NextCh := #0;
+
+      If InHtmlComment Then
+      Begin
+        If Copy(TrimmedStr, P, 3) = '-->' Then
+        Begin
+          InHtmlComment := False;
+          Inc(P, 3);
+        End
+        Else
+          Inc(P);
+        Continue;
+      End;
+
+      If InHtmlTag Then
+      Begin
+        If HtmlQuote <> #0 Then
+        Begin
+          If Ch = HtmlQuote Then HtmlQuote := #0;
+          Inc(P);
+          Continue;
+        End;
+
+        If Ch In ['"', ''''] Then
+        Begin
+          HtmlQuote := Ch;
+          Inc(P);
+          Continue;
+        End;
+
+        If (Ch = '/') And (NextCh = '>') Then
+        Begin
+          InHtmlTag := False;
+          HtmlTagIsVoid := False;
+          HtmlTagIsTemplate := False;
+          Inc(P, 2);
+          Continue;
+        End;
+
+        If Ch = '>' Then
+        Begin
+          If Not HtmlTagIsVoid Then
+          Begin
+            Inc(Result);
+            If HtmlTagIsTemplate Then Inc(TemplateDepth);
+          End;
+          InHtmlTag := False;
+          HtmlTagIsVoid := False;
+          HtmlTagIsTemplate := False;
+          Inc(P);
+          Continue;
+        End;
+
+        Inc(P);
+        Continue;
+      End;
+
+      If Copy(TrimmedStr, P, 4) = '<!--' Then
+      Begin
+        InHtmlComment := True;
+        Inc(P, 4);
+        Continue;
+      End;
+
+      If (Ch = '{') And (NextCh = '{') Then
+      Begin
+        CloseMustache := PosEx('}}', TrimmedStr, P + 2);
+        If CloseMustache > 0 Then
+        Begin
+          P := CloseMustache + 2;
+          Continue;
+        End;
+      End;
+
+      If (Ch = '<') And (NextCh = '/') Then
+      Begin
+        If (P + 2 <= N) And (TrimmedStr[P + 2] In ['A'..'Z', 'a'..'z']) Then
+        Begin
+          J := P + 2;
+          While (J <= N) And IsHtmlTagNameChar(TrimmedStr[J]) Do Inc(J);
+          TagName := LowerCase(Copy(TrimmedStr, P + 2, J - (P + 2)));
+          GtPos := PosEx('>', TrimmedStr, J);
+          Dec(Result);
+          If TagName = 'template' Then Dec(TemplateDepth);
+          If GtPos > 0 Then P := GtPos + 1 Else P := J;
+          Continue;
+        End;
+        Inc(P, 2);
+        Continue;
+      End;
+
+      If (Ch = '<') And (P < N) And (NextCh In ['A'..'Z', 'a'..'z']) Then
+      Begin
+        J := P + 1;
+        While (J <= N) And IsHtmlTagNameChar(TrimmedStr[J]) Do Inc(J);
+        TagName := LowerCase(Copy(TrimmedStr, P + 1, J - (P + 1)));
+        InHtmlTag := True;
+        HtmlQuote := #0;
+        HtmlTagIsVoid := IsHtmlVoidTag(TagName);
+        HtmlTagIsTemplate := (TagName = 'template');
+        P := J;
+        Continue;
+      End;
+
+      Inc(P);
+    End;
+  End;
+
+  Procedure ResetScriptFmtState;
+  Begin
+    BlockDepth := 0;
+    ParenDepth := 0;
+    SingleStmtDepth := 0;
+    AsmBraceDepth := 0;
+    AsmBaseIndent := 0;
+    AsmRawOrigin := -1;
+    InLocalDecl := False;
+    InBraceComment := False;
+    InParenComment := False;
+    InString := False;
+    InAsm := False;
+    AsmJsBlockComment := False;
+    AsmJsString := #0;
+    CurrentSection := '';
+  End;
+
+Var
+  RawLeading, NetTagDelta: Integer;
+  StartedInHtmlTag, StartedInHtmlComment: Boolean;
+  WasInAsm, WasInComment, EnteredAsmHere, ExitedAsmHere: Boolean;
+  ParenBeforeClose, NetParenDelta: Integer;
+  LeadingCloseDone: Boolean;
+  CodeLine, CodeTrim, FirstW, LastW, SecName, SecRem: string;
+  PScan, LenTrim: Integer;
+  Ch, NextCh: Char;
+  EmitLevel, PreParenDepth, NextParenDepth, PreParenExtra, StmtExtra: Integer;
+  RelSpaces, EndSpaces, CommentLevel, AsmLevel: Integer;
+  OpenedLine, ClosedLine: Integer;
 Begin
   InLines := TStringList.Create;
   OutLines := TStringList.Create;
@@ -7460,14 +7678,19 @@ Begin
     InLines.Text := AContent;
     Section := 0;
     TmplIndent := 1;
-    InMethodBody := False;
+    ResetHtmlTemplateState(0);
     StyleIndent := 1;
     LastEmpty := False;
+    ResetScriptFmtState;
     For i := 0 To InLines.Count - 1 Do
       Begin
         Line := InLines[i];
         Trimmed := Trim(Line);
         LowTrim := LowerCase(Trimmed);
+        RawLeading := 0;
+        While (RawLeading < Length(Line)) And (Line[RawLeading + 1] In [' ', #9]) Do
+          Inc(RawLeading);
+
         If Trimmed = '' Then
           Begin
             If Not LastEmpty And (OutLines.Count > 0) Then
@@ -7478,39 +7701,77 @@ Begin
             Continue;
           End;
         LastEmpty := False;
-        If Pos('<template', LowTrim) = 1 Then
+        If (Section = 0) And (Pos('<template', LowTrim) = 1) Then
           Begin
             Section := 1;
             TmplIndent := 1;
+            ResetHtmlTemplateState(0);
+            ScanHtmlTemplateLine(Trimmed);
+            If (TemplateDepth <= 0) And (Not InHtmlTag) And (Not InHtmlComment) Then
+              Section := 0;
             OutLines.Add(Trimmed);
           End
-        Else If Pos('</template>', LowTrim) = 1 Then
-               Begin
-                 Section := 0;
-                 OutLines.Add('</template>');
-                 OutLines.Add('');
-                 LastEmpty := True;
-               End
-        Else If Pos('<script', LowTrim) = 1 Then
+        Else If Section = 1 Then
+          Begin
+            StartedInHtmlTag := InHtmlTag;
+            StartedInHtmlComment := InHtmlComment;
+            NetTagDelta := ScanHtmlTemplateLine(Trimmed);
+
+            If (Not StartedInHtmlTag) And (Not StartedInHtmlComment) And
+               (Pos('</template>', LowTrim) = 1) And (TemplateDepth <= 0) Then
+            Begin
+              Section := 0;
+              OutLines.Add('</template>');
+              OutLines.Add('');
+              LastEmpty := True;
+            End
+            Else If StartedInHtmlTag Then
+            Begin
+              If (Copy(Trimmed, 1, 1) = '>') Or (Copy(Trimmed, 1, 2) = '/>') Then
+                OutLines.Add(RepeatSpaces(TmplIndent * 2) + Trimmed)
+              Else
+                OutLines.Add(RepeatSpaces((TmplIndent + 1) * 2) + Trimmed);
+              TmplIndent := TmplIndent + NetTagDelta;
+              If TmplIndent < 1 Then TmplIndent := 1;
+            End
+            Else If (Not StartedInHtmlComment) And (Copy(Trimmed, 1, 2) = '</') Then
+            Begin
+              If TmplIndent > 1 Then Dec(TmplIndent);
+              OutLines.Add(RepeatSpaces(TmplIndent * 2) + Trimmed);
+              TmplIndent := TmplIndent + NetTagDelta + 1;
+              If TmplIndent < 1 Then TmplIndent := 1;
+            End
+            Else
+            Begin
+              OutLines.Add(RepeatSpaces(TmplIndent * 2) + Trimmed);
+              TmplIndent := TmplIndent + NetTagDelta;
+              If TmplIndent < 1 Then TmplIndent := 1;
+            End;
+          End
+        Else If (Section = 0) And (Pos('<script', LowTrim) = 1) Then
                Begin
                  Section := 2;
-                 InMethodBody := False;
+                 ResetScriptFmtState;
+                 If Pos('</script>', LowTrim) > 0 Then
+                   Section := 0;
                  OutLines.Add(Trimmed);
                End
-        Else If Pos('</script>', LowTrim) = 1 Then
+        Else If (Section = 2) And (Pos('</script>', LowTrim) = 1) Then
                Begin
                  Section := 0;
                  OutLines.Add('</script>');
                  OutLines.Add('');
                  LastEmpty := True;
                End
-        Else If Pos('<style', LowTrim) = 1 Then
+        Else If (Section = 0) And (Pos('<style', LowTrim) = 1) Then
                Begin
                  Section := 3;
                  StyleIndent := 1;
+                 If Pos('</style>', LowTrim) > 0 Then
+                   Section := 0;
                  OutLines.Add(Trimmed);
                End
-        Else If Pos('</style>', LowTrim) = 1 Then
+        Else If (Section = 3) And (Pos('</style>', LowTrim) = 1) Then
                Begin
                  Section := 0;
                  OutLines.Add('</style>');
@@ -7518,66 +7779,362 @@ Begin
         Else
           Begin
             Case Section Of 
-              1: // Template
+              2: // Script (Depth-aware Object Pascal + Pas2JS asm formatter)
                  Begin
-                   If Copy(Trimmed, 1, 2) = '</' Then
-                     Begin
-                       If TmplIndent > 1 Then Dec(TmplIndent);
-                       OutLines.Add(StringOfChar(' ', TmplIndent * 2) + Trimmed)
-                       ;
-                     End
-                   Else
-                     Begin
-                       OutLines.Add(StringOfChar(' ', TmplIndent * 2) + Trimmed)
-                       ;
-                       Inc(TmplIndent, CountUnclosedTags(Trimmed));
-                       If TmplIndent < 1 Then TmplIndent := 1;
-                     End;
-                 End;
+                   LenTrim := Length(Trimmed);
+                   CodeLine := RepeatSpaces(LenTrim);
+                   WasInAsm := InAsm;
+                   WasInComment := InBraceComment Or InParenComment;
+                   EnteredAsmHere := False;
+                   ExitedAsmHere := False;
+                   ParenBeforeClose := 0;
+                   NetParenDelta := 0;
+                   LeadingCloseDone := False;
 
-              2: // Script
-                 Begin
-                   If (LowTrim = 'props:') Or (LowTrim = 'data:') Or (LowTrim =
-                      'computed:') Or
-                      (LowTrim = 'watch:') Or (LowTrim = 'methods:') Or (LowTrim
-                      = 'created:') Or
-                      (LowTrim = 'mounted:') Or (LowTrim = 'updated:') Or (
-                      LowTrim = 'unmounted:') Or
-                      (LowTrim = 'provide:') Or (LowTrim = 'inject:') Or (
-                      LowTrim = 'routes:') Then
+                   PScan := 1;
+                   While PScan <= LenTrim Do
+                   Begin
+                     Ch := Trimmed[PScan];
+                     If PScan < LenTrim Then NextCh := Trimmed[PScan + 1] Else NextCh := #0;
+
+                     If InAsm Then
                      Begin
-                       InMethodBody := False;
-                       OutLines.Add('  ' + Trimmed);
-                     End
-                   Else If (Pos('procedure ', LowTrim) = 1) Or (Pos('function ',
-                           LowTrim) = 1) Then
-                          Begin
-                            InMethodBody := False;
-                            OutLines.Add('    ' + Trimmed);
-                          End
-                   Else If (LowTrim = 'var') Or (LowTrim = 'const') Then
-                          Begin
-                            InMethodBody := False;
-                            OutLines.Add('    ' + Trimmed);
-                          End
-                   Else If (LowTrim = 'begin') Then
-                          Begin
-                            OutLines.Add('    begin');
-                            InMethodBody := True;
-                          End
-                   Else If (LowTrim = 'end;') Or (LowTrim = 'end') Then
-                          Begin
-                            InMethodBody := False;
-                            OutLines.Add('    ' + Trimmed);
-                          End
-                   Else If InMethodBody Then
-                          Begin
-                            OutLines.Add('      ' + Trimmed);
-                          End
-                   Else
-                     Begin
-                       OutLines.Add('    ' + Trimmed);
+                       If AsmJsBlockComment Then
+                       Begin
+                         If (Ch = '*') And (NextCh = '/') Then
+                         Begin
+                           AsmJsBlockComment := False;
+                           Inc(PScan, 2);
+                         End
+                         Else
+                           Inc(PScan);
+                         Continue;
+                       End;
+
+                       If AsmJsString <> #0 Then
+                       Begin
+                         If (Ch = '\') And (PScan < LenTrim) Then
+                         Begin
+                           Inc(PScan, 2);
+                           Continue;
+                         End;
+                         If Ch = AsmJsString Then
+                           AsmJsString := #0;
+                         Inc(PScan);
+                         Continue;
+                       End;
+
+                       If (Ch = '/') And (NextCh = '/') Then
+                         Break;
+                       If (Ch = '/') And (NextCh = '*') Then
+                       Begin
+                         AsmJsBlockComment := True;
+                         Inc(PScan, 2);
+                         Continue;
+                       End;
+                       If Ch in ['''', '"', '`'] Then
+                       Begin
+                         AsmJsString := Ch;
+                         Inc(PScan);
+                         Continue;
+                       End;
+                       If Ch = '{' Then
+                       Begin
+                         Inc(AsmBraceDepth);
+                         Inc(PScan);
+                         Continue;
+                       End;
+                       If Ch = '}' Then
+                       Begin
+                         If AsmBraceDepth > 0 Then Dec(AsmBraceDepth);
+                         Inc(PScan);
+                         Continue;
+                       End;
+
+                       If (AsmBraceDepth = 0) And ((PScan = 1) Or (Not IsBVIdentChar(Trimmed[PScan - 1]))) Then
+                       Begin
+                         If (LowerCase(Copy(Trimmed, PScan, 3)) = 'end') And
+                            ((PScan + 3 > LenTrim) Or (Not IsBVIdentChar(Trimmed[PScan + 3]))) Then
+                         Begin
+                           InAsm := False;
+                           ExitedAsmHere := True;
+                           Inc(PScan, 3);
+                           Continue;
+                         End;
+                       End;
+
+                       Inc(PScan);
+                       Continue;
                      End;
+
+                     If InBraceComment Then
+                     Begin
+                       If Ch = '}' Then InBraceComment := False;
+                       Inc(PScan);
+                       Continue;
+                     End;
+
+                     If InParenComment Then
+                     Begin
+                       If (Ch = '*') And (NextCh = ')') Then
+                       Begin
+                         InParenComment := False;
+                         Inc(PScan, 2);
+                       End
+                       Else
+                         Inc(PScan);
+                       Continue;
+                     End;
+
+                     If InString Then
+                     Begin
+                       If Ch = '''' Then
+                       Begin
+                         If NextCh = '''' Then
+                         Begin
+                           Inc(PScan, 2);
+                           Continue;
+                         End;
+                         InString := False;
+                       End;
+                       Inc(PScan);
+                       Continue;
+                     End;
+
+                     If (Ch = '/') And (NextCh = '/') Then
+                       Break;
+                     If Ch = '{' Then
+                     Begin
+                       InBraceComment := True;
+                       Inc(PScan);
+                       Continue;
+                     End;
+                     If (Ch = '(') And (NextCh = '*') Then
+                     Begin
+                       InParenComment := True;
+                       Inc(PScan, 2);
+                       Continue;
+                     End;
+                     If Ch = '''' Then
+                     Begin
+                       InString := True;
+                       Inc(PScan);
+                       Continue;
+                     End;
+
+                     If Ch = '(' Then
+                     Begin
+                       LeadingCloseDone := True;
+                       Inc(NetParenDelta);
+                     End
+                     Else If Ch = ')' Then
+                     Begin
+                       If Not LeadingCloseDone Then Inc(ParenBeforeClose);
+                       Dec(NetParenDelta);
+                     End
+                     Else If Not (Ch in [' ', #9]) Then
+                       LeadingCloseDone := True;
+
+                     If (PScan = 1) Or (Not IsBVIdentChar(Trimmed[PScan - 1])) Then
+                     Begin
+                       If (LowerCase(Copy(Trimmed, PScan, 3)) = 'asm') And
+                          ((PScan + 3 > LenTrim) Or (Not IsBVIdentChar(Trimmed[PScan + 3]))) Then
+                       Begin
+                         InAsm := True;
+                         AsmBraceDepth := 0;
+                         AsmJsString := #0;
+                         AsmJsBlockComment := False;
+                         EnteredAsmHere := True;
+                         Inc(PScan, 3);
+                         Continue;
+                       End;
+                     End;
+
+                     CodeLine[PScan] := Ch;
+                     Inc(PScan);
+                   End;
+
+                   InString := False;
+                   If InAsm And (AsmJsString <> #0) And (AsmJsString <> '`') Then
+                     AsmJsString := #0;
+
+                   CodeTrim := Trim(CodeLine);
+
+                   // 1. Inside an existing `asm ... end;` block
+                   If WasInAsm Then
+                   Begin
+                     If ExitedAsmHere And (Not InAsm) And (FirstWord(Trimmed) = 'end') Then
+                     Begin
+                       EndSpaces := AsmBaseIndent - 2;
+                       If EndSpaces < 0 Then EndSpaces := 0;
+                       OutLines.Add(RepeatSpaces(EndSpaces) + Trimmed);
+                       AsmRawOrigin := -1;
+                     End
+                     Else
+                     Begin
+                       If AsmRawOrigin < 0 Then AsmRawOrigin := RawLeading;
+                       RelSpaces := RawLeading - AsmRawOrigin;
+                       If RelSpaces < 0 Then RelSpaces := 0;
+                       OutLines.Add(RepeatSpaces(AsmBaseIndent + RelSpaces) + Trimmed);
+                       If ExitedAsmHere And (Not InAsm) Then
+                         AsmRawOrigin := -1;
+                     End;
+                     Continue;
+                   End;
+
+                   // 2. Multi-line brace/paren comment started on earlier line
+                   If WasInComment Then
+                   Begin
+                     If ParenDepth > 0 Then ParenBeforeClose := 1 Else ParenBeforeClose := 0;
+                     CommentLevel := 2 + BlockDepth + ParenBeforeClose;
+                     OutLines.Add(RepeatSpaces(CommentLevel * 2) + Trimmed);
+                     Continue;
+                   End;
+
+                   If ParenDepth > 0 Then PreParenExtra := 1 Else PreParenExtra := 0;
+
+                   // 3. `asm` started on this line (`asm` or `asm ... end;`)
+                   If EnteredAsmHere Then
+                   Begin
+                     SingleStmtDepth := 0;
+                     AsmLevel := 2 + BlockDepth + PreParenExtra;
+                     OutLines.Add(RepeatSpaces(AsmLevel * 2) + Trimmed);
+                     If InAsm Then
+                     Begin
+                       AsmBaseIndent := (AsmLevel + 1) * 2;
+                       AsmRawOrigin := -1;
+                     End;
+                     Continue;
+                   End;
+
+                   // 4. Pure comment line
+                   If CodeTrim = '' Then
+                   Begin
+                     If (BlockDepth = 0) And (CurrentSection = '') And (Not InLocalDecl) Then
+                       EmitLevel := 1
+                     Else If InLocalDecl Then
+                       EmitLevel := 3
+                     Else
+                       EmitLevel := 2 + BlockDepth + PreParenExtra + SingleStmtDepth;
+                     OutLines.Add(RepeatSpaces(EmitLevel * 2) + Trimmed);
+                     Continue;
+                   End;
+
+                   // 5 & 6. Section headers (`props:`, `data:`, `methods:`, `created:`, ...)
+                   If (BlockDepth = 0) And (ParenDepth = 0) And ExtractSectionHeader(CodeTrim, SecName, SecRem) And IsScriptSectionName(SecName) Then
+                   Begin
+                     If SecRem = '' Then
+                     Begin
+                       CurrentSection := LowerCase(SecName);
+                       InLocalDecl := False;
+                       SingleStmtDepth := 0;
+                       OutLines.Add('  ' + Trimmed);
+                       Continue;
+                     End
+                     Else If FirstWord(SecRem) = 'begin' Then
+                     Begin
+                       CurrentSection := LowerCase(SecName);
+                       InLocalDecl := False;
+                       SingleStmtDepth := 0;
+                       OutLines.Add('  ' + Trimmed);
+                       CountWordsOnLine(Copy(SecRem, 6, Length(SecRem)), OpenedLine, ClosedLine);
+                       If ClosedLine = 0 Then Inc(BlockDepth);
+                       Continue;
+                     End;
+                   End;
+
+                   // 7. Leading closing parens
+                   PreParenDepth := ParenDepth;
+                   If ParenBeforeClose > 0 Then
+                   Begin
+                     PreParenDepth := PreParenDepth - ParenBeforeClose;
+                     If PreParenDepth < 0 Then PreParenDepth := 0;
+                   End;
+                   NextParenDepth := ParenDepth + NetParenDelta;
+                   If NextParenDepth < 0 Then NextParenDepth := 0;
+                   If PreParenDepth > 0 Then PreParenExtra := 1 Else PreParenExtra := 0;
+
+                   FirstW := FirstWord(CodeTrim);
+                   LastW := LastWord(CodeTrim);
+
+                   // 8. Mid-block keywords (`except`, `finally`)
+                   If (FirstW = 'except') Or (FirstW = 'finally') Then
+                   Begin
+                     SingleStmtDepth := 0;
+                     If BlockDepth > 0 Then
+                       EmitLevel := 2 + (BlockDepth - 1) + PreParenExtra
+                     Else
+                       EmitLevel := 2 + PreParenExtra;
+                     OutLines.Add(RepeatSpaces(EmitLevel * 2) + Trimmed);
+                     ParenDepth := NextParenDepth;
+                     Continue;
+                   End;
+
+                   // 9. Block-closing keywords at line start (`end`, `until`)
+                   If (FirstW = 'end') Or (FirstW = 'until') Then
+                   Begin
+                     SingleStmtDepth := 0;
+                     InLocalDecl := False;
+                     If BlockDepth > 0 Then Dec(BlockDepth);
+                     EmitLevel := 2 + BlockDepth + PreParenExtra;
+                     OutLines.Add(RepeatSpaces(EmitLevel * 2) + Trimmed);
+                     ParenDepth := NextParenDepth;
+                     Continue;
+                   End;
+
+                   // 10. Top-level routine and local var/const headers
+                   If (BlockDepth = 0) And (PreParenDepth = 0) Then
+                   Begin
+                     If (FirstW = 'procedure') Or (FirstW = 'function') Then
+                     Begin
+                       InLocalDecl := False;
+                       SingleStmtDepth := 0;
+                       OutLines.Add('    ' + Trimmed);
+                       ParenDepth := NextParenDepth;
+                       Continue;
+                     End;
+                     If (FirstW = 'var') Or (FirstW = 'const') Then
+                     Begin
+                       InLocalDecl := True;
+                       SingleStmtDepth := 0;
+                       OutLines.Add('    ' + Trimmed);
+                       ParenDepth := NextParenDepth;
+                       Continue;
+                     End;
+                     If InLocalDecl Then
+                     Begin
+                       If FirstW = 'begin' Then
+                         InLocalDecl := False
+                       Else
+                       Begin
+                         OutLines.Add('      ' + Trimmed);
+                         ParenDepth := NextParenDepth;
+                         Continue;
+                       End;
+                     End;
+                   End;
+
+                   // 11. General statements & blocks
+                   If (FirstW = 'begin') Or (FirstW = 'try') Or (FirstW = 'case') Or (FirstW = 'repeat') Or (FirstW = 'else') Then
+                   Begin
+                     SingleStmtDepth := 0;
+                     StmtExtra := 0;
+                   End
+                   Else
+                     StmtExtra := SingleStmtDepth;
+
+                   EmitLevel := 2 + BlockDepth + PreParenExtra + StmtExtra;
+                   OutLines.Add(RepeatSpaces(EmitLevel * 2) + Trimmed);
+
+                   CountWordsOnLine(CodeTrim, OpenedLine, ClosedLine);
+                   BlockDepth := BlockDepth + OpenedLine - ClosedLine;
+                   If BlockDepth < 0 Then BlockDepth := 0;
+                   ParenDepth := NextParenDepth;
+
+                   If ((LastW = 'then') Or (LastW = 'do') Or (LastW = 'else')) And (OpenedLine = 0) Then
+                     SingleStmtDepth := StmtExtra + 1
+                   Else
+                     SingleStmtDepth := 0;
                  End;
 
               3: // Style
@@ -7598,8 +8155,7 @@ Begin
                           End
                    Else
                      Begin
-                       OutLines.Add(StringOfChar(' ', StyleIndent * 2) + Trimmed
-                       );
+                       OutLines.Add(RepeatSpaces(StyleIndent * 2) + Trimmed);
                      End;
                  End;
 
@@ -47498,9 +48054,8 @@ Var
 
                                                                           string
   ;
-  DeployDir, ZipFile, DistDir, BinName, EnvLine, StartBat, StartSh, ReadmeTxt:
-                                                                          string
-  ;
+  DeployDir, ZipFile, DistDir, BinName, EnvLine, StartBat, StartSh, ReadmeTxt,
+  CaddyTxt, NginxTxt, SystemdTxt, WinSvcTxt, DockerTxt: string;
   EnvLines, SearchPaths, ArgsList: TStringList;
   IsRelease, ForceFlag, HasZip, DeletedAny: Boolean;
   i, RC: Integer;
@@ -48093,8 +48648,88 @@ ReadmeTxt :=
              +
              '  - dist/            : Compiled reactive SPA frontend' + #13#10 +
              '  - start.bat        : Windows startup script' + #13#10 +
-             '  - start.sh         : Linux startup script' + #13#10;
+             '  - start.sh         : Linux startup script' + #13#10 +
+             '  - Caddyfile        : Reverse-proxy TLS/HTTP2/HTTP3 config (recommended)' + #13#10 +
+             '  - nginx.conf       : Nginx SSL + WebSocket reverse-proxy config' + #13#10 +
+             '  - zephyr.service   : Linux systemd unit template' + #13#10 +
+             '  - install-windows-service.ps1 : Windows Service helper (NSSM / sc.exe)' + #13#10 +
+             '  - Dockerfile       : Multi-stage distroless OCI image template' + #13#10;
 WriteStringToFile(DeployDir + DirectorySeparator + 'README.txt', ReadmeTxt);
+
+CaddyTxt := '# Caddyfile - Reverse-Proxy First Production Config' + #10 +
+            'api.example.com {' + #10 +
+            '    encode zstd gzip' + #10 +
+            '    reverse_proxy 127.0.0.1:' + PortStr + ' {' + #10 +
+            '        lb_policy least_conn' + #10 +
+            '        health_uri /health/ready' + #10 +
+            '        header_up X-Real-IP {http.request.header.CF-Connecting-IP}' + #10 +
+            '        header_up X-Forwarded-Proto https' + #10 +
+            '    }' + #10 +
+            '}' + #10;
+WriteStringToFile(DeployDir + DirectorySeparator + 'Caddyfile', CaddyTxt);
+
+NginxTxt := '# nginx.conf - Reverse-Proxy Production Config' + #10 +
+            'upstream zephyr_backend {' + #10 +
+            '    least_conn;' + #10 +
+            '    server 127.0.0.1:' + PortStr + ' max_fails=3 fail_timeout=15s;' + #10 +
+            '    keepalive 64;' + #10 +
+            '}' + #10 +
+            'server {' + #10 +
+            '    listen 443 ssl http2;' + #10 +
+            '    server_name api.example.com;' + #10 +
+            '    ssl_protocols TLSv1.2 TLSv1.3;' + #10 +
+            '    real_ip_header CF-Connecting-IP;' + #10 +
+            '    location / {' + #10 +
+            '        proxy_pass http://zephyr_backend;' + #10 +
+            '        proxy_http_version 1.1;' + #10 +
+            '        proxy_set_header Upgrade $http_upgrade;' + #10 +
+            '        proxy_set_header Connection "upgrade";' + #10 +
+            '        proxy_set_header Host $host;' + #10 +
+            '        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;' + #10 +
+            '        proxy_set_header X-Forwarded-Proto $scheme;' + #10 +
+            '    }' + #10 +
+            '}' + #10;
+WriteStringToFile(DeployDir + DirectorySeparator + 'nginx.conf', NginxTxt);
+
+SystemdTxt := '[Unit]' + #10 +
+              'Description=BlaiseVue Zephyr Native Server' + #10 +
+              'After=network-online.target' + #10#10 +
+              '[Service]' + #10 +
+              'Type=simple' + #10 +
+              'User=zephyr' + #10 +
+              'WorkingDirectory=/opt/zephyr' + #10 +
+              'EnvironmentFile=-/opt/zephyr/.env' + #10 +
+              'ExecStart=/opt/zephyr/' + BinName + ' --port ' + PortStr + #10 +
+              'Restart=always' + #10 +
+              'LimitNOFILE=65536' + #10 +
+              'NoNewPrivileges=true' + #10 +
+              'ProtectSystem=strict' + #10#10 +
+              '[Install]' + #10 +
+              'WantedBy=multi-user.target' + #10;
+WriteStringToFile(DeployDir + DirectorySeparator + 'zephyr.service', SystemdTxt);
+
+WinSvcTxt := 'param([string]$Action = ''install'', [string]$ServiceName = ''BlaiseVueZephyr'', [string]$AppDir = $PSScriptRoot, [int]$Port = ' + PortStr + ')' + #10 +
+             '$exe = Join-Path $AppDir ''' + BinName + '''' + #10 +
+             'switch ($Action) {' + #10 +
+             '  ''install'' { sc.exe create $ServiceName binPath= "`"$exe`" --port $Port" start= auto }' + #10 +
+             '  ''start''   { sc.exe start $ServiceName }' + #10 +
+             '  ''stop''    { sc.exe stop $ServiceName }' + #10 +
+             '  ''remove''  { sc.exe delete $ServiceName }' + #10 +
+             '}' + #10;
+WriteStringToFile(DeployDir + DirectorySeparator + 'install-windows-service.ps1', WinSvcTxt);
+
+DockerTxt := 'FROM debian:bookworm-slim AS builder' + #10 +
+             'WORKDIR /app' + #10 +
+             'COPY . .' + #10#10 +
+             'FROM gcr.io/distroless/cc-debian12' + #10 +
+             'WORKDIR /app' + #10 +
+             'COPY --from=builder /app/' + BinName + ' /app/' + BinName + #10 +
+             'COPY --from=builder /app/dist /app/dist' + #10 +
+             'EXPOSE ' + PortStr + #10 +
+             'USER 65532:65532' + #10 +
+             'ENTRYPOINT ["/app/' + BinName + '", "--port", "' + PortStr + '"]' + #10;
+WriteStringToFile(DeployDir + DirectorySeparator + 'Dockerfile', DockerTxt);
+
 WriteLn('  [+] Deployment directory assembled successfully!');
 WriteLn('');
 

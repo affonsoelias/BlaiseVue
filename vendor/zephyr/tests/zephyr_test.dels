@@ -20,6 +20,11 @@ import ZephyrJobs;
 import ZephyrDdd;
 import ZephyrClient;
 import ZephyrReport;
+import ZephyrLog;
+import ZephyrTelemetry;
+import ZephyrCluster;
+import ZephyrTls;
+import ZephyrDeploy;
 import FS;
 
 type
@@ -539,6 +544,94 @@ begin
     return served;
 end MockRedisServerWorker;
 
+function MockOtlpCollectorWorker(port: UInt32) return Int32 is
+var
+    lfd, cfd, ok_cnt: Int32;
+    raw_req, reply_s: String;
+begin
+    lfd := SocketListen(UInt32(port), 8);
+    if lfd < 0 then return 0; end if;
+    ok_cnt := 0;
+    cfd := SocketAccept(lfd);
+    if cfd >= 0 then
+        SocketSetTimeout(cfd, 2000, 2000);
+        raw_req := SocketRecv(cfd, 8192);
+        if Contains(raw_req, "POST ") and Contains(raw_req, "resourceSpans") and Contains(raw_req, "zephyr-obs") then
+            reply_s := "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+            ok_cnt := 1;
+        else
+            reply_s := "HTTP/1.1 400 Bad Request\r\nContent-Length: 3\r\nConnection: close\r\n\r\nbad";
+        end if;
+        SocketSend(cfd, reply_s);
+        SocketClose(cfd);
+    end if;
+    SocketClose(lfd);
+    return ok_cnt;
+end MockOtlpCollectorWorker;
+
+function MockProxyUpstreamWorker(port: UInt32) return Int32 is
+var
+    lfd, cfd, handled: Int32;
+    raw_req, reply_s: String;
+begin
+    lfd := SocketListen(UInt32(port), 8);
+    if lfd < 0 then return 0; end if;
+    handled := 0;
+    while handled < 2 do
+        cfd := SocketAccept(lfd);
+        if cfd < 0 then break; end if;
+        SocketSetTimeout(cfd, 2000, 2000);
+        raw_req := SocketRecv(cfd, 8192);
+        if Contains(raw_req, "GET /health/live ") then
+            reply_s := "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}";
+        else if Contains(raw_req, "GET /proxy/items?page=2 ") and Contains(raw_req, "X-Forwarded-For: 203.0.113.9") then
+            reply_s := "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 23\r\nConnection: close\r\n\r\n{\"upstream\":\"node-up1\"}";
+        else
+            reply_s := "HTTP/1.1 404 Not Found\r\nContent-Length: 4\r\nConnection: close\r\n\r\nmiss";
+        end if;
+        SocketSend(cfd, reply_s);
+        SocketClose(cfd);
+        handled := handled + 1;
+    end while;
+    SocketClose(lfd);
+    return handled;
+end MockProxyUpstreamWorker;
+
+function MockTlsServerWorker(port: UInt32; cert_pem, key_pem: String) return Int32 is
+var
+    cfg: TlsConfig;
+    tctx_r: Result<TlsServerContext, String>;
+    tctx: TlsServerContext;
+    srv: ZephyrServer;
+    lfd: Int32;
+    srv_r: Result<String, String>;
+    ok_b: Int32;
+begin
+    cfg := DefaultTlsConfig("", "");
+    cfg.cert_pem := cert_pem;
+    cfg.key_pem := key_pem;
+    cfg.min_version := TlsMinVersion.Tls13;
+
+    tctx_r := NewTlsServerContext(borrow cfg);
+    if tctx_r.is_err then return 0; end if;
+    tctx := tctx_r.value;
+
+    srv := NewServer(port);
+    srv.Get("/tls/hello", fn(req: Request) return Response => OkText("tls13-ok"));
+
+    lfd := SocketListen(port, 4);
+    if lfd < 0 then
+        DestroyTlsServerContext(mut borrow tctx);
+        return 0;
+    end if;
+
+    srv_r := ServeSingleTlsConnection(borrow tctx, mut borrow srv, lfd);
+    ok_b := if (srv_r.is_ok and Contains(srv_r.value, "TLSv1.3")) then 1 else 0;
+    SocketClose(lfd);
+    DestroyTlsServerContext(mut borrow tctx);
+    return ok_b;
+end MockTlsServerWorker;
+
 function MockHttpClientServerWorker(port: UInt32) return Int32 is
 var
     lfd, cfd, handled, flaky_hits: Int32;
@@ -700,6 +793,60 @@ var
     pdf_str: String;
     pdf_resp: Response;
     p_i: Int32;
+    // v0.8.0 Observability, Ring Log, Prometheus, Probes & OTLP
+    log_dir: String;
+    log_cfg: LogConfig;
+    zlog: ZephyrLogger;
+    ring_snap: array of String;
+    flush_r: Result<Int32, String>;
+    gz_bytes_r: Result<array of UInt8, FS.FsError>;
+    gz_bytes: array of UInt8;
+    prom_reg: MetricsRegistry;
+    prom_txt: String;
+    probe_st: HealthProbeState;
+    probe_resp: Response;
+    tp_res: Result<TraceContext, String>;
+    tp_str: String;
+    sp1, sp2: SpanRecord;
+    spans_arr: array of SpanRecord;
+    otlp_json: String;
+    otlp_exp_r: Result<Int32, String>;
+    t_otlp: Task<Int32>;
+    obs_srv: ZephyrServer;
+    obs_cli: ZephyrTestClient;
+    obs_resp: Response;
+    obs_req: Request;
+    obs_tp_opt: Option<TraceContext>;
+    log_rec_txt: String;
+    // v0.9.0 Clustering, Reverse Proxy, RW DB Splitting, TLS/HTTP2 & Deploy Templates
+    cb: CircuitBreaker;
+    reg: ServiceRegistry;
+    disc_arr: array of ServiceInstance;
+    lb: LoadBalancer;
+    picked_opt: Option<ServiceInstance>;
+    up1, up2: ServiceInstance;
+    t_proxy_up, t_tls_srv: Task<Int32>;
+    proxy_req: Request;
+    proxy_resp: Response;
+    c_node1, c_node2: ZephyrCache;
+    inv_msg, ws_msg, ws_recv_s: String;
+    inv_res, ws_fan_res: Result<Int32, String>;
+    cl_hub: WsHub;
+    ws_lfd, ws_cfd, ws_sfd: Int32;
+    prim_db_p, rep1_db_p: String;
+    db_router: DbClusterRouter;
+    db_dec: DbRouteDecision;
+    cl_db_p: array of DbValue;
+    cl_db_q: Result<DbQueryResult, String>;
+    tls_cert_r: Result<TlsCertPair, String>;
+    tls_c_pem, tls_k_pem: String;
+    tls_ex_r: Result<String, String>;
+    h2_settings, h2_hdr, h2_data, h2_ping, h2_goaway, h2_bytes_in, h2_ping_pl: array of UInt8;
+    h2_dec_r: Result<H2Frame, String>;
+    dep_spec: DeploySpec;
+    dep_ups: array of String;
+    dep_dir, dep_caddy, dep_nginx, dep_sysd, dep_win, dep_dock: String;
+    dep_wr_r: Result<Int32, String>;
 begin
     // =========================================================================
     // v0.1.0 Regression Suite
@@ -1825,6 +1972,407 @@ begin
     Assert(PdfSaveToFile(borrow pdf_doc, borrow pdf_file_path).is_ok);
     Assert(Int32(Length(borrow FS.ReadBytes(borrow pdf_file_path).value)) > 500);
     _ := FS.RemoveFile(borrow pdf_file_path);
+
+    // =========================================================================
+    // v0.8.0 High-Speed Logging, Observability & Benchmarks
+    // =========================================================================
+
+    // 49. ZephyrLog: Ring Buffer Wrap/Overwrite, JSON/Text Formatting, Rotation & .gz Compression
+    log_dir := "bin/zephyr_v080_logs";
+    log_cfg := DefaultLogConfig(borrow log_dir, "app");
+    log_cfg.ring_capacity := 3;
+    log_cfg.max_file_bytes := 180;
+    log_cfg.compress_gz := true;
+    log_cfg.max_archives := 2;
+    log_cfg.min_level := LogLevel.LogInfo;
+    zlog := NewZephyrLogger(log_cfg);
+
+    LogWrite(mut borrow zlog, LogLevel.LogDebug, "ignored-debug", "req-0", "tr-0", "{}", 1797984000);
+    Assert(zlog.written_total = 0);
+
+    LogWrite(mut borrow zlog, LogLevel.LogInfo, "booting", "req-1", "tr-1", "{\"port\":8080}", 1797984001);
+    LogWrite(mut borrow zlog, LogLevel.LogWarn, "slow-query", "req-2", "tr-2", "{\"ms\":42}", 1797984002);
+    LogWrite(mut borrow zlog, LogLevel.LogError, "db-timeout", "req-3", "tr-3", "{\"retry\":1}", 1797984003);
+    LogInfoMsg(mut borrow zlog, "recovered-ok", 1797984004);
+
+    Assert(zlog.written_total = 4);
+    Assert(zlog.dropped_total = 1);
+    ring_snap := SnapshotLogRing(mut borrow zlog);
+    Assert(Int32(Length(ring_snap)) = 3);
+    Assert(Contains(ring_snap[0], "slow-query"));
+    Assert(Contains(ring_snap[2], "recovered-ok"));
+    Assert(Contains(ring_snap[0], "\"level\":\"WARN\""));
+
+    // Trigger initial flush + subsequent size rotations + max_archives pruning (max_archives=2)
+    flush_r := FlushLogBuffer(mut borrow zlog, 1797984005);
+    Assert(flush_r.is_ok and (flush_r.value = 3));
+
+    LogInfoMsg(mut borrow zlog, "batch-two-line-1-padding-to-rotate-size-threshold-1234567890", 1797984006);
+    LogInfoMsg(mut borrow zlog, "batch-two-line-2-padding-to-rotate-size-threshold-1234567890", 1797984007);
+    LogInfoMsg(mut borrow zlog, "batch-two-line-3-padding-to-rotate-size-threshold-1234567890", 1797984008);
+    flush_r := FlushLogBuffer(mut borrow zlog, 1797984009);
+    Assert(flush_r.is_ok and (flush_r.value = 3));
+    Assert(zlog.rotations_total >= 1);
+
+    LogInfoMsg(mut borrow zlog, "batch-three-line-1-padding-to-rotate-size-threshold-abcdef", 1797984010);
+    LogInfoMsg(mut borrow zlog, "batch-three-line-2-padding-to-rotate-size-threshold-abcdef", 1797984011);
+    flush_r := FlushLogBuffer(mut borrow zlog, 1797984012);
+    Assert(flush_r.is_ok and (flush_r.value = 2));
+
+    LogInfoMsg(mut borrow zlog, "batch-four-line-1-padding-to-rotate-size-threshold-xyz123", 1797984013);
+    LogInfoMsg(mut borrow zlog, "batch-four-line-2-padding-to-rotate-size-threshold-xyz123", 1797984014);
+    flush_r := FlushLogBuffer(mut borrow zlog, 1797984015);
+    Assert(flush_r.is_ok and (flush_r.value = 2));
+
+    Assert(zlog.rotations_total >= 3);
+    Assert(Int32(Length(zlog.archives)) = 2);
+    gz_bytes_r := FS.ReadBytes(borrow zlog.archives[Int32(Length(zlog.archives)) - 1]);
+    Assert(gz_bytes_r.is_ok);
+    gz_bytes := gz_bytes_r.value;
+    Assert((Int32(Length(gz_bytes)) >= 10) and (gz_bytes[0] = 31) and (gz_bytes[1] = 139));
+
+    // Verify LogText format output
+    log_cfg.format := LogFormat.LogText;
+    log_rec_txt := FormatLogRecord(borrow log_cfg, borrow LogEntry(
+        ts_epoch: 1797984001,
+        level: LogLevel.LogWarn,
+        msg: "text-mode-msg",
+        req_id: "req-99",
+        trace_id: "tr-99",
+        fields_json: "{\"k\":1}"
+    ));
+    Assert(Contains(log_rec_txt, "WARN") and Contains(log_rec_txt, "[req-99]") and Contains(log_rec_txt, "[trace=tr-99]") and Contains(log_rec_txt, "text-mode-msg"));
+
+    // Clean up active + archived log files created in test
+    if Length(borrow zlog.cur_file_path) > 0 then
+        _ := FS.RemoveFile(borrow zlog.cur_file_path);
+    end if;
+    p_i := 0;
+    while p_i < Int32(Length(zlog.archives)) do
+        _ := FS.RemoveFile(borrow zlog.archives[p_i]);
+        p_i := p_i + 1;
+    end while;
+    DestroyZephyrLogger(mut borrow zlog);
+
+    // 50. ZephyrTelemetry: Prometheus /metrics Histograms, Gauges & Health Probes
+    prom_reg := NewMetricsRegistry("zephyr-obs");
+    IncHttpInFlight(mut borrow prom_reg, 2);
+    RecordHttpMetric(mut borrow prom_reg, "GET", 200, 0.8);
+    RecordHttpMetric(mut borrow prom_reg, "POST", 201, 14.5);
+    RecordHttpMetric(mut borrow prom_reg, "GET", 503, 120.0);
+    IncHttpInFlight(mut borrow prom_reg, -1);
+    SetDbPoolMetrics(mut borrow prom_reg, 3, 5, 16);
+    SetWsActiveConnections(mut borrow prom_reg, 12);
+    SetJobQueueMetrics(mut borrow prom_reg, 4, 1);
+
+    prom_txt := RenderPrometheusMetrics(mut borrow prom_reg);
+    Assert(Contains(prom_txt, "zephyr_http_requests_total{service=\"zephyr-obs\",class=\"2xx\"} 2"));
+    Assert(Contains(prom_txt, "zephyr_http_requests_total{service=\"zephyr-obs\",class=\"5xx\"} 1"));
+    Assert(Contains(prom_txt, "zephyr_http_requests_in_flight{service=\"zephyr-obs\"} 1"));
+    Assert(Contains(prom_txt, "zephyr_http_request_duration_ms_bucket{service=\"zephyr-obs\",le=\"1\"} 1"));
+    Assert(Contains(prom_txt, "zephyr_http_request_duration_ms_bucket{service=\"zephyr-obs\",le=\"25\"} 2"));
+    Assert(Contains(prom_txt, "zephyr_http_request_duration_ms_bucket{service=\"zephyr-obs\",le=\"+Inf\"} 3"));
+    Assert(Contains(prom_txt, "zephyr_http_request_duration_ms_count{service=\"zephyr-obs\"} 3"));
+    Assert(Contains(prom_txt, "zephyr_db_pool_connections{service=\"zephyr-obs\",state=\"active\"} 3"));
+    Assert(Contains(prom_txt, "zephyr_ws_active_connections{service=\"zephyr-obs\"} 12"));
+    Assert(Contains(prom_txt, "zephyr_jobs_queue{service=\"zephyr-obs\",status=\"pending\"} 4"));
+    Assert(Contains(prom_txt, "zephyr_jobs_queue{service=\"zephyr-obs\",status=\"dead\"} 1"));
+
+    probe_st := NewHealthProbeState("zephyr-obs", "0.8.0", 1000);
+    probe_resp := HandleHealthLive(borrow probe_st, 1045);
+    Assert((probe_resp.status = 200) and Contains(probe_resp.body, "\"uptime_s\":45"));
+    probe_resp := HandleHealthReady(borrow probe_st);
+    Assert((probe_resp.status = 200) and Contains(probe_resp.body, "\"status\":\"ready\""));
+    probe_st.draining := true;
+    probe_resp := HandleHealthReady(borrow probe_st);
+    Assert((probe_resp.status = 503) and Contains(probe_resp.body, "\"draining\":true"));
+
+    // 51. W3C traceparent Propagation & OTLP/HTTP JSON Export
+    tp_res := ParseTraceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01");
+    Assert(tp_res.is_ok and (tp_res.value.trace_id = "4bf92f3577b34da6a3ce929d0e0e4736") and tp_res.value.sampled);
+    tp_str := FormatTraceparent(borrow tp_res.value);
+    Assert(tp_str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01");
+    Assert(ParseTraceparent("00-00000000000000000000000000000000-00f067aa0ba902b7-01").is_err);
+    Assert(ParseTraceparent("ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01").is_err);
+
+    sp1 := StartChildSpan(Some(tp_res.value), "GET /orders", "zephyr-obs", 1000000, "1111222233334444", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    FinishSpan(mut borrow sp1, 2500000, 200, "[{\"key\":\"http.method\",\"value\":{\"stringValue\":\"GET\"}}]");
+    Assert((sp1.trace_id = "4bf92f3577b34da6a3ce929d0e0e4736") and (sp1.parent_span_id = "00f067aa0ba902b7") and (sp1.span_id = "1111222233334444"));
+
+    sp2 := StartChildSpan(None, "SQL SELECT", "zephyr-obs", 1200000, "5555666677778888", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+    FinishSpan(mut borrow sp2, 1800000, 200, "[{\"key\":\"db.system\",\"value\":{\"stringValue\":\"sqlite\"}}]");
+    Assert((sp2.trace_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb") and (sp2.parent_span_id = ""));
+
+    SetLength(spans_arr, 2);
+    spans_arr[0] := sp1;
+    spans_arr[1] := sp2;
+    otlp_json := BuildOtlpTracesJson("zephyr-obs", borrow spans_arr);
+    Assert(Contains(otlp_json, "\"resourceSpans\"") and Contains(otlp_json, "4bf92f3577b34da6a3ce929d0e0e4736") and Contains(otlp_json, "GET /orders"));
+
+    t_otlp := spawn MockOtlpCollectorWorker(18420);
+    SleepMs(UInt32(40));
+    otlp_exp_r := ExportOtlpTracesHttp("http://127.0.0.1:18420/v1/traces", "zephyr-obs", borrow spans_arr, 2000);
+    Assert(otlp_exp_r.is_ok and (otlp_exp_r.value = 200));
+    Assert(await(t_otlp) = 1);
+
+    // 52. End-to-End Integration: Server Request -> Correlation ID + Traceparent + Access Log + Metrics
+    obs_srv := NewServer(18421);
+    obs_srv.Use(MiddlewareRequestId);
+    obs_srv.Get("/obs/ping", fn(req: Request) return Response => OkJson("{\"pong\":true,\"req_id\":\"" + ExtractRequestCorrelationId(borrow req) + "\"}"));
+    obs_cli := NewTestClient(borrow obs_srv);
+    obs_resp := obs_cli.RequestWithHeaders("GET", "/obs/ping", "", "X-Request-Id: req-e2e-77\r\ntraceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01\r\n");
+    Assert((obs_resp.status = 200) and Contains(obs_resp.body, "req-e2e-77"));
+
+    obs_req := Request(
+        method: "GET",
+        path: "/obs/ping",
+        query: "",
+        http_version: "HTTP/1.1",
+        headers_raw: "X-Request-Id: req-e2e-77\r\ntraceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01\r\n",
+        body: "",
+        client_ip: "127.0.0.1",
+        auth_token: "",
+        keep_alive: false,
+        is_websocket: false,
+        ws_key: "",
+        content_length: 0
+    );
+    Assert(ExtractRequestCorrelationId(borrow obs_req) = "req-e2e-77");
+    obs_tp_opt := ExtractTraceparentFromRequest(borrow obs_req);
+    Assert(obs_tp_opt.is_some);
+
+    zlog := NewZephyrLogger(DefaultLogConfig(borrow log_dir, "access"));
+    LogHttpAccess(mut borrow zlog, "GET", "/obs/ping", "req-e2e-77", borrow obs_tp_opt.value.trace_id, obs_resp.status, 1250, 1797984100);
+    ring_snap := SnapshotLogRing(mut borrow zlog);
+    Assert((Int32(Length(ring_snap)) = 1) and Contains(ring_snap[0], "4bf92f3577b34da6a3ce929d0e0e4736") and Contains(ring_snap[0], "/obs/ping"));
+    DestroyZephyrLogger(mut borrow zlog);
+
+    RecordHttpMetric(mut borrow prom_reg, "GET", obs_resp.status, 1.25);
+    prom_txt := RenderPrometheusMetrics(mut borrow prom_reg);
+    Assert(Contains(prom_txt, "zephyr_http_request_duration_ms_count{service=\"zephyr-obs\"} 4") and Contains(prom_txt, "zephyr_http_requests_total{service=\"zephyr-obs\",class=\"2xx\"} 3"));
+    DestroyMetricsRegistry(mut borrow prom_reg);
+
+    // =========================================================================
+    // v0.9.0 Clustering, Microservices & Production Deployment
+    // =========================================================================
+
+    // 53. CircuitBreaker, ServiceRegistry Discovery & LoadBalancer Strategies
+    cb := NewCircuitBreaker("pg-rep1", 2, 10, 1);
+    Assert(CbStateName(cb.state) = "closed");
+    Assert(CbAllowRequest(mut borrow cb, 100));
+    CbRecordFailure(mut borrow cb, 101);
+    Assert(cb.state = CircuitState.CbClosed);
+    CbRecordFailure(mut borrow cb, 102);
+    Assert((cb.state = CircuitState.CbOpen) and (cb.total_trips = 1));
+    Assert(not CbAllowRequest(mut borrow cb, 105));
+    Assert(CbAllowRequest(mut borrow cb, 113)); // cooldown 10s elapsed -> HalfOpen
+    Assert(cb.state = CircuitState.CbHalfOpen);
+    CbRecordSuccess(mut borrow cb);
+    Assert(cb.state = CircuitState.CbClosed);
+    DestroyCircuitBreaker(mut borrow cb);
+
+    reg := NewServiceRegistry(30);
+    RegisterServiceInstance(mut borrow reg, "api-1", "orders", "127.0.0.1", 8101, 2, "{\"zone\":\"az1\"}", 1000);
+    RegisterServiceInstance(mut borrow reg, "api-2", "orders", "127.0.0.1", 8102, 1, "{\"zone\":\"az2\"}", 1000);
+    RegisterServiceInstance(mut borrow reg, "api-3", "orders", "127.0.0.1", 8103, 1, "{\"zone\":\"az3\"}", 950);
+    Assert(HeartbeatServiceInstance(mut borrow reg, "api-1", 1020));
+    Assert(SweepExpiredInstances(mut borrow reg, 1025) = 1); // evicts api-3 (1025-950 > 30)
+    disc_arr := DiscoverServiceInstances(mut borrow reg, "orders", true);
+    Assert(Int32(Length(disc_arr)) = 2);
+
+    // Weighted Round Robin: weight 2 vs weight 1 -> first two picks api-1, third pick api-2
+    lb := NewLoadBalancer("orders", LbStrategy.LbWeightedRoundRobin, 2, 10);
+    LbSyncFromRegistry(mut borrow lb, mut borrow reg);
+    Assert(LbPickBackend(mut borrow lb, "1.1.1.1", 1025).value.id = "api-1");
+    Assert(LbPickBackend(mut borrow lb, "1.1.1.1", 1025).value.id = "api-1");
+    Assert(LbPickBackend(mut borrow lb, "1.1.1.1", 1025).value.id = "api-2");
+    DestroyLoadBalancer(mut borrow lb);
+
+    // LeastConn strategy + acquire/release
+    lb := NewLoadBalancer("orders", LbStrategy.LbLeastConn, 2, 10);
+    LbSyncFromRegistry(mut borrow lb, mut borrow reg);
+    picked_opt := LbAcquireBackend(mut borrow lb, "10.0.0.1", 1025);
+    Assert(picked_opt.is_some and (picked_opt.value.id = "api-1"));
+    picked_opt := LbAcquireBackend(mut borrow lb, "10.0.0.2", 1025);
+    Assert(picked_opt.is_some and (picked_opt.value.id = "api-2")); // api-1 has active_conns=1
+    LbReleaseBackend(mut borrow lb, "api-1", true, 1026);
+    LbReleaseBackend(mut borrow lb, "api-2", true, 1026);
+    DestroyLoadBalancer(mut borrow lb);
+
+    // IP Hash sticky affinity
+    lb := NewLoadBalancer("orders", LbStrategy.LbIpHash, 2, 10);
+    LbSyncFromRegistry(mut borrow lb, mut borrow reg);
+    Assert(LbPickBackend(mut borrow lb, "203.0.113.42", 1025).value.id = LbPickBackend(mut borrow lb, "203.0.113.42", 1025).value.id);
+    DestroyLoadBalancer(mut borrow lb);
+    DestroyServiceRegistry(mut borrow reg);
+
+    // 54. Health-Checked Reverse Proxy (ProxyForwardRequest + LbProbeAllBackends)
+    t_proxy_up := spawn MockProxyUpstreamWorker(UInt32(18422));
+    SleepMs(UInt32(40));
+
+    lb := NewLoadBalancer("proxy-svc", LbStrategy.LbRoundRobin, 2, 10);
+    up1 := ServiceInstance(id: "up-live", service_name: "proxy-svc", host: "127.0.0.1", port: 18422, weight: 1, healthy: true, last_seen_epoch: 1000, active_conns: 0, failures: 0, circuit_state: CircuitState.CbClosed, opened_at_epoch: 0, metadata_json: "{}");
+    up2 := ServiceInstance(id: "up-dead", service_name: "proxy-svc", host: "127.0.0.1", port: 18499, weight: 1, healthy: true, last_seen_epoch: 1000, active_conns: 0, failures: 0, circuit_state: CircuitState.CbClosed, opened_at_epoch: 0, metadata_json: "{}");
+    LbAddBackend(mut borrow lb, borrow up1);
+    LbAddBackend(mut borrow lb, borrow up2);
+
+    Assert(LbProbeAllBackends(mut borrow lb, "/health/live", 500, 1010) = 1);
+    proxy_req := Request(
+        method: "GET",
+        path: "/proxy/items",
+        query: "page=2",
+        http_version: "HTTP/1.1",
+        headers_raw: "Host: gateway.local\r\n",
+        body: "",
+        client_ip: "203.0.113.9",
+        auth_token: "",
+        keep_alive: false,
+        is_websocket: false,
+        ws_key: "",
+        content_length: 0
+    );
+    proxy_resp := ProxyForwardRequest(mut borrow lb, borrow proxy_req, 2000, 1011);
+    Assert((proxy_resp.status = 200) and Contains(proxy_resp.body, "node-up1") and Contains(proxy_resp.extra_headers, "X-Zephyr-Upstream: up-live"));
+    Assert(await(t_proxy_up) = 2);
+
+    // When all backends unhealthy -> 503 Service Unavailable
+    LbProbeAllBackends(mut borrow lb, "/health/live", 150, 1012);
+    proxy_resp := ProxyForwardRequest(mut borrow lb, borrow proxy_req, 200, 1013);
+    Assert(proxy_resp.status = 503);
+    DestroyLoadBalancer(mut borrow lb);
+
+    // 55. Distributed Cache Invalidation & WebSocket Cluster Room Pub/Sub Sync
+    c_node1 := NewZephyrCache(64, 2);
+    c_node2 := NewZephyrCache(64, 2);
+    CacheSet(mut borrow c_node1, "prod:1", "{\"ok\":1}", 300, "products", 2000);
+    CacheSet(mut borrow c_node2, "prod:1", "{\"ok\":1}", 300, "products", 2000);
+    CacheSet(mut borrow c_node2, "prod:2", "{\"ok\":2}", 300, "products", 2000);
+
+    inv_msg := EncodeClusterSyncJson(borrow ClusterSyncMessage(node_id: "node-1", topic: "cache", kind: "tag", target: "products", payload: "", ts_epoch: 2001));
+    // Self-node echo is ignored; remote node-2 invalidates both tagged entries
+    inv_res := ApplyClusterCacheInvalidation(mut borrow c_node1, borrow inv_msg, "node-1", 2001);
+    Assert(inv_res.is_ok and (inv_res.value = 0) and CacheHas(mut borrow c_node1, "prod:1", 2001));
+    inv_res := ApplyClusterCacheInvalidation(mut borrow c_node2, borrow inv_msg, "node-2", 2001);
+    Assert(inv_res.is_ok and (inv_res.value = 2) and (not CacheHas(mut borrow c_node2, "prod:1", 2001)));
+    DestroyZephyrCache(mut borrow c_node1);
+    DestroyZephyrCache(mut borrow c_node2);
+
+    cl_hub := NewWsHub();
+    ws_lfd := SocketListen(UInt32(18424), 4);
+    Assert(ws_lfd >= 0);
+    ws_cfd := SocketConnect("127.0.0.1", UInt32(18424));
+    ws_sfd := SocketAccept(ws_lfd);
+    Assert((ws_cfd >= 0) and (ws_sfd >= 0));
+    WsJoinRoom(mut borrow cl_hub, ws_sfd, "orders");
+
+    ws_msg := EncodeClusterSyncJson(borrow ClusterSyncMessage(node_id: "node-1", topic: "ws", kind: "room_text", target: "orders", payload: "cluster-ping", ts_epoch: 2002));
+    Assert(ApplyClusterWsFanout(mut borrow cl_hub, borrow ws_msg, "node-1").value = 0); // echo suppressed
+    ws_fan_res := ApplyClusterWsFanout(mut borrow cl_hub, borrow ws_msg, "node-2");
+    Assert(ws_fan_res.is_ok and (ws_fan_res.value = 1));
+    SocketSetTimeout(ws_cfd, 1500, 1500);
+    ws_recv_s := SocketRecv(ws_cfd, 512);
+    Assert(Contains(ws_recv_s, "cluster-ping"));
+    SocketClose(ws_cfd);
+    SocketClose(ws_sfd);
+    SocketClose(ws_lfd);
+    WsDestroyHub(mut borrow cl_hub);
+
+    // 56. Database Read/Write Splitting & Replica Circuit Breakers (SqliteClusterQuery/Exec)
+    prim_db_p := "bin/zephyr_v090_prim.db";
+    rep1_db_p := "bin/zephyr_v090_rep1.db";
+    _ := FS.RemoveFile(borrow prim_db_p);
+    _ := FS.RemoveFile(borrow rep1_db_p);
+
+    db_router := NewDbClusterRouter(borrow prim_db_p, 1, 20);
+    AddDbReplica(mut borrow db_router, "rep-1", borrow rep1_db_p, 1);
+
+    SetLength(cl_db_p, 0);
+    Assert(SqliteClusterExec(mut borrow db_router, "CREATE TABLE items (id INTEGER PRIMARY KEY, src TEXT NOT NULL);", borrow cl_db_p).is_ok);
+    Assert(SqliteClusterExec(mut borrow db_router, "INSERT INTO items (id, src) VALUES (1, 'PRIMARY');", borrow cl_db_p).is_ok);
+
+    // Seed replica DB directly with 'REPLICA' marker to prove SELECT hits replica outside RYOW window
+    uow_db_r := SqliteOpen(borrow rep1_db_p);
+    Assert(uow_db_r.is_ok);
+    Assert(SqliteExec(borrow uow_db_r.value, "CREATE TABLE items (id INTEGER PRIMARY KEY, src TEXT NOT NULL);", borrow cl_db_p).is_ok);
+    Assert(SqliteExec(borrow uow_db_r.value, "INSERT INTO items (id, src) VALUES (1, 'REPLICA');", borrow cl_db_p).is_ok);
+    SqliteClose(mut borrow uow_db_r.value);
+
+    // Read-Your-Own-Writes forces primary when now_epoch <= force_primary_until_epoch
+    cl_db_q := SqliteClusterQuery(mut borrow db_router, "SELECT src FROM items WHERE id = 1;", borrow cl_db_p, 3005, 3002);
+    Assert(cl_db_q.is_ok and (Int32(Length(borrow cl_db_q.value.rows)) = 1) and (RowText(borrow cl_db_q.value.rows[0], "src") = "PRIMARY"));
+
+    // Outside RYOW -> routes to rep-1
+    cl_db_q := SqliteClusterQuery(mut borrow db_router, "SELECT src FROM items WHERE id = 1;", borrow cl_db_p, 3005, 3010);
+    Assert(cl_db_q.is_ok and (Int32(Length(borrow cl_db_q.value.rows)) = 1) and (RowText(borrow cl_db_q.value.rows[0], "src") = "REPLICA"));
+
+    // Trip rep-1 breaker -> falls back to primary automatically
+    ReportDbReplicaOutcome(mut borrow db_router, "rep-1", false, 3011);
+    db_dec := SelectDbTarget(mut borrow db_router, "SELECT src FROM items WHERE id = 1;", 0, 3015);
+    Assert(db_dec.is_primary and db_dec.fallback_to_primary);
+    cl_db_q := SqliteClusterQuery(mut borrow db_router, "SELECT src FROM items WHERE id = 1;", borrow cl_db_p, 0, 3016);
+    Assert(cl_db_q.is_ok and (RowText(borrow cl_db_q.value.rows[0], "src") = "PRIMARY"));
+
+    DestroyDbClusterRouter(mut borrow db_router);
+    _ := FS.RemoveFile(borrow prim_db_p);
+    _ := FS.RemoveFile(borrow rep1_db_p);
+
+    // 57. Audited OpenSSL 4.1 TLS 1.3 Live Loopback & HTTP/2 Frame Codec
+    tls_cert_r := GenerateSelfSignedCertPem("localhost", 30);
+    Assert(tls_cert_r.is_ok and Contains(tls_cert_r.value.cert_pem, "BEGIN CERTIFICATE") and Contains(tls_cert_r.value.key_pem, "PRIVATE KEY"));
+    tls_c_pem := tls_cert_r.value.cert_pem;
+    tls_k_pem := tls_cert_r.value.key_pem;
+
+    t_tls_srv := spawn MockTlsServerWorker(UInt32(18423), tls_c_pem, tls_k_pem);
+    SleepMs(UInt32(50));
+    tls_ex_r := TlsLoopbackClientExchange("127.0.0.1", 18423, "GET /tls/hello HTTP/1.1\r\nHost: localhost\r\n\r\n", true);
+    Assert(tls_ex_r.is_ok and Contains(tls_ex_r.value, "TLSv1.3") and Contains(tls_ex_r.value, "200 OK") and Contains(tls_ex_r.value, "tls13-ok"));
+    Assert(await(t_tls_srv) = 1);
+
+    // HTTP/2 Preface & RFC 9113 Binary Frame Round-Trip
+    Assert(IsHttp2Preface(borrow H2PrefaceString()));
+    h2_settings := BuildH2SettingsFrame(UInt32(128), UInt32(65535));
+    h2_dec_r := DecodeH2Frame(borrow h2_settings, 0);
+    Assert(h2_dec_r.is_ok and (h2_dec_r.value.frame_type = H2_TYPE_SETTINGS) and (h2_dec_r.value.payload_len = 12));
+
+    h2_bytes_in := Bytes.FromStr("hello-h2");
+    h2_hdr := BuildH2HeadersFrame(UInt32(3), false, true, borrow h2_bytes_in);
+    h2_data := BuildH2DataFrame(UInt32(3), true, borrow h2_bytes_in);
+    SetLength(h2_ping_pl, 8);
+    h2_ping_pl[0] := UInt8(7);
+    h2_ping := BuildH2PingFrame(true, borrow h2_ping_pl);
+    h2_goaway := BuildH2GoAwayFrame(UInt32(3), UInt32(0), "graceful");
+
+    h2_dec_r := DecodeH2Frame(borrow h2_data, 0);
+    Assert(h2_dec_r.is_ok and (h2_dec_r.value.frame_type = H2_TYPE_DATA) and (h2_dec_r.value.stream_id = 3) and (h2_dec_r.value.flags = H2_FLAG_END_STREAM) and (Bytes.ToStr(borrow h2_dec_r.value.payload) = "hello-h2"));
+    Assert(DecodeH2Frame(borrow h2_hdr, 0).value.frame_type = H2_TYPE_HEADERS);
+    Assert(DecodeH2Frame(borrow h2_ping, 0).value.flags = H2_FLAG_ACK);
+    Assert(Contains(Bytes.ToStr(borrow DecodeH2Frame(borrow h2_goaway, 0).value.payload), "graceful"));
+
+    // 58. Reverse-Proxy & Container Production Deployment Templates (ZephyrDeploy)
+    dep_spec := DefaultDeploySpec("orders-api", "orders.example.com", 8091);
+    SetLength(dep_ups, 2);
+    dep_ups[0] := "10.0.0.11:8091";
+    dep_ups[1] := "10.0.0.12:8091";
+    dep_spec.cluster_upstreams := dep_ups;
+
+    dep_caddy := RenderCaddyfile(borrow dep_spec);
+    dep_nginx := RenderNginxConf(borrow dep_spec);
+    dep_sysd := RenderSystemdUnit(borrow dep_spec);
+    dep_win := RenderWindowsServiceScript(borrow dep_spec);
+    dep_dock := RenderDockerfile(borrow dep_spec);
+    Assert(Contains(dep_caddy, "10.0.0.11:8091 10.0.0.12:8091") and Contains(dep_caddy, "health_uri /health/ready"));
+    Assert(Contains(dep_nginx, "upstream orders-api_backend") and Contains(dep_nginx, "TLSv1.2 TLSv1.3"));
+    Assert(Contains(dep_sysd, "ProtectSystem=strict") and Contains(dep_sysd, "LimitNOFILE=65536"));
+    Assert(Contains(dep_win, "sc.exe create") and Contains(dep_dock, "gcr.io/distroless/cc-debian12"));
+
+    dep_dir := "bin/zephyr_v090_deploy_tmp";
+    dep_wr_r := WriteDeployBundleTemplates(borrow dep_dir, borrow dep_spec);
+    Assert(dep_wr_r.is_ok and (dep_wr_r.value = 5));
+    _ := FS.RemoveFile(borrow dep_dir + "/Caddyfile");
+    _ := FS.RemoveFile(borrow dep_dir + "/nginx.conf");
+    _ := FS.RemoveFile(borrow dep_dir + "/zephyr.service");
+    _ := FS.RemoveFile(borrow dep_dir + "/install-windows-service.ps1");
+    _ := FS.RemoveFile(borrow dep_dir + "/Dockerfile");
 
     PrintLn("ZEPHYR_PROJECT_TEST_PASSED");
 end zephyr_test.

@@ -673,6 +673,17 @@ begin
             error_msg: ""
         );
     else
+        // RFC 6455 §5.4/§5.5: Control frames MUST NOT be fragmented and MUST have payload <= 125 bytes
+        if (opcode >= 8) and ((not fin) or (n > 125)) then
+            return WsMessageResult(
+                ready: false,
+                has_error: true,
+                opcode: opcode,
+                payload_bytes: EmptyU8Slice(),
+                payload_text: "",
+                error_msg: "Invalid control frame (fragmented or payload > 125 bytes)"
+            );
+        end if;
         return WsMessageResult(
             ready: false,
             has_error: false,

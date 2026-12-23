@@ -1,0 +1,259 @@
+module ZephyrDeploy;
+
+import FS;
+
+interface
+
+type
+    DeploySpec = record
+        app_name: String;
+        domain: String;
+        port: Int32;
+        binary_name: String;
+        install_dir: String;
+        service_user: String;
+        enable_cloudflare: Bool;
+        cluster_upstreams: array of String;
+    end record;
+
+function DefaultDeploySpec(borrow app_name, domain: String; port: Int32) return DeploySpec;
+function RenderCaddyfile(borrow spec: DeploySpec) return String;
+function RenderNginxConf(borrow spec: DeploySpec) return String;
+function RenderSystemdUnit(borrow spec: DeploySpec) return String;
+function RenderWindowsServiceScript(borrow spec: DeploySpec) return String;
+function RenderDockerfile(borrow spec: DeploySpec) return String;
+function WriteDeployBundleTemplates(borrow out_dir: String; borrow spec: DeploySpec) return Result<Int32, String>;
+
+implementation
+
+function ZDepJoinPath(borrow dir_path, fname: String) return String is
+var
+    d: String;
+begin
+    d := Trim(dir_path);
+    if Length(borrow d) = 0 then return fname; end if;
+    if EndsWith(d, "/") or EndsWith(d, "\\") then
+        return d + fname;
+    end if;
+    return d + "/" + fname;
+end ZDepJoinPath;
+
+function DefaultDeploySpec(borrow app_name, domain: String; port: Int32) return DeploySpec is
+var
+    ups: array of String;
+begin
+    SetLength(ups, 0);
+    return DeploySpec(
+        app_name: if Length(borrow app_name) > 0 then app_name else "zephyr-app",
+        domain: if Length(borrow domain) > 0 then domain else "api.example.com",
+        port: if port > 0 then port else 8091,
+        binary_name: "zephyr_server",
+        install_dir: "/opt/zephyr",
+        service_user: "zephyr",
+        enable_cloudflare: true,
+        cluster_upstreams: ups
+    );
+end DefaultDeploySpec;
+
+function RenderCaddyfile(borrow spec: DeploySpec) return String is
+var
+    targets, hdr_cf: String;
+    i, n: Int32;
+begin
+    n := Int32(Length(borrow spec.cluster_upstreams));
+    if n > 0 then
+        targets := "";
+        i := 0;
+        while i < n do
+            if i > 0 then targets := targets + " "; end if;
+            targets := targets + spec.cluster_upstreams[i];
+            i := i + 1;
+        end while;
+    else
+        targets := "127.0.0.1:" + IntToStr(spec.port);
+    end if;
+
+    hdr_cf := "";
+    if spec.enable_cloudflare then
+        hdr_cf := "        header_up X-Real-IP {http.request.header.CF-Connecting-IP}\n" +
+                  "        header_up X-Forwarded-Proto https\n";
+    end if;
+
+    return "# Caddyfile - Reverse-Proxy First Production Config for " + spec.app_name + "\n" +
+           "# Automatic TLS 1.2/1.3 (Let's Encrypt), HTTP/2 & HTTP/3, WebSockets & Health Checks\n\n" +
+           spec.domain + " {\n" +
+           "    encode zstd gzip\n\n" +
+           "    reverse_proxy " + targets + " {\n" +
+           "        lb_policy least_conn\n" +
+           "        health_uri /health/ready\n" +
+           "        health_interval 10s\n" +
+           "        health_timeout 2s\n" +
+           hdr_cf +
+           "    }\n\n" +
+           "    header {\n" +
+           "        Strict-Transport-Security \"max-age=31536000; includeSubDomains\"\n" +
+           "        X-Content-Type-Options \"nosniff\"\n" +
+           "        X-Frame-Options \"DENY\"\n" +
+           "    }\n" +
+           "}\n";
+end RenderCaddyfile;
+
+function RenderNginxConf(borrow spec: DeploySpec) return String is
+var
+    up_lines, cf_block: String;
+    i, n: Int32;
+begin
+    up_lines := "";
+    n := Int32(Length(borrow spec.cluster_upstreams));
+    if n > 0 then
+        i := 0;
+        while i < n do
+            up_lines := up_lines + "    server " + spec.cluster_upstreams[i] + " max_fails=3 fail_timeout=15s;\n";
+            i := i + 1;
+        end while;
+    else
+        up_lines := "    server 127.0.0.1:" + IntToStr(spec.port) + " max_fails=3 fail_timeout=15s;\n";
+    end if;
+
+    cf_block := "";
+    if spec.enable_cloudflare then
+        cf_block := "    # Cloudflare real client IP restoration (configure trusted ranges as needed)\n" +
+                    "    real_ip_header CF-Connecting-IP;\n\n";
+    end if;
+
+    return "# nginx.conf - Reverse-Proxy Production Config for " + spec.app_name + "\n" +
+           "upstream " + spec.app_name + "_backend {\n" +
+           "    least_conn;\n" +
+           up_lines +
+           "    keepalive 64;\n" +
+           "}\n\n" +
+           "server {\n" +
+           "    listen 443 ssl http2;\n" +
+           "    server_name " + spec.domain + ";\n\n" +
+           "    ssl_protocols TLSv1.2 TLSv1.3;\n" +
+           "    ssl_certificate     /etc/letsencrypt/live/" + spec.domain + "/fullchain.pem;\n" +
+           "    ssl_certificate_key /etc/letsencrypt/live/" + spec.domain + "/privkey.pem;\n\n" +
+           cf_block +
+           "    location / {\n" +
+           "        proxy_pass http://" + spec.app_name + "_backend;\n" +
+           "        proxy_http_version 1.1;\n" +
+           "        proxy_set_header Upgrade $http_upgrade;\n" +
+           "        proxy_set_header Connection \"upgrade\";\n" +
+           "        proxy_set_header Host $host;\n" +
+           "        proxy_set_header X-Real-IP $remote_addr;\n" +
+           "        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n" +
+           "        proxy_set_header X-Forwarded-Proto $scheme;\n" +
+           "        proxy_read_timeout 3600s;\n" +
+           "    }\n" +
+           "}\n";
+end RenderNginxConf;
+
+function RenderSystemdUnit(borrow spec: DeploySpec) return String is
+begin
+    return "# /etc/systemd/system/" + spec.app_name + ".service\n" +
+           "[Unit]\n" +
+           "Description=BlaiseVue Zephyr Server (" + spec.app_name + ")\n" +
+           "After=network-online.target\n" +
+           "Wants=network-online.target\n\n" +
+           "[Service]\n" +
+           "Type=simple\n" +
+           "User=" + spec.service_user + "\n" +
+           "WorkingDirectory=" + spec.install_dir + "\n" +
+           "EnvironmentFile=-" + spec.install_dir + "/.env\n" +
+           "ExecStart=" + spec.install_dir + "/" + spec.binary_name + " --port " + IntToStr(spec.port) + "\n" +
+           "Restart=always\n" +
+           "RestartSec=2s\n" +
+           "TimeoutStopSec=15s\n" +
+           "KillSignal=SIGTERM\n" +
+           "LimitNOFILE=65536\n" +
+           "NoNewPrivileges=true\n" +
+           "PrivateTmp=true\n" +
+           "ProtectSystem=strict\n" +
+           "ReadWritePaths=" + spec.install_dir + "\n\n" +
+           "[Install]\n" +
+           "WantedBy=multi-user.target\n";
+end RenderSystemdUnit;
+
+function RenderWindowsServiceScript(borrow spec: DeploySpec) return String is
+begin
+    return "param(\n" +
+           "    [ValidateSet('install','start','stop','remove','status')]\n" +
+           "    [string]$Action = 'install',\n" +
+           "    [string]$ServiceName = '" + spec.app_name + "',\n" +
+           "    [string]$AppDir = $PSScriptRoot,\n" +
+           "    [int]$Port = " + IntToStr(spec.port) + "\n" +
+           ")\n\n" +
+           "$exePath = Join-Path $AppDir '" + spec.binary_name + ".exe'\n" +
+           "$nssm = Get-Command nssm -ErrorAction SilentlyContinue\n\n" +
+           "switch ($Action) {\n" +
+           "    'install' {\n" +
+           "        if ($null -ne $nssm) {\n" +
+           "            nssm install $ServiceName $exePath \"--port $Port\"\n" +
+           "            nssm set $ServiceName AppDirectory $AppDir\n" +
+           "            nssm set $ServiceName Start SERVICE_AUTO_START\n" +
+           "        } else {\n" +
+           "            sc.exe create $ServiceName binPath= \"`\"$exePath`\" --port $Port\" start= auto\n" +
+           "        }\n" +
+           "    }\n" +
+           "    'start'  { sc.exe start $ServiceName }\n" +
+           "    'stop'   { sc.exe stop $ServiceName }\n" +
+           "    'remove' { sc.exe delete $ServiceName }\n" +
+           "    'status' { sc.exe query $ServiceName }\n" +
+           "}\n";
+end RenderWindowsServiceScript;
+
+function RenderDockerfile(borrow spec: DeploySpec) return String is
+begin
+    return "# Multi-stage production Dockerfile for " + spec.app_name + " (Zephyr C99 Release + Distroless Runtime)\n" +
+           "FROM debian:bookworm-slim AS builder\n" +
+           "RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev libsqlite3-dev libssl-dev libpq-dev ca-certificates && rm -rf /var/lib/apt/lists/*\n" +
+           "WORKDIR /app\n" +
+           "COPY . .\n" +
+           "# Note: Run `bv zephyr deploy` locally or compile generated C99 source in builder\n\n" +
+           "FROM gcr.io/distroless/cc-debian12\n" +
+           "WORKDIR /app\n" +
+           "COPY --from=builder /app/" + spec.binary_name + " /app/" + spec.binary_name + "\n" +
+           "COPY --from=builder /app/dist /app/dist\n" +
+           "EXPOSE " + IntToStr(spec.port) + "\n" +
+           "USER 65532:65532\n" +
+           "ENTRYPOINT [\"/app/" + spec.binary_name + "\", \"--port\", \"" + IntToStr(spec.port) + "\"]\n";
+end RenderDockerfile;
+
+function WriteDeployBundleTemplates(borrow out_dir: String; borrow spec: DeploySpec) return Result<Int32, String> is
+var
+    written: Int32;
+    p1, p2, p3, p4, p5: String;
+    s1, s2, s3, s4, s5: String;
+begin
+    _ := FS.EnsureDir(borrow out_dir);
+    written := 0;
+
+    p1 := ZDepJoinPath(borrow out_dir, "Caddyfile");
+    s1 := RenderCaddyfile(borrow spec);
+    if FS.WriteText(borrow p1, borrow s1).is_err then return Err("Failed writing Caddyfile"); end if;
+    written := written + 1;
+
+    p2 := ZDepJoinPath(borrow out_dir, "nginx.conf");
+    s2 := RenderNginxConf(borrow spec);
+    if FS.WriteText(borrow p2, borrow s2).is_err then return Err("Failed writing nginx.conf"); end if;
+    written := written + 1;
+
+    p3 := ZDepJoinPath(borrow out_dir, "zephyr.service");
+    s3 := RenderSystemdUnit(borrow spec);
+    if FS.WriteText(borrow p3, borrow s3).is_err then return Err("Failed writing zephyr.service"); end if;
+    written := written + 1;
+
+    p4 := ZDepJoinPath(borrow out_dir, "install-windows-service.ps1");
+    s4 := RenderWindowsServiceScript(borrow spec);
+    if FS.WriteText(borrow p4, borrow s4).is_err then return Err("Failed writing install-windows-service.ps1"); end if;
+    written := written + 1;
+
+    p5 := ZDepJoinPath(borrow out_dir, "Dockerfile");
+    s5 := RenderDockerfile(borrow spec);
+    if FS.WriteText(borrow p5, borrow s5).is_err then return Err("Failed writing Dockerfile"); end if;
+    written := written + 1;
+
+    return Ok(written);
+end WriteDeployBundleTemplates;
+
+end ZephyrDeploy.

@@ -1,0 +1,175 @@
+module zephyr_bench_server;
+
+import Zephyr;
+import ZephyrDb;
+import ZephyrSqlite;
+import ZephyrTelemetry;
+import FS;
+
+var
+    g_db_path: String;
+    g_metrics: MetricsRegistry;
+    g_health: HealthProbeState;
+
+function BenchPlaintext(req: Request) return Response is
+begin
+    return OkText("Hello, World!");
+end BenchPlaintext;
+
+function BenchJson(req: Request) return Response is
+begin
+    return OkJson("{\"message\":\"Hello, World!\",\"engine\":\"Zephyr\",\"version\":\"0.8.0\"}");
+end BenchJson;
+
+function BenchDbItem(req: Request) return Response is
+var
+    id_s: String;
+    id_opt: Option<Int32>;
+    db_r: Result<SqliteDb, String>;
+    p: array of DbValue;
+    qr: Result<DbQueryResult, String>;
+begin
+    id_s := req.Param("id");
+    id_opt := TryStrToInt(id_s);
+    if id_opt.is_none then
+        return BadRequest("invalid id");
+    end if;
+    db_r := SqliteOpen(borrow g_db_path);
+    if db_r.is_err then
+        return InternalError("db open failed");
+    end if;
+    SetLength(p, 1);
+    p[0] := ValInt(Int64(id_opt.value));
+    qr := SqliteQuery(borrow db_r.value, "SELECT id, sku, price_cents FROM bench_items WHERE id = ?;", borrow p);
+    SqliteClose(mut borrow db_r.value);
+    if qr.is_err then
+        return InternalError("query failed");
+    end if;
+    if Int32(Length(borrow qr.value.rows)) = 0 then
+        return NotFound("item not found");
+    end if;
+    return OkJson(borrow RowToJson(borrow qr.value.rows[0]));
+end BenchDbItem;
+
+function BenchHealthLive(req: Request) return Response is
+begin
+    return HandleHealthLive(borrow g_health, g_health.started_epoch + 1);
+end BenchHealthLive;
+
+function BenchMetrics(req: Request) return Response is
+begin
+    return Status(200).Send("text/plain; version=0.0.4; charset=utf-8", borrow RenderPrometheusMetrics(mut borrow g_metrics));
+end BenchMetrics;
+
+function BenchWsEcho(msg: String) return String is
+begin
+    return msg;
+end BenchWsEcho;
+
+procedure InitBenchDb(borrow db_path: String) is
+var
+    db_r: Result<SqliteDb, String>;
+    p: array of DbValue;
+    i: Int32;
+begin
+    db_r := SqliteOpen(borrow db_path);
+    if db_r.is_err then return; end if;
+    SetLength(p, 0);
+    _ := SqliteExec(borrow db_r.value, "CREATE TABLE IF NOT EXISTS bench_items (id INTEGER PRIMARY KEY, sku TEXT NOT NULL, price_cents INTEGER NOT NULL);", borrow p);
+    _ := SqliteBegin(mut borrow db_r.value);
+    i := 1;
+    while i <= 100 do
+        SetLength(p, 3);
+        p[0] := ValInt(Int64(i));
+        p[1] := ValText("SKU-" + IntToStr(i));
+        p[2] := ValInt(Int64(1000 + (i * 25)));
+        _ := SqliteExec(borrow db_r.value, "INSERT OR IGNORE INTO bench_items (id, sku, price_cents) VALUES (?, ?, ?);", borrow p);
+        i := i + 1;
+    end while;
+    _ := SqliteCommit(mut borrow db_r.value);
+    SqliteClose(mut borrow db_r.value);
+end InitBenchDb;
+
+procedure RunBenchSelfTest(borrow srv: ZephyrServer) is
+var
+    cli: ZephyrTestClient;
+    r1, r2, r3, r4: Response;
+begin
+    cli := NewTestClient(borrow srv);
+    r1 := cli.Get("/plaintext");
+    Assert((r1.status = 200) and (r1.body = "Hello, World!"));
+    r2 := cli.Get("/json");
+    Assert((r2.status = 200) and Contains(r2.body, "Hello, World!"));
+    r3 := cli.Get("/db/items/42");
+    Assert((r3.status = 200) and Contains(r3.body, "SKU-42"));
+    r4 := cli.Get("/metrics");
+    Assert((r4.status = 200) and Contains(r4.body, "zephyr_http_requests_total"));
+    _ := FS.RemoveFile(borrow g_db_path);
+    PrintLn("ZEPHYR_BENCH_SELF_TEST_OK");
+end RunBenchSelfTest;
+
+program Main;
+var
+    port: UInt32;
+    threads_n, max_conns, i: Int32;
+    self_test: Bool;
+    arg: String;
+    cfg: ZephyrConfig;
+    srv: ZephyrServer;
+    ctrl: ShutdownController;
+begin
+    port := 8095;
+    threads_n := 4;
+    max_conns := -1;
+    self_test := false;
+    g_db_path := "bin/zephyr_bench.db";
+
+    i := 1;
+    while i <= ParamCount() do
+        arg := ParamStr(i);
+        if arg = "--self-test" then
+            self_test := true;
+        else if (arg = "--port") and ((i + 1) <= ParamCount()) then
+            i := i + 1;
+            port := UInt32(StrToInt(ParamStr(i)));
+        else if (arg = "--threads") and ((i + 1) <= ParamCount()) then
+            i := i + 1;
+            threads_n := StrToInt(ParamStr(i));
+        else if (arg = "--max-conns") and ((i + 1) <= ParamCount()) then
+            i := i + 1;
+            max_conns := StrToInt(ParamStr(i));
+        end if;
+        i := i + 1;
+    end while;
+
+    g_metrics := NewMetricsRegistry("zephyr-bench");
+    g_health := NewHealthProbeState("zephyr-bench", "0.8.0", 1798000000);
+    InitBenchDb(borrow g_db_path);
+
+    cfg := DefaultConfig(port);
+    cfg.rate_limit_max := 1000000;
+    cfg.enable_security_headers := false;
+    cfg.worker_threads := threads_n;
+
+    srv := NewServerWithConfig(cfg);
+    srv.Get("/plaintext", BenchPlaintext);
+    srv.Get("/json", BenchJson);
+    srv.Get("/db/items/:id", BenchDbItem);
+    srv.Get("/health/live", BenchHealthLive);
+    srv.Get("/metrics", BenchMetrics);
+    srv.Ws("/ws/echo", BenchWsEcho);
+
+    if self_test then
+        RunBenchSelfTest(borrow srv);
+    else
+        PrintLn("Zephyr Benchmark Server listening on :%d (threads=%d)", Int32(port), threads_n);
+        if threads_n > 1 then
+            ctrl := NewShutdownController();
+            _ := ServeConcurrentN(mut borrow srv, max_conns, borrow ctrl);
+            DestroyShutdownController(mut borrow ctrl);
+        else
+            _ := ServeN(mut borrow srv, max_conns);
+        end if;
+    end if;
+    DestroyMetricsRegistry(mut borrow g_metrics);
+end zephyr_bench_server.

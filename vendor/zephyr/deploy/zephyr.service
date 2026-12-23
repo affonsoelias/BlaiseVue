@@ -1,0 +1,24 @@
+# /etc/systemd/system/zephyr.service
+[Unit]
+Description=BlaiseVue Zephyr Native Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=zephyr
+WorkingDirectory=/opt/zephyr
+EnvironmentFile=-/opt/zephyr/.env
+ExecStart=/opt/zephyr/zephyr_server --port 8091
+Restart=always
+RestartSec=2s
+TimeoutStopSec=15s
+KillSignal=SIGTERM
+LimitNOFILE=65536
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/opt/zephyr
+
+[Install]
+WantedBy=multi-user.target

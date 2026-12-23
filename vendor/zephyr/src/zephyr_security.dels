@@ -111,6 +111,21 @@ begin
     return CheckRateLimitAt(mut borrow rl, borrow client_key, now_ms);
 end CheckRateLimit;
 
+function ZSecHasNullByte(borrow s: String) return Bool is
+var
+    i, n: Int32;
+begin
+    n := Int32(Length(borrow s));
+    i := 0;
+    while i < n do
+        if ByteAt(s, i) = 0 then
+            return true;
+        end if;
+        i := i + 1;
+    end while;
+    return false;
+end ZSecHasNullByte;
+
 function IsSafePath(borrow path: String) return Bool is
 var
     low: String;
@@ -121,11 +136,14 @@ begin
     if not StartsWith(path, "/") then
         return false;
     end if;
+    if ZSecHasNullByte(borrow path) then
+        return false;
+    end if;
     if Contains(path, "..") or Contains(path, "\\") then
         return false;
     end if;
     low := LowerCase(path);
-    if Contains(low, "%2e%2e") or Contains(low, "%2e.") or Contains(low, ".%2e") or Contains(low, "%5c") then
+    if Contains(low, "%2e%2e") or Contains(low, "%2e.") or Contains(low, ".%2e") or Contains(low, "%5c") or Contains(low, "%00") then
         return false;
     end if;
     if Contains(low, "\r") or Contains(low, "\n") then
@@ -141,11 +159,14 @@ begin
     if Length(borrow path) = 0 then
         return false;
     end if;
+    if ZSecHasNullByte(borrow path) then
+        return false;
+    end if;
     if Contains(path, "..") then
         return false;
     end if;
     low := LowerCase(path);
-    if Contains(low, "%2e%2e") or Contains(low, "%2e.") or Contains(low, ".%2e") then
+    if Contains(low, "%2e%2e") or Contains(low, "%2e.") or Contains(low, ".%2e") or Contains(low, "%5c") or Contains(low, "%00") then
         return false;
     end if;
     if Contains(low, "\r") or Contains(low, "\n") then
