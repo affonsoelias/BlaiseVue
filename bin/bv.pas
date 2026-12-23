@@ -2446,8 +2446,9 @@ Begin
             End;
         End;
 
-      If (Not InQuote) And (Not InAsm) And (i <= Length(Res) - 5) And (Copy(Res,
-         i, 5) = 'this.') Then
+      If (Not InQuote) And (Not InAsm) And (i <= Length(Res) - 5) And
+         ((i = 1) Or (Not (Res[i - 1] In ['a'..'z', 'A'..'Z', '0'..'9', '_']))) And
+         (Copy(Res, i, 5) = 'this.') Then
         Begin
           j := i + 5;
           While (j <= Length(Res)) And (Res[j] In ['a'..'z', 'A'..'Z', '0'..'9',
@@ -2464,6 +2465,15 @@ Begin
               parenLevel := 1;
               While (closeP <= Length(Res)) And (parenLevel > 0) Do
                 Begin
+                  If Not inQ Then
+                    Begin
+                      j := SkipNonCode(Res, closeP, False);
+                      If j > closeP Then
+                        Begin
+                          closeP := j;
+                          Continue;
+                        End;
+                    End;
                   If Res[closeP] = '''' Then inQ := Not inQ;
                   If Not inQ Then
                     Begin
@@ -2477,7 +2487,7 @@ Begin
 
               If parenLevel = 0 Then
                 Begin
-                  args := Trim(Copy(Res, k + 1, closeP - k - 1));
+                  args := CleanPascalPropsTyped(Trim(Copy(Res, k + 1, closeP - k - 1)), Fields);
                   Delete(Res, i, (closeP + 1) - i);
                   If args = '' Then
                     Begin
@@ -9631,8 +9641,8 @@ Begin
       HashFile := IncludeTrailingPathDelimiter(WasmDir) + BaseCompName +
                   '.wasm.hash';
 
-      CurHash := ComputeTextHash(DelsSource + '|Offset:' + IntToStr(LineOffset))
-      ;
+      CurHash := ComputeTextHash(GetCliVersion + '|' + IntToStr(FileAge(ParamStr(0))) + '|' +
+                 IntToStr(FileAge(DelsafecExe)) + '|' + DelsSource + '|Offset:' + IntToStr(LineOffset));
       OldHash := '';
       If FileExists(HashFile) Then OldHash := Trim(ReadFileToString(HashFile));
 
@@ -9758,7 +9768,8 @@ BuildDelSafeSourceAndWrappers(LogicModName, BVFilePath, Parsed, False, DelsSourc
 TmpDelsFile := IncludeTrailingPathDelimiter(TmpDir) + LogicModName + '.dels';
 OutPas := IncludeTrailingPathDelimiter(GenDir) + LogicModName + '.pas';
 HashFile := IncludeTrailingPathDelimiter(GenDir) + LogicModName + '.hash';
-CurHash := ComputeTextHash(DelsSource + '|Uses:' + Parsed.ScriptUses +
+CurHash := ComputeTextHash(GetCliVersion + '|' + IntToStr(FileAge(ParamStr(0))) + '|' +
+           IntToStr(FileAge(DelsafecExe)) + '|' + DelsSource + '|Uses:' + Parsed.ScriptUses +
            '|Offset:' + IntToStr(LineOffset));
 OldHash := '';
 If FileExists(HashFile) Then OldHash := Trim(ReadFileToString(HashFile));
@@ -18497,6 +18508,23 @@ Begin
     End;
 End;
 
+Var
+  CachedCompilerCacheSalt: string = '';
+
+Function GetCompilerCacheSalt: string;
+Var
+  DelsExe: string;
+Begin
+  If CachedCompilerCacheSalt = '' Then
+    Begin
+      DelsExe := FindDelsafecPath;
+      CachedCompilerCacheSalt := GetCliVersion + '|' +
+                               IntToStr(FileAge(ParamStr(0))) + '|' +
+                               IfThen(DelsExe <> '', IntToStr(FileAge(DelsExe)), 'nodels');
+    End;
+  Result := CachedCompilerCacheSalt;
+End;
+
 Function ComputeDirSignatureHash(Const Dirs: Array Of String; Const ExtLower:
                                  String): string;
 
@@ -18506,6 +18534,7 @@ Var
 Begin
   Items := TStringList.Create;
   Try
+    Items.Add('CLI:' + GetCompilerCacheSalt);
     For I := 0 To High(Dirs) Do
       ScanDirSignatures(Dirs[I], Dirs[I], ExtLower, Items);
     Items.Sort;
@@ -18596,7 +18625,7 @@ Begin
 
       PasFile := IncludeTrailingPathDelimiter(GenPath) + UnitName + '.pas';
       HashFile := IncludeTrailingPathDelimiter(CacheDir) + UnitName + '.bvhash';
-      CurHash := ComputeTextHash(ReadFileToString(BVPath) + '|' + TagName);
+      CurHash := ComputeTextHash(GetCompilerCacheSalt + '|' + ReadFileToString(BVPath) + '|' + TagName);
       OldHash := '';
       If FileExists(HashFile) Then
         OldHash := Trim(ReadFileToString(HashFile));
@@ -18737,7 +18766,7 @@ Begin
     VitestTargets.Add(PosixRel);
 End;
 
-If CompileFailCnt > 0 Then
+If (CompiledCnt + CachedCnt) = 0 Then
   Begin
     VitestExitCode := 1;
     Exit(False);
@@ -18807,7 +18836,7 @@ Finally
   SetCurrentDir(OldDir);
 End;
 
-Result := (VitestExitCode = 0);
+Result := (CompileFailCnt = 0) And (VitestExitCode = 0);
 Finally
   VitestTargets.Free;
 End;
@@ -19234,15 +19263,17 @@ WriteLn(
 SummaryLine := 'Summary: ';
 If RunVitest Then
   Begin
-    If VitestExitCode = 0 Then
+    If (CompileFailCnt = 0) And (VitestExitCode = 0) Then
       SummaryLine := SummaryLine + 'Vitest ' + IntToStr(TestFiles.Count) + '/' +
                      IntToStr(TestFiles.Count) + ' PASS (' + IntToStr(
                      CompiledCnt) + ' built, ' + IntToStr(CachedCnt) +
                      ' cached)'
     Else
-      SummaryLine := SummaryLine + 'Vitest FAIL (compile_fail=' + IntToStr(
-                     CompileFailCnt) + ', exit=' + IntToStr(VitestExitCode) +
-                     ')';
+      SummaryLine := SummaryLine + 'Vitest FAIL (built=' +
+                     IntToStr(CompiledCnt + CachedCnt) + '/' +
+                     IntToStr(TestFiles.Count) + ', compile_fail=' +
+                     IntToStr(CompileFailCnt) + ', vitest_exit=' +
+                     IntToStr(VitestExitCode) + ')';
   End;
 If RunCF Then
   Begin

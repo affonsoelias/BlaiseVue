@@ -16,7 +16,7 @@ begin
          begin
             Wrapper := Mount('comment-quotes');
             Wrapper.Find('.run').click();
-            Expect(Wrapper.Find('.log').textContent).ToBe('1;2;3;4;5;6;7;');
+            Expect(Wrapper.Find('.log').textContent).ToBe('1;2;3;4;5;6;7;8;');
          end);
     end);
 end.

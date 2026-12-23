@@ -8,6 +8,7 @@
 <script>
   data:
     log: string = '';
+    tag8: string = '8';
 
   methods:
     // Each case holds an odd number of apostrophes in a comment or a JS string,
@@ -70,6 +71,17 @@
       this.mark('7');
     end;
 
+    procedure nestedAndBoundary;
+    var
+      mythis: record
+        tag: string;
+      end;
+    begin
+      mythis.tag := '';
+      if mythis.tag = '' then
+        this.mark(this.tag8 { ) });
+    end;
+
     procedure runAll;
     begin
       this.jsLineComment();
@@ -79,5 +91,6 @@
       this.pascalLineComment();
       this.pascalBraceComment();
       this.pascalStarComment();
+      this.nestedAndBoundary();
     end;
 </script>
