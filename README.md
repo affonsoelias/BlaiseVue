@@ -20,7 +20,7 @@
 > [!NOTE]
 > ### 🚀 Project Status: Public Pre-Release (`v0.2.x`)
 >
-> BlaiseVue is currently in active public pre-release (**`v0.2.0`** / **`v0.2.x`** series). The platform is **fully functional, battle-tested, and ready to install in one command via prebuilt binaries (`install.ps1` / `install.sh` — no Git or Free Pascal compiler required to build SPAs)**, create instant projects with zero `npm install`, run the on-demand `demo-app`, test, and evaluate full-stack architectures.
+> BlaiseVue is currently in active public pre-release (**`v0.2.0`** / **`v0.2.x`** series). The platform is **fully functional, battle-tested, and ready to install in one command via prebuilt binaries (`install.ps1` / `install.sh` — no Git or Free Pascal compiler required to build SPAs)**, create instant projects with native **npm integration** (`bv npm`, `bv install`, `--lib --npm`), run the on-demand `demo-app`, test with Vitest, and evaluate full-stack architectures.
 >
 > BlaiseVue continues evolving within the **`v0.2.x`** series with **no scheduled release date yet for `v1.0.0`**. See [CHANGELOG.md](CHANGELOG.md) for detailed release notes across versions.
 >
@@ -87,6 +87,16 @@ BlaiseVue features a modular package architecture located in `/packages`:
 
 ---
 
+## 📦 Bidirectional npm Integration (`bv npm` & `bv install`)
+
+BlaiseVue integrates directly with the global **npm** ecosystem in both directions:
+- **Consume npm packages from Pascal / DelSafe (`bv npm install <pkg>` / `bv install`):** Installs into `node_modules/`, automatically injects `<script type="importmap">`, wraps CommonJS packages into browser ESM shims, bundles resolved CSS, and generates strongly typed Object Pascal bindings in `generated/npm/uNpm_<Pkg>.pas` from `.d.ts` definitions.
+- **Publish Pascal / DelSafe libraries to npm (`bv create <name> --lib [--delsafe] --npm` + `bv npm build`):** Compiles `.pas` and `.dels` libraries into RTL-isolated **ESM** (`dist/index.mjs`), **CommonJS** (`dist/index.cjs`), and **TypeScript declarations** (`dist/index.d.ts`) so JavaScript, TypeScript, and BlaiseVue apps can consume them with zero runtime collisions.
+
+See **[63. Bidirectional npm Integration](doc/Documentation/63-npm-integration.md)** for full details.
+
+---
+
 ## 🌟 Real-World Showcase & Companion Repositories
 
 Explore production software and companion repositories built with and alongside **BlaiseVue**:
@@ -101,9 +111,9 @@ Explore production software and companion repositories built with and alongside 
 
 For the complete architectural specifications, delivered enterprise pillars, and upcoming roadmap phases, see:
 
-- 🎓 **[Complete Course: Zero to Ninja (doc/Course/README.md)](doc/Course/README.md)**: 13 beginner-friendly practical modules with step-by-step guides, runnable `.bv` examples, and real-world analogies.
+- 🎓 **[Complete Course: Zero to Ninja (doc/Course/README.md)](doc/Course/README.md)**: 29 beginner-friendly practical modules with step-by-step guides, runnable `.bv` examples, and real-world analogies.
 - 🗺️ **[Technical Roadmap (doc/Documentation/99-roadmap.md)](doc/Documentation/99-roadmap.md)**: Full architecture breakdown, testing matrices, and future horizons.
-- 📚 **[Documentation Index (doc/Documentation/README.md)](doc/Documentation/README.md)**: 59 comprehensive technical manuals covering CLI, reactivity, components, mobile, desktop, ecosystem, mORMot 2, and DelSafe/Zephyr.
+- 📚 **[Documentation Index (doc/Documentation/README.md)](doc/Documentation/README.md)**: 64 comprehensive technical manuals covering CLI, reactivity, components, `<style scoped>`, npm integration, mobile, desktop, ecosystem, mORMot 2, and DelSafe/Zephyr (or start at [doc/README.md](doc/README.md)).
 - 🏛️ **[Core Architecture & Internals (doc/Architecture/README.md)](doc/Architecture/README.md)**: Deep dive into the compiler pipeline, AST evaluation, and reactive proxy engine.
 
 ---
@@ -115,8 +125,11 @@ BlaiseVue/
 ├── .github/workflows/         # GitHub Actions CI & cross-platform binary releases (release.yml)
 ├── bin/                       # BlaiseVue CLI compiler & development toolchain
 │   ├── bv.pas                 # Zero-dependency native CLI compiler source (built locally via build.ps1 / build.bat / build.sh)
+│   ├── uBVNpm.pas             # Bidirectional npm CLI orchestration (bv npm, bv install, hybrid package discovery)
 │   ├── uBVUpgrade.pas         # SHA-256 binary updater, channel manager (stable/nightly), rollback & on-demand fetcher
+│   ├── bv-npm.js              # Node.js bidirectional npm engine (.d.ts -> Pascal bindings, CJS->ESM shims, ESM/CJS builds)
 │   ├── dev-server.js          # Zero-dependency local development HTTP server with native RFC 6455 HMR WebSocket
+│   ├── edge-server.js         # Local HTTP-to-WASI gateway for BlaiseEdge microservices (`bv edge run`)
 │   ├── studio-server.js       # Zero-dependency BlaiseVue Studio telemetry hub & API bridge
 │   ├── studio/                # Embedded BlaiseVue Studio web cockpit UI
 │   └── templates.res          # Embedded pre-compiled project & component templates
@@ -166,12 +179,12 @@ BlaiseVue/
 │   ├── mormot2/               # High-throughput Synopse mORMot 2.4 framework (fetched on demand in binary installs)
 │   └── zephyr/                # Native DelSafe HTTP/1.1 + WebSocket server (experimental)
 ├── tests/                     # SDK-level framework test suites (bv test --sdk)
-├── doc/                       # Architecture, manuals & educational courses
+├── doc/                       # Architecture, manuals & educational courses (start at doc/README.md)
 │   ├── Architecture/          # Core compiler pipeline, reactivity engine & internals
-│   ├── Documentation/         # 59 comprehensive technical manuals + API Reference
-│   ├── Course/                # 13-module practical course from beginner to ninja
+│   ├── Documentation/         # 64 comprehensive technical manuals + API Reference
+│   ├── Course/                # 29-module practical course from beginner to ninja
 │   └── brand/                 # Official vector logos, icons & banner assets
-└── demo-app/                  # Enterprise showcase application (v0.1.x Full-Stack, fetched on demand in binary installs)
+└── demo-app/                  # Enterprise showcase application (v0.2.x Full-Stack, fetched on demand in binary installs)
     ├── src/                   # Reactive frontend SPA (views, components, services)
     ├── server-mormot/         # High-throughput native mORMot 2 backend server
     ├── mobile/                # Native Capacitor Android (APK/AAB) & iOS projects
@@ -184,14 +197,14 @@ BlaiseVue/
 ## 🏁 Quick Start
 
 ### 📋 Prerequisites
-- **Node.js (v18+ LTS)**: Powers the zero-dependency HMR dev server (`bv dev`), Studio (`bv studio`), and on-demand test/mobile tooling (`bv test`, `bv capacitor`).
+- **Node.js (v18+ LTS) & npm *(Required)***: Mandatory runtime and package manager powering bidirectional **npm** integration (`bv npm`, `bv install`), dependency restoration (`node_modules/`), the HMR dev server (`bv dev`), Studio (`bv studio`), automated testing (`bv test` via Vitest), and mobile tooling (`bv capacitor`).
 - **Lazarus IDE (or Free Pascal Compiler 3.2+, Optional)**: Required only if you build native desktop apps (`bv desktop`), native **mORMot 2** servers (`bv mormot`), or compile the CLI from source (`--from-source`).
 - **[DelSafe Compiler (`delsafec`, Optional & Recommended — Experimental)](https://github.com/affonsoelias/delsafe)**: Optional compiler needed only if you create `--delsafe` apps, author `<script lang="delsafe">` / `.dels` modules, run `.test.dels` suites, or build the **Zephyr** backend (`bv zephyr`). Standard Object Pascal projects work without it.
 - **Python (v3.8+ Recommended)**: Recommended for executing cross-platform lifecycle scripts (`status.py`, `install.py`, `update.py`, `remove.py`, `pack.py`) for the developer tooling ecosystem (`bv tool`) and custom user packages (`~/.blaisevue/tools/`).
 - **Android Studio (Recommended for Mobile)**: Required for compiling native Android `.apk` / `.aab` packages (`bv capacitor build`), managing emulators, and running `bv capacitor open android`.
 
 > [!NOTE]
-> **Zero `npm install` needed to build & run:** `bv create`, `bv build`, `bv dev`, and `bv studio` work out of the box without installing `node_modules`. `pas2js` is pre-bundled per platform, while `mORMot 2`, `demo-app`, and optional test/mobile packages (`vitest` on `bv test`, `@capacitor/*` on `bv capacitor init`) are fetched automatically on demand.
+> **Node.js & npm are required:** Because BlaiseVue is integrated with **npm** (`bv npm`, `bv install`, `bv test`, and `bv capacitor`), make sure **Node.js + npm** are installed and available on your `PATH`. Run `bv install` inside any project with `package.json` dependencies to restore `node_modules/`, `lib/` libraries, and typed Pascal bindings in one command (`pas2js` is pre-bundled per platform, while `mORMot 2` and `demo-app` are fetched on demand).
 
 ### 1. Official 1-Line Installation (Prebuilt Binaries — Recommended)
 Install the prebuilt BlaiseVue CLI & SDK into `~/.blaisevue` with SHA-256 verification (zero Git or Free Pascal required):

@@ -56,7 +56,7 @@
               data-fallthrough="explicit-attrs"
               title="Clique para alternar o status via $attrs fallthrough"
               @click="toggleModuleStatus(item)"
-              ></table-cells>
+            ></table-cells>
             <td style="text-align: center;">
               <button type="button" class="btn-outline" style="padding: 4px 10px; font-size: 12px;" @click="toggleModuleStatus(item)">🔄 Alternar</button>
             </td>
@@ -82,38 +82,38 @@
       <div class="frag-css-grid">
         <stat-pills
           label="Parser HTML5 Nativo (<template>)"
-            metric="Preserva <tr>, <td>, <li>"
-                  :class="highlightClass"
-                  data-mode="auto-first-root"
-                  @click="onPillClick('Parser HTML5 <template>')"
-                    ></stat-pills>
-                  <stat-pills
-                    label="Âncoras de Comentário no DOM"
-                    metric="<!-- [bv-fragment] -->"
-                    :class="highlightClass"
-                    @click="onPillClick('Âncoras de Comentário')"
-                    ></stat-pills>
-                  <stat-pills
-                    label="Overhead de Wrappers <div> Extras"
-                      metric="0 Nós Extras (Zero-Wrapper)"
-                      :class="highlightClass"
-                      @click="onPillClick('Zero-Wrapper Overhead')"
-                      ></stat-pills>
-                  </div>
-                </div>
+          metric="Preserva <tr>, <td>, <li>"
+          :class="highlightClass"
+          data-mode="auto-first-root"
+          @click="onPillClick('Parser HTML5 <template>')"
+        ></stat-pills>
+        <stat-pills
+          label="Âncoras de Comentário no DOM"
+          metric="<!-- [bv-fragment] -->"
+          :class="highlightClass"
+          @click="onPillClick('Âncoras de Comentário')"
+        ></stat-pills>
+        <stat-pills
+          label="Overhead de Wrappers <div> Extras"
+          metric="0 Nós Extras (Zero-Wrapper)"
+          :class="highlightClass"
+          @click="onPillClick('Zero-Wrapper Overhead')"
+        ></stat-pills>
+      </div>
+    </div>
 
-                <!-- SECTION 3: LIVE DOM ANCHOR INSPECTOR -->
-                <div id="dom-inspector-panel" :class="inspectorFlash ? 'frag-inspector-card frag-inspector-flash' : 'frag-inspector-card'">
-                  <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; flex-wrap: wrap; gap: 10px;">
-                    <div>
-                      <h3 style="font-size: 16px; margin: 0; color: #38bdf8;">🔍 Inspetor de Âncoras de Fragmento no DOM Real (Leitura #{{ inspectionCount }})</h3>
-                      <p style="font-size: 12px; color: #94a3b8; margin-top: 4px;">Verifica os nós <code>Comment</code> (<code>nodeType === 8</code>) delimitadores de fragmentos ativos nesta página.</p>
-                    </div>
-                    <button type="button" class="btn-primary" style="background: #0284c7; font-size: 12px;" @click="focusAndInspectDOM">🔄 Executar Varredura DOM Agora</button>
-                  </div>
-                  <pre class="frag-dom-inspector">{{ domInspectionReport }}</pre>
-                </div>
-              </div>
+    <!-- SECTION 3: LIVE DOM ANCHOR INSPECTOR -->
+    <div id="dom-inspector-panel" :class="inspectorFlash ? 'frag-inspector-card frag-inspector-flash' : 'frag-inspector-card'">
+      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; flex-wrap: wrap; gap: 10px;">
+        <div>
+          <h3 style="font-size: 16px; margin: 0; color: #38bdf8;">🔍 Inspetor de Âncoras de Fragmento no DOM Real (Leitura #{{ inspectionCount }})</h3>
+          <p style="font-size: 12px; color: #94a3b8; margin-top: 4px;">Verifica os nós <code>Comment</code> (<code>nodeType === 8</code>) delimitadores de fragmentos ativos nesta página.</p>
+        </div>
+        <button type="button" class="btn-primary" style="background: #0284c7; font-size: 12px;" @click="focusAndInspectDOM">🔄 Executar Varredura DOM Agora</button>
+      </div>
+      <pre class="frag-dom-inspector">{{ domInspectionReport }}</pre>
+    </div>
+  </div>
 </template>
 
 <script>
@@ -130,10 +130,10 @@
   created:
     begin
       this['modules'] := JsonParse('[' +
-      '{"code":"FRAG-01","name":"HTML5 <template> Native Parser","status":"Ativo ✅"},' +
-      '{"code":"FRAG-02","name":"Comment Anchors [bv-fragment]","status":"Ativo ✅"},' +
-      '{"code":"FRAG-03","name":"Reactive $attrs & b-bind Fallthrough","status":"Ativo ✅"},' +
-      '{"code":"FRAG-04","name":"HMR Live Patching Multi-Root","status":"Pronto 🚀"}' +
+        '{"code":"FRAG-01","name":"HTML5 <template> Native Parser","status":"Ativo ✅"},' +
+        '{"code":"FRAG-02","name":"Comment Anchors [bv-fragment]","status":"Ativo ✅"},' +
+        '{"code":"FRAG-03","name":"Reactive $attrs & b-bind Fallthrough","status":"Ativo ✅"},' +
+        '{"code":"FRAG-04","name":"HMR Live Patching Multi-Root","status":"Pronto 🚀"}' +
       ']');
     end;
 
@@ -145,16 +145,16 @@
   methods:
     procedure toggleModuleStatus(item: JSValue);
     var
-    cur, codeStr: string;
+      cur, codeStr: string;
     begin
       cur := GetFieldStr(item, 'status');
       codeStr := GetFieldStr(item, 'code');
       if cur = 'Ativo ✅' then
-      TJSObject(item)['status'] := 'Em Revisão ⚡'
+        TJSObject(item)['status'] := 'Em Revisão ⚡'
       else if cur = 'Em Revisão ⚡' then
-      TJSObject(item)['status'] := 'Pronto 🚀'
+        TJSObject(item)['status'] := 'Pronto 🚀'
       else
-      TJSObject(item)['status'] := 'Ativo ✅';
+        TJSObject(item)['status'] := 'Ativo ✅';
 
       this.lastAction := 'Evento @click recebido via b-bind="$attrs" na 3ª célula <td> do módulo ' + codeStr + '!';
       this.inspectFragmentDOM();
@@ -162,18 +162,18 @@
 
     procedure addModuleRow;
     var
-    arr: TJSArray;
-    newObj: TJSObject;
-    n: Integer;
-    codeStr: string;
+      arr: TJSArray;
+      newObj: TJSObject;
+      n: Integer;
+      codeStr: string;
     begin
       arr := TJSArray(this['modules']);
       n := this.nextId;
       this.nextId += 1;
       if n < 10 then
-      codeStr := 'FRAG-0' + IntToStr(n)
+        codeStr := 'FRAG-0' + IntToStr(n)
       else
-      codeStr := 'FRAG-' + IntToStr(n);
+        codeStr := 'FRAG-' + IntToStr(n);
 
       newObj := TJSObject.new;
       newObj['code'] := codeStr;
@@ -187,32 +187,32 @@
 
     procedure removeLastRow;
     var
-    arr: TJSArray;
+      arr: TJSArray;
     begin
       arr := TJSArray(this['modules']);
       if (arr <> nil) and (arr.Length > 1) then
-    begin
-      arr.pop;
-      this.lastAction := 'Último fragmento <table-cells> desmontado (3 nós <td> + âncoras removidos do DOM).';
-      this.inspectFragmentDOM();
-    end;
+      begin
+        arr.pop;
+        this.lastAction := 'Último fragmento <table-cells> desmontado (3 nós <td> + âncoras removidos do DOM).';
+        this.inspectFragmentDOM();
+      end;
     end;
 
     procedure toggleHighlightAttrs;
     begin
       if this.highlightActive then
-    begin
-      this.highlightActive := False;
-      this.highlightClass := '';
-      this.lastAction := 'Fallthrough automático ($attrs.class) desativado nos fragmentos <stat-pills>.';
-    end
-    else
-    begin
-      this.highlightActive := True;
-      this.highlightClass := 'frag-highlight-root';
-      this.lastAction := 'Fallthrough automático ($attrs.class = "frag-highlight-root") aplicado ao 1º nó raiz de cada <stat-pills>!';
-    end;
-    this.inspectFragmentDOM();
+      begin
+        this.highlightActive := False;
+        this.highlightClass := '';
+        this.lastAction := 'Fallthrough automático ($attrs.class) desativado nos fragmentos <stat-pills>.';
+      end
+      else
+      begin
+        this.highlightActive := True;
+        this.highlightClass := 'frag-highlight-root';
+        this.lastAction := 'Fallthrough automático ($attrs.class = "frag-highlight-root") aplicado ao 1º nó raiz de cada <stat-pills>!';
+      end;
+      this.inspectFragmentDOM();
     end;
 
     procedure onPillClick(pillName: string);
@@ -228,7 +228,7 @@
 
     procedure focusAndInspectDOM;
     var
-    cnt, totalFrags: Integer;
+      cnt, totalFrags: Integer;
     begin
       this.inspectFragmentDOM();
       cnt := this.inspectionCount;
@@ -237,9 +237,9 @@
       this.inspectorFlash := True;
       ScrollToElement('dom-inspector-panel', True);
       RunAfterDelay(900, procedure
-      begin
-        this.inspectorFlash := False;
-      end);
+        begin
+          this.inspectorFlash := False;
+        end);
     end;
 </script>
 

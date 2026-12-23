@@ -111,7 +111,7 @@
 </template>
 
 <script>
-    {
+  {
     I18nLabView.bv - Internationalization Laboratory
     -------------------------------------------------------------------------
     Showcases reactive BVI18n features, dynamic language switching,
@@ -127,7 +127,7 @@
   computed:
     function interpolatedGreeting: string;
     var
-    p: TJSObject;
+      p: TJSObject;
     begin
       p := TJSObject.new;
       p['name'] := this.userName;

@@ -95,8 +95,8 @@
   methods:
     procedure loadSalesPreset;
     var
-    mockJson: string;
-    rep: JSValue;
+      mockJson: string;
+      rep: JSValue;
     begin
       this.activePreset := 'sales';
       mockJson := '[' +
@@ -114,12 +114,12 @@
       ReportSetHeader(rep, 'Finance Department | Currency: USD ($) | Automated TBVDataSet Stream', 'Confidential — BlaiseReports Native Vector PDF Engine');
       ReportSetPageLayout(rep, 'a4');
       ReportSetColumns(rep, [
-      'id:Invoice #:integer:center:75',
-      'customer:Corporate Account:string:left:190',
-      'segment:Business Unit:string:left:140',
-      'status:Status:string:center:85',
-      'total:Total Amount:currency:right:115'
-      ]);
+        'id:Invoice #:integer:center:75',
+        'customer:Corporate Account:string:left:190',
+        'segment:Business Unit:string:left:140',
+        'status:Status:string:center:85',
+        'total:Total Amount:currency:right:115'
+        ]);
       ReportAddSummary(rep, 'Gross Total Revenue', 'total', 'sum', 'currency');
       ReportAddSummary(rep, 'Average Deal Size', 'total', 'avg', 'currency');
       ReportAddSummary(rep, 'Largest Contract', 'total', 'max', 'currency');
@@ -132,8 +132,8 @@
 
     procedure loadPosReceiptPreset;
     var
-    mockJson: string;
-    rep: JSValue;
+      mockJson: string;
+      rep: JSValue;
     begin
       this.activePreset := 'pos';
       mockJson := '[' +
@@ -150,9 +150,9 @@
       ReportSetHeader(rep, 'Tax ID: 12-3456789 | Thermal 80mm Roll', 'Thank you for your business!');
       ReportSetPageLayout(rep, 'thermal-80mm');
       ReportSetColumns(rep, [
-      'customer:Item / Description:string:left:140',
-      'total:Subtotal:currency:right:70'
-      ]);
+        'customer:Item / Description:string:left:140',
+        'total:Subtotal:currency:right:70'
+        ]);
       ReportAddSummary(rep, 'TOTAL DUE', 'total', 'sum', 'currency');
       ReportAddSummary(rep, 'ITEM COUNT', 'id', 'count', 'integer');
 
@@ -163,8 +163,8 @@
 
     procedure loadInventoryPreset;
     var
-    mockJson: string;
-    rep: JSValue;
+      mockJson: string;
+      rep: JSValue;
     begin
       this.activePreset := 'inventory';
       mockJson := '[' +
@@ -181,12 +181,12 @@
       ReportSetHeader(rep, 'Central Warehouse | Quarterly Audit', 'Authorized Auditor Signature');
       ReportSetPageLayout(rep, 'a4-landscape');
       ReportSetColumns(rep, [
-      'id:Asset Tag:integer:center:80',
-      'customer:Equipment / Asset:string:left:220',
-      'segment:Sector:string:left:120',
-      'status:Condition:string:center:100',
-      'total:Book Value:currency:right:120'
-      ]);
+        'id:Asset Tag:integer:center:80',
+        'customer:Equipment / Asset:string:left:220',
+        'segment:Sector:string:left:120',
+        'status:Condition:string:center:100',
+        'total:Book Value:currency:right:120'
+        ]);
       ReportAddSummary(rep, 'Total Inventory Value', 'total', 'sum', 'currency');
       ReportAddSummary(rep, 'Average Asset Value', 'total', 'avg', 'currency');
 
@@ -197,7 +197,7 @@
 
     procedure addSampleInvoice;
     var
-    newId: integer;
+      newId: integer;
     begin
       newId := this.nextInvoiceId;
       this.nextInvoiceId += 1;

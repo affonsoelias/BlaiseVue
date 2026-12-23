@@ -12,17 +12,18 @@ Before installing BlaiseVue, ensure the following core tools are installed on yo
    - Mandatory for cloning the repository, downloading selective delta updates from GitHub via `bv self-update`, and managing framework branches (`main` vs `develop`) via `bv channel`.
    - Download: [https://git-scm.com](https://git-scm.com) (ensure `git` is added to your system `PATH`).
 
-2. **Lazarus IDE / Free Pascal Compiler (FPC 3.2.2+)** *(Required for backend & CLI compilation)*:
+2. **Lazarus IDE / Free Pascal Compiler (FPC 3.2.2+)** *(Optional for SPA binary installs; Required for mORMot 2, Desktop & `--from-source`)*:
    - The primary compiler and IDE for Object Pascal development.
-   - Required to compile native mORMot 2 backend servers (`server/`), desktop applications (`desktop/`), and the BlaiseVue CLI (`bv` / `bv.exe`).
+   - Required to compile native **mORMot 2** backend servers (`server-mormot/`), native desktop applications (`desktop/`), or the BlaiseVue CLI from source (`build.ps1` / `build.sh`). Standard SPAs can use the 1-line binary installer without installing FPC.
    - Download: [https://www.lazarus-ide.org](https://www.lazarus-ide.org) or [https://www.freepascal.org](https://www.freepascal.org).
 
-3. **Node.js (v18+ LTS) & npm** *(Required for Dev Server & Tests)*:
+3. **Node.js (v18+ LTS) & npm** *(Required — Core Integration)*:
+   - Required by BlaiseVue's bidirectional **npm integration** (`bv npm install`, `bv npm build`, `bv install`) to install JS/TS and hybrid Pascal/DelSafe packages into `node_modules/` and generate `.d.ts` bindings.
    - Powers the development server with live Hot Module Replacement (HMR) on port `8080` & WebSocket `8081` (`bv dev`).
    - Serves local production previews (`bv preview`) and interactive component documentation (`bv doc --serve`).
    - Runs the automated test suite (`bv test` via Vitest).
    - Manages mobile dependencies and synchronization (`bv capacitor init`, `bv capacitor sync`, alias `bv mobile`).
-   - Download: [https://nodejs.org](https://nodejs.org) (LTS version recommended; must be on your system `PATH`).
+   - Download: [https://nodejs.org](https://nodejs.org) (LTS version recommended; both `node` and `npm` must be on your system `PATH`).
 
 4. **Python (v3.8+)** *(Recommended for Developer Tool Packages)*:
    - Recommended for executing cross-platform lifecycle scripts (`install.py`, `remove.py`, `status.py`, `pack.py`) for built-in and user-created development tools (`bv tool`).
@@ -38,6 +39,22 @@ Before installing BlaiseVue, ensure the following core tools are installed on yo
 6. **Docker CLI** *(Optional for Micro-Containers)*:
    - Used for scaffolding and building lightweight sub-20MB Alpine Linux production micro-containers (`bv mormot docker`).
    - Download: [https://www.docker.com](https://www.docker.com).
+
+### Optional Toolchain Extensions (DelSafe, Browser Wasm, Edge WASI & Zephyr)
+
+Standard Object Pascal BlaiseVue apps (`bv create`, `bv dev`, `bv build`, `bv npm`, `bv mormot`, `bv desktop`) do **not** require MSYS2, Clang, or `delsafec`. Install the extras below only if you use those features:
+
+- **[DelSafe (`delsafec`)](https://github.com/affonsoelias/DelSafe)** *(Optional)*: Required only for `--delsafe` apps, `<script lang="delsafe">`, `.test.dels` tests, browser `.wasm` (`target="wasm"`), and the `bv zephyr` backend.
+- **MSYS2 UCRT64 with GCC, Clang & Native C Libs (Windows)** *(Optional — DelSafe C99, Browser Wasm & Zephyr)*:
+  - **GCC** (`mingw-w64-ucrt-x86_64-gcc`) compiles `.test.dels` suites and `bv zephyr build` (default `--target=c`).
+  - **Clang + LLD** (`mingw-w64-ucrt-x86_64-clang`, `mingw-w64-ucrt-x86_64-lld`) compiles `<script lang="delsafe" target="wasm">` components to browser `.wasm` via `delsafec emit wasm` (`--target=wasm32`).
+  - **SQLite3, OpenSSL & PostgreSQL** (`mingw-w64-ucrt-x86_64-pkgconf`, `mingw-w64-ucrt-x86_64-sqlite3`, `mingw-w64-ucrt-x86_64-openssl`, `mingw-w64-ucrt-x86_64-postgresql`) power Zephyr ORM, cryptography, TLS client, and auth modules:
+    ```bash
+    # Run inside MSYS2 UCRT64 terminal (then add C:\msys64\ucrt64\bin to PATH):
+    pacman -S --needed mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-clang mingw-w64-ucrt-x86_64-lld mingw-w64-ucrt-x86_64-pkgconf mingw-w64-ucrt-x86_64-sqlite3 mingw-w64-ucrt-x86_64-openssl mingw-w64-ucrt-x86_64-postgresql
+    ```
+  - On **Linux**, install `gcc clang lld pkg-config libsqlite3-dev libssl-dev libpq-dev`; on **macOS**, install `llvm lld pkg-config sqlite openssl@3 libpq` via Homebrew. See [59. DelSafe & Zephyr](59-delsafe-integration-and-zephyr-backend.md) and [30. WebAssembly Acceleration](30-wasm-acceleration.md).
+- **FPC `wasm32-wasi` (`ppcrosswasm32`)** *(Optional — BlaiseEdge WASI)*: Only needed for strict `bv edge build --strict-wasm` targeting `dist/edge/server.wasm` (installable via `fpcupdeluxe`); otherwise `bv edge build` falls back to native FPC automatically. See [62. Serverless Edge Computing](62-serverless-edge-blaiseedge.md).
 
 > [!NOTE]
 > **Pas2JS & mORMot 2 are pre-bundled!**  
@@ -136,10 +153,11 @@ bv dev
 ```bash
 bv create my-app
 cd my-app
+bv install    # Restores npm dependencies, blaisevue.libraries & bindings (or run `bv npm install <pkg>` anytime)
 bv dev
 ```
 
-Clean applications start **immediately with zero `npm install` needed** (`bv dev` and `bv build` use the bundled `bv` + `pas2js` toolchain and Node.js built-in HTTP/WebSocket servers). `npm` is only used automatically on demand when you run `bv test`, or explicitly when you add third-party packages via `bv npm install <pkg>` / `bv capacitor init`.
+Node.js and **npm** are required in your environment (`node` + `npm` on `PATH`) because BlaiseVue projects use `package.json` and `bv npm` / `bv install` as first-class dependency management alongside `bv test` and `bv capacitor`. (`bv dev` and `bv build` compile via the bundled `bv` + `pas2js` toolchain.)
 
 `bv create my-app` sets up a lean, production-ready workspace:
 * Reactive frontend SPA in `src/` (`app.bv`, `views/`, `components/`, `services/uFormatters.pas`).

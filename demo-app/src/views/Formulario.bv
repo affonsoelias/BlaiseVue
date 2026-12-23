@@ -103,30 +103,30 @@
 
     procedure mudarHeaderRef;
     var
-    refs, header: TJSObject;
+      refs, header: TJSObject;
     begin
       refs := TJSObject(this['$refs']);
       if Assigned(refs) then
-    begin
-      header := TJSObject(refs['headerComp']);
-      if Assigned(header) then
-      header['title'] := 'Título alterado via $refs!';
-    end;
+      begin
+        header := TJSObject(refs['headerComp']);
+        if Assigned(header) then
+          header['title'] := 'Título alterado via $refs!';
+      end;
     end;
 
     procedure enviar;
     var
-    valido: Boolean;
+      valido: Boolean;
     begin
       valido := ValidateForm(this);
       if valido then
-    begin
-      this.msgSucesso := '🎉 Parabéns ' + this.nome + '! Formulário validado com sucesso.';
-    end
-    else
-    begin
-      this.msgSucesso := '';
-    end;
+      begin
+        this.msgSucesso := '🎉 Parabéns ' + this.nome + '! Formulário validado com sucesso.';
+      end
+      else
+      begin
+        this.msgSucesso := '';
+      end;
     end;
 
     procedure preencher;

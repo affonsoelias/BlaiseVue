@@ -247,6 +247,123 @@ adb exec-out screencap -p > screen_mobile_test.png
 
 ---
 
+## 🧠 Combining `Pas2JS` + `WebAssembly` + `@capacitor/*` (Complete Guide)
+
+Inside a BlaiseVue mobile app, you do **not** need Android NDK, Swift, or Free Pascal mobile cross-compilers to get fast computation and native hardware access. Every APK and IPA runs cleanly in **3 cooperating layers**:
+
+```text
+┌──────────────────────────────────────────────────────────────────────┐
+│  1. UI & App Logic (.bv / .pas -> Pas2JS JavaScript inside WebView)  │
+│     • Reactive state, routing, forms, BlaiseUI components            │
+└───────────────┬──────────────────────────────────┬───────────────────┘
+                │                                  │
+                ▼                                  ▼
+┌───────────────────────────────┐  ┌───────────────────────────────────┐
+│  2. Heavy Compute Offline     │  │  3. Native Device Features        │
+│     (<script lang="delsafe"   │  │     (@capacitor/* npm plugins)    │
+│      target="wasm">)          │  │                                   │
+│  • Compiled via Clang wasm32  │  │  • Camera, GPS, Filesystem, Push  │
+│  • Bundled in dist/wasm/*.wasm│  │  • Biometrics, Share, Bluetooth   │
+│  • Runs natively in Android   │  │  • Offline SQLite                 │
+│    Chrome WebView & iOS WKWebView│    (@capacitor-community/sqlite)  │
+└───────────────────────────────┘  └───────────────────────────────────┘
+```
+
+### Step 1: Install Native Device Plugins via `bv npm install`
+Use Capacitor's official ecosystem directly from your BlaiseVue project root:
+
+```bash
+# Examples of official & community Capacitor plugins:
+bv npm install @capacitor/camera
+bv npm install @capacitor/geolocation
+bv npm install @capacitor/filesystem
+bv npm install @capacitor-community/sqlite
+
+# Sync plugins into mobile/android and mobile/ios:
+bv capacitor sync all
+```
+
+### Step 2: Use Native Hardware + Wasm Together in `.bv` Components
+Keep **pure heavy calculations** in a `<script lang="delsafe" target="wasm">` component and keep **UI state + Capacitor hardware calls** in an Object Pascal (`Pas2JS`) view:
+
+1. **Compute module (`src/components/MobileMathWasm.bv`)** — compiled to `.blaisevue/wasm/MobileMathWasm.wasm` → `dist/wasm/MobileMathWasm.wasm` and auto-loaded on mount via `TBVWasm.LoadFromUrl`:
+
+```html
+<template>
+  <span class="wasm-badge">Wasm Score: <strong>{{ calcScore(seed) }}</strong></span>
+</template>
+
+<script lang="delsafe" target="wasm">
+  props:
+    seed: integer = 42;
+
+  methods:
+    // Pure numeric function compiled to native wasm32 (freestanding -nostdlib)
+    function calcScore(seed: Int32) return Int32 is
+    var
+      i, acc: Int32;
+    begin
+      acc := 0;
+      i := 1;
+      while i <= 1000 do
+        acc := acc + ((seed * i) mod 97);
+        i := i + 1;
+      end while;
+      return acc;
+    end calcScore;
+</script>
+```
+
+2. **Mobile UI + Native Hardware (`src/views/MobileDeviceView.bv`)** — Object Pascal (`Pas2JS`) manages reactive state, calls Capacitor plugins (Camera, GPS, SQLite, Filesystem), and passes values into Wasm:
+
+```html
+<template>
+  <bv-container fluid="true">
+    <bv-card title="Mobile Native + Wasm">
+      <p><mobile-math-wasm :seed="sampleValue"></mobile-math-wasm></p>
+      <p>GPS Status: {{ gpsText }}</p>
+      <bv-button variant="primary" @click="readGps">📍 Read Device GPS</bv-button>
+    </bv-card>
+  </bv-container>
+</template>
+
+<script>
+  data:
+    sampleValue: integer = 42;
+    gpsText: string = 'Waiting...';
+
+  methods:
+    procedure readGps;
+    begin
+      // Calls Capacitor plugin registered on window.Capacitor.Plugins
+      asm
+        if (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.Geolocation) {
+          var self = this;
+          window.Capacitor.Plugins.Geolocation.getCurrentPosition().then(function(pos) {
+            self.gpsText = pos.coords.latitude.toFixed(5) + ', ' + pos.coords.longitude.toFixed(5);
+          }).catch(function(err) {
+            self.gpsText = 'GPS error: ' + err.message;
+          });
+        } else {
+          this.gpsText = 'Geolocation plugin not installed (run: bv npm install @capacitor/geolocation)';
+        }
+      end;
+    end;
+</script>
+```
+
+> [!TIP]
+> **What about "offline local backend" on mobile?**
+> Do **not** try to embed a TCP HTTP server inside an APK/IPA. Instead:
+> - Persist local relational data with `@capacitor-community/sqlite` (or `@capacitor/preferences` / IndexedDB).
+> - Run heavy business rules / sync math in `.wasm` (optionally inside a Web Worker so scrolling never stutters).
+> - When online, sync with your **Zephyr** or **mORMot 2** server using `$api`, `$rpc`, or `$ws` (see [45. Offline Dataset & Delta Sync](45-offline-dataset-delta-sync.md)).
+> - **Remember:** Remember Android permissions in `mobile/android/app/src/main/AndroidManifest.xml` (e.g., `CAMERA`, `ACCESS_FINE_LOCATION`) and iOS usage descriptions in `Info.plist` when adding hardware plugins, then run `bv capacitor sync`.
+
+See **[30. WebAssembly Acceleration Engine](30-wasm-acceleration.md)** for full details on how `target="wasm"` works across Web, Mobile, Desktop, and Server.
+
+---
+
 ## 🛡️ Zero-Config Resilient Mobile Architecture
 
 BlaiseVue 4.4 incorporates a comprehensive **Self-Healing Gradle** and device orchestration system:

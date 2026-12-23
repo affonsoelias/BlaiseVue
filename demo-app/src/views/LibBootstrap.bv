@@ -213,7 +213,7 @@
 </template>
 
 <script uses="BVRouting">
-    {
+  {
     LibBootstrap.bv - BlaiseUI Component Gallery
     -------------------------------------------------------------------------
     Comprehensive showcase of official BlaiseUI Bootstrap 5 components:
@@ -238,10 +238,10 @@
 
   created:
     var
-    items: TJSArray;
-    q1, q2, q3: TJSObject;
-    opts: TJSArray;
-    o1, o2, o3: TJSObject;
+      items: TJSArray;
+      q1, q2, q3: TJSObject;
+      opts: TJSArray;
+      o1, o2, o3: TJSObject;
     begin
       items := NewArray;
       q1 := NewObject; q1['id'] := 'q1'; q1['title'] := 'How does Shared State work?'; q1['content'] := 'BlaiseVue uses B-Store for centralized reactive state management in Pascal.';

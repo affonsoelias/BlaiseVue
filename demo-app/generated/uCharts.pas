@@ -156,8 +156,8 @@ begin
   m['initCharts'] := procedure(_this: TJSObject)
 
     var
-    BarModel, LineModel, PieModel, DoughnutModel, RadarModel: TBVChartData;
-    OptsModel, PieOptsModel: TBVChartOptions;
+      BarModel, LineModel, PieModel, DoughnutModel, RadarModel: TBVChartData;
+      OptsModel, PieOptsModel: TBVChartOptions;
     begin
       // 1. Chart Options
       OptsModel := TBVChartOptions.Create;
@@ -214,7 +214,7 @@ begin
   m['toggleDarkMode'] := procedure(_this: TJSObject)
 
     var
-    NewDark: Boolean;
+      NewDark: Boolean;
     begin
       NewDark := not TComponentThis(_this).isDarkMode;
       TComponentThis(_this).isDarkMode := NewDark;
@@ -223,131 +223,131 @@ begin
       _this['chartOptions'] := ObjectAssign(NewObject, _this['chartOptions']);
       _this['pieOptions'] := ObjectAssign(NewObject, _this['pieOptions']);
       if NewDark then
-      TComponentThis(_this).clickedPointInfo := 'Dark mode activated for charts!'
+        TComponentThis(_this).clickedPointInfo := 'Dark mode activated for charts!'
       else
-      TComponentThis(_this).clickedPointInfo := 'Light mode activated for charts!';
+        TComponentThis(_this).clickedPointInfo := 'Light mode activated for charts!';
     end;
     
   m['randomizeData'] := procedure(_this: TJSObject)
 
     var
-    NewData: TJSArray;
-    i, Val: Integer;
-    Datasets: TJSArray;
-    Ds0: TJSObject;
+      NewData: TJSArray;
+      i, Val: Integer;
+      Datasets: TJSArray;
+      Ds0: TJSObject;
     begin
       NewData := TJSArray.new;
       for i := 0 to 5 do
-    begin
-      Val := 10000 + Random(35000);
-      NewData.push(Val);
-    end;
-    if _this['barData'] <> nil then
-    begin
-      Datasets := TJSArray(TJSObject(_this['barData'])['datasets']);
-      if (Datasets <> nil) and (Datasets.Length > 0) then
-    begin
-      Ds0 := TJSObject(Datasets[0]);
-      Ds0['data'] := NewData;
-      _this['barData'] := ObjectAssign(NewObject, _this['barData']);
-    end;
-    end;
-    TComponentThis(_this).clickedPointInfo := 'Dataset values randomized!';
+      begin
+        Val := 10000 + Random(35000);
+        NewData.push(Val);
+      end;
+      if _this['barData'] <> nil then
+      begin
+        Datasets := TJSArray(TJSObject(_this['barData'])['datasets']);
+        if (Datasets <> nil) and (Datasets.Length > 0) then
+        begin
+          Ds0 := TJSObject(Datasets[0]);
+          Ds0['data'] := NewData;
+          _this['barData'] := ObjectAssign(NewObject, _this['barData']);
+        end;
+      end;
+      TComponentThis(_this).clickedPointInfo := 'Dataset values randomized!';
     end;
     
   m['togglePalette'] := procedure(_this: TJSObject)
 
     var
-    Pal, PalBorder: TJSArray;
-    Cur: string;
-    Datasets: TJSArray;
+      Pal, PalBorder: TJSArray;
+      Cur: string;
+      Datasets: TJSArray;
     begin
       Cur := TComponentThis(_this).currentPalette;
       if Cur = 'Emerald' then
-      TComponentThis(_this).currentPalette := 'Sunset'
+        TComponentThis(_this).currentPalette := 'Sunset'
       else if Cur = 'Sunset' then
-      TComponentThis(_this).currentPalette := 'Cyberpunk'
+        TComponentThis(_this).currentPalette := 'Cyberpunk'
       else if Cur = 'Cyberpunk' then
-      TComponentThis(_this).currentPalette := 'Neon'
+        TComponentThis(_this).currentPalette := 'Neon'
       else
-      TComponentThis(_this).currentPalette := 'Emerald';
+        TComponentThis(_this).currentPalette := 'Emerald';
       Pal := TBVChartPalette.GetPalette(TComponentThis(_this).currentPalette, 0.65);
       PalBorder := TBVChartPalette.GetPalette(TComponentThis(_this).currentPalette, 1.0);
       // 1. Bar Data (Universal <bv-chart> and <bv-bar-chart>)
       if _this['barData'] <> nil then
-    begin
-      Datasets := TJSArray(TJSObject(_this['barData'])['datasets']);
-      if (Datasets <> nil) and (Datasets.Length > 0) then
-    begin
-      TJSObject(Datasets[0])['backgroundColor'] := Pal[0];
-      TJSObject(Datasets[0])['borderColor'] := PalBorder[0];
-      if Datasets.Length > 1 then
-    begin
-      TJSObject(Datasets[1])['backgroundColor'] := Pal[1];
-      TJSObject(Datasets[1])['borderColor'] := PalBorder[1];
-    end;
-    _this['barData'] := ObjectAssign(NewObject, _this['barData']);
-    end;
-    end;
-    // 2. Line Data
-    if _this['lineData'] <> nil then
-    begin
-      Datasets := TJSArray(TJSObject(_this['lineData'])['datasets']);
-      if (Datasets <> nil) and (Datasets.Length > 0) then
-    begin
-      TJSObject(Datasets[0])['backgroundColor'] := Pal[2];
-      TJSObject(Datasets[0])['borderColor'] := PalBorder[2];
-      _this['lineData'] := ObjectAssign(NewObject, _this['lineData']);
-    end;
-    end;
-    // 3. Pie Data
-    if _this['pieData'] <> nil then
-    begin
-      Datasets := TJSArray(TJSObject(_this['pieData'])['datasets']);
-      if (Datasets <> nil) and (Datasets.Length > 0) then
-    begin
-      TJSObject(Datasets[0])['backgroundColor'] := Pal;
-      TJSObject(Datasets[0])['borderColor'] := PalBorder;
-      _this['pieData'] := ObjectAssign(NewObject, _this['pieData']);
-    end;
-    end;
-    // 4. Doughnut Data
-    if _this['doughnutData'] <> nil then
-    begin
-      Datasets := TJSArray(TJSObject(_this['doughnutData'])['datasets']);
-      if (Datasets <> nil) and (Datasets.Length > 0) then
-    begin
-      TJSObject(Datasets[0])['backgroundColor'] := Pal;
-      TJSObject(Datasets[0])['borderColor'] := PalBorder;
-      _this['doughnutData'] := ObjectAssign(NewObject, _this['doughnutData']);
-    end;
-    end;
-    // 5. Radar Data
-    if _this['radarData'] <> nil then
-    begin
-      Datasets := TJSArray(TJSObject(_this['radarData'])['datasets']);
-      if (Datasets <> nil) and (Datasets.Length > 0) then
-    begin
-      TJSObject(Datasets[0])['backgroundColor'] := Pal[0];
-      TJSObject(Datasets[0])['borderColor'] := PalBorder[0];
-      _this['radarData'] := ObjectAssign(NewObject, _this['radarData']);
-    end;
-    end;
-    TComponentThis(_this).clickedPointInfo := 'Palette updated to: ' + TComponentThis(_this).currentPalette;
+      begin
+        Datasets := TJSArray(TJSObject(_this['barData'])['datasets']);
+        if (Datasets <> nil) and (Datasets.Length > 0) then
+        begin
+          TJSObject(Datasets[0])['backgroundColor'] := Pal[0];
+          TJSObject(Datasets[0])['borderColor'] := PalBorder[0];
+          if Datasets.Length > 1 then
+          begin
+            TJSObject(Datasets[1])['backgroundColor'] := Pal[1];
+            TJSObject(Datasets[1])['borderColor'] := PalBorder[1];
+          end;
+          _this['barData'] := ObjectAssign(NewObject, _this['barData']);
+        end;
+      end;
+      // 2. Line Data
+      if _this['lineData'] <> nil then
+      begin
+        Datasets := TJSArray(TJSObject(_this['lineData'])['datasets']);
+        if (Datasets <> nil) and (Datasets.Length > 0) then
+        begin
+          TJSObject(Datasets[0])['backgroundColor'] := Pal[2];
+          TJSObject(Datasets[0])['borderColor'] := PalBorder[2];
+          _this['lineData'] := ObjectAssign(NewObject, _this['lineData']);
+        end;
+      end;
+      // 3. Pie Data
+      if _this['pieData'] <> nil then
+      begin
+        Datasets := TJSArray(TJSObject(_this['pieData'])['datasets']);
+        if (Datasets <> nil) and (Datasets.Length > 0) then
+        begin
+          TJSObject(Datasets[0])['backgroundColor'] := Pal;
+          TJSObject(Datasets[0])['borderColor'] := PalBorder;
+          _this['pieData'] := ObjectAssign(NewObject, _this['pieData']);
+        end;
+      end;
+      // 4. Doughnut Data
+      if _this['doughnutData'] <> nil then
+      begin
+        Datasets := TJSArray(TJSObject(_this['doughnutData'])['datasets']);
+        if (Datasets <> nil) and (Datasets.Length > 0) then
+        begin
+          TJSObject(Datasets[0])['backgroundColor'] := Pal;
+          TJSObject(Datasets[0])['borderColor'] := PalBorder;
+          _this['doughnutData'] := ObjectAssign(NewObject, _this['doughnutData']);
+        end;
+      end;
+      // 5. Radar Data
+      if _this['radarData'] <> nil then
+      begin
+        Datasets := TJSArray(TJSObject(_this['radarData'])['datasets']);
+        if (Datasets <> nil) and (Datasets.Length > 0) then
+        begin
+          TJSObject(Datasets[0])['backgroundColor'] := Pal[0];
+          TJSObject(Datasets[0])['borderColor'] := PalBorder[0];
+          _this['radarData'] := ObjectAssign(NewObject, _this['radarData']);
+        end;
+      end;
+      TComponentThis(_this).clickedPointInfo := 'Palette updated to: ' + TComponentThis(_this).currentPalette;
     end;
     
   m['onPointClick'] := procedure(_this: TJSObject; ev: JSValue)
 
     var
-    Lbl, Val, DsIdx: string;
+      Lbl, Val, DsIdx: string;
     begin
       if Boolean(ev) and (GetFieldStr(ev, 'label') <> '') then
-    begin
-      Lbl := GetFieldStr(ev, 'label');
-      Val := GetFieldStr(ev, 'value');
-      DsIdx := IntToStr(GetFieldInt(ev, 'datasetIndex', 0) + 1);
-      TComponentThis(_this).clickedPointInfo := 'Category: "' + Lbl + '", Value: ' + Val + ' (Series #' + DsIdx + ')';
-    end;
+      begin
+        Lbl := GetFieldStr(ev, 'label');
+        Val := GetFieldStr(ev, 'value');
+        DsIdx := IntToStr(GetFieldInt(ev, 'datasetIndex', 0) + 1);
+        TComponentThis(_this).clickedPointInfo := 'Category: "' + Lbl + '", Value: ' + Val + ' (Series #' + DsIdx + ')';
+      end;
     end;
 
   comp['methods'] := m;

@@ -29,7 +29,7 @@
         ["`", "`"]
     ],
     "indentationRules": {
-        "increaseIndentPattern": "^\\s*(begin|try|except|finally|repeat|case|type|const|var|template|script|style)\\b",
-        "decreaseIndentPattern": "^\\s*(end|until)\\b"
+        "increaseIndentPattern": "(?i)(^\\s*(begin|asm|try|except|finally|repeat|case|type|const|var|template|script|style)\\b|^\\s*(props|data|computed|watch|methods|created|mounted|updated|unmounted|beforeMount|beforeUnmount|provide|inject|routes):\\s*$|\\b(then|do|else)\\s*$)",
+        "decreaseIndentPattern": "(?i)^\\s*(end|until|except|finally)\\b"
     }
 }

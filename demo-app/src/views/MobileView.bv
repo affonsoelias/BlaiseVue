@@ -85,7 +85,7 @@
 </template>
 
 <script>
-    {
+  {
     MobileView.bv - Mobile & Universal UI Showcase
     ---------------------------------------------
     Demonstrates blaise-ui-mobile components and BlaiseIonic Pascal controllers.

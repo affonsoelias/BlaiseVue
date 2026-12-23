@@ -333,10 +333,10 @@ begin
 
   comp['created'] := procedure(_this: TJSObject)
     var
-    items: TJSArray;
-    q1, q2, q3: TJSObject;
-    opts: TJSArray;
-    o1, o2, o3: TJSObject;
+      items: TJSArray;
+      q1, q2, q3: TJSObject;
+      opts: TJSArray;
+      o1, o2, o3: TJSObject;
     begin
       asm if (!_this) _this = this; end;
 

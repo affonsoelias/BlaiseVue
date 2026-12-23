@@ -159,20 +159,20 @@ begin
   m['toggleDemos'] := procedure(_this: TJSObject)
 
     var
-    o1, o2: TJSObject;
+      o1, o2: TJSObject;
     begin
       TComponentThis(_this).showDemos := not TComponentThis(_this).showDemos;
       if TJSArray(_this['tecnologias']).length = 0 then
-    begin
-      o1 := TJSObject.new;
-      o1['nome'] := 'Object Pascal';
-      o1['tipo'] := 'Language';
-      TJSArray(_this['tecnologias']).push(o1);
-      o2 := TJSObject.new;
-      o2['nome'] := 'Proxy Reactivity';
-      o2['tipo'] := 'Core Engine';
-      TJSArray(_this['tecnologias']).push(o2);
-    end;
+      begin
+        o1 := TJSObject.new;
+        o1['nome'] := 'Object Pascal';
+        o1['tipo'] := 'Language';
+        TJSArray(_this['tecnologias']).push(o1);
+        o2 := TJSObject.new;
+        o2['nome'] := 'Proxy Reactivity';
+        o2['tipo'] := 'Core Engine';
+        TJSArray(_this['tecnologias']).push(o2);
+      end;
     end;
     { Toggle authentication state in pure Object Pascal }
     
@@ -186,7 +186,7 @@ begin
   m['addTec'] := procedure(_this: TJSObject)
 
     var
-    o: TJSObject;
+      o: TJSObject;
     begin
       o := TJSObject.new;
       o['nome'] := 'Feature ' + IntToStr(TJSArray(_this['tecnologias']).length + 1);

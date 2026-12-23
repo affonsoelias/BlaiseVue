@@ -1,6 +1,8 @@
 const vscode = require('vscode');
 const fs = require('fs');
 const path = require('path');
+const { parseBVDocumentSymbols } = require('./bvSymbols');
+const { formatBVContent } = require('./bvFormatter');
 
 /**
  * Directives & Events documentation database for Hover and Autocomplete.
@@ -457,167 +459,56 @@ const GLOBALS_DOCS = {
   }
 };
 
-/**
- * Counts net unclosed HTML tags in a template line.
- */
-function countUnclosedTags(s) {
-  let balance = 0;
-  let p = 0;
-  while (p < s.length) {
-    if (s[p] === '<' && p < s.length - 1) {
-      if (s.substr(p, 4) === '<!--') {
-        const endPos = s.indexOf('-->', p);
-        if (endPos === -1) break;
-        p = endPos + 3;
-        continue;
-      }
-
-      const tagStart = p;
-      let inQuotes = false;
-      let quoteChar = '';
-      p++;
-      while (p < s.length) {
-        if (s[p] === '"' || s[p] === "'") {
-          if (!inQuotes) { inQuotes = true; quoteChar = s[p]; }
-          else if (s[p] === quoteChar) { inQuotes = false; }
-        } else if (s[p] === '>' && !inQuotes) {
-          break;
-        }
-        p++;
-      }
-      const tag = s.substring(tagStart, p + 1);
-      const lowTag = tag.toLowerCase();
-
-      if (tag.startsWith('</')) {
-        balance--;
-      } else if (
-        tag.endsWith('/>') ||
-        lowTag.startsWith('<br') ||
-        lowTag.startsWith('<hr') ||
-        lowTag.startsWith('<img') ||
-        lowTag.startsWith('<input') ||
-        (lowTag.startsWith('<slot') && !s.toLowerCase().includes('</slot>'))
-      ) {
-        // self-closing / void
-      } else {
-        balance++;
-      }
-    }
-    p++;
-  }
-  return balance;
-}
+const BV_SYMBOL_KIND_MAP = {
+  namespace: vscode.SymbolKind.Namespace,
+  module: vscode.SymbolKind.Module,
+  property: vscode.SymbolKind.Property,
+  field: vscode.SymbolKind.Field,
+  variable: vscode.SymbolKind.Variable,
+  constant: vscode.SymbolKind.Constant,
+  function: vscode.SymbolKind.Function,
+  method: vscode.SymbolKind.Method,
+  event: vscode.SymbolKind.Event,
+  key: vscode.SymbolKind.Key,
+  struct: vscode.SymbolKind.Struct,
+  class: vscode.SymbolKind.Class
+};
 
 /**
- * Formats a BlaiseVue Single File Component (.bv) string cleanly.
+ * Converts a parsed .bv symbol descriptor recursively into a VS Code DocumentSymbol.
  */
-function formatBVContent(content) {
-  const inLines = content.split(/\r?\n/);
-  const outLines = [];
-  let section = 0; // 0=none, 1=template, 2=script, 3=style
-  let tmplIndent = 1;
-  let inMethodBody = false;
-  let styleIndent = 1;
-  let lastEmpty = false;
+function toVSCodeDocumentSymbol(sym) {
+  const startLine = Math.max(0, (sym.range && sym.range.start && sym.range.start.line) || 0);
+  const startChar = Math.max(0, (sym.range && sym.range.start && sym.range.start.character) || 0);
+  const endLine = Math.max(startLine, (sym.range && sym.range.end && sym.range.end.line) || startLine);
+  const endChar = Math.max(
+    endLine === startLine ? startChar + 1 : 0,
+    (sym.range && sym.range.end && sym.range.end.character) || 0
+  );
+  const fullRange = new vscode.Range(startLine, startChar, endLine, endChar);
 
-  for (let i = 0; i < inLines.length; i++) {
-    const raw = inLines[i];
-    const trimmed = raw.trim();
-    const lowTrim = trimmed.toLowerCase();
+  const sel = sym.selectionRange || sym.range;
+  let selStartLine = Math.max(startLine, (sel && sel.start && sel.start.line) || startLine);
+  let selStartChar = Math.max(0, (sel && sel.start && sel.start.character) || startChar);
+  if (selStartLine > endLine) selStartLine = endLine;
+  if (selStartLine === startLine && selStartChar < startChar) selStartChar = startChar;
 
-    if (trimmed === '') {
-      if (!lastEmpty && outLines.length > 0) {
-        outLines.push('');
-        lastEmpty = true;
-      }
-      continue;
-    }
-    lastEmpty = false;
+  let selEndLine = Math.max(selStartLine, (sel && sel.end && sel.end.line) || selStartLine);
+  if (selEndLine > endLine) selEndLine = endLine;
+  let selEndChar = Math.max(
+    selEndLine === selStartLine ? selStartChar + 1 : 0,
+    (sel && sel.end && sel.end.character) || selStartChar + 1
+  );
+  if (selEndLine === endLine && selEndChar > endChar) selEndChar = endChar;
+  if (selEndLine === selStartLine && selEndChar < selStartChar) selStartChar = selEndChar;
 
-    if (lowTrim.startsWith('<template')) {
-      section = 1;
-      tmplIndent = 1;
-      outLines.push(trimmed);
-    } else if (lowTrim.startsWith('</template>')) {
-      section = 0;
-      outLines.push('</template>');
-      outLines.push('');
-      lastEmpty = true;
-    } else if (lowTrim.startsWith('<script')) {
-      section = 2;
-      inMethodBody = false;
-      outLines.push(trimmed);
-    } else if (lowTrim.startsWith('</script>')) {
-      section = 0;
-      outLines.push('</script>');
-      outLines.push('');
-      lastEmpty = true;
-    } else if (lowTrim.startsWith('<style')) {
-      section = 3;
-      styleIndent = 1;
-      outLines.push(trimmed);
-    } else if (lowTrim.startsWith('</style>')) {
-      section = 0;
-      outLines.push('</style>');
-    } else {
-      switch (section) {
-        case 1: { // Template
-          if (trimmed.startsWith('</')) {
-            if (tmplIndent > 1) tmplIndent--;
-            outLines.push('  '.repeat(tmplIndent) + trimmed);
-          } else {
-            outLines.push('  '.repeat(tmplIndent) + trimmed);
-            tmplIndent += countUnclosedTags(trimmed);
-            if (tmplIndent < 1) tmplIndent = 1;
-          }
-          break;
-        }
-        case 2: { // Script
-          if (
-            ['props:', 'data:', 'computed:', 'watch:', 'methods:', 'created:', 'mounted:', 'updated:', 'unmounted:', 'provide:', 'inject:', 'routes:'].includes(lowTrim)
-          ) {
-            inMethodBody = false;
-            outLines.push('  ' + trimmed);
-          } else if (lowTrim.startsWith('procedure ') || lowTrim.startsWith('function ')) {
-            inMethodBody = false;
-            outLines.push('    ' + trimmed);
-          } else if (lowTrim === 'var' || lowTrim === 'const') {
-            inMethodBody = false;
-            outLines.push('    ' + trimmed);
-          } else if (lowTrim === 'begin') {
-            outLines.push('    begin');
-            inMethodBody = true;
-          } else if (lowTrim === 'end;' || lowTrim === 'end') {
-            inMethodBody = false;
-            outLines.push('    ' + trimmed);
-          } else if (inMethodBody) {
-            outLines.push('      ' + trimmed);
-          } else {
-            outLines.push('    ' + trimmed);
-          }
-          break;
-        }
-        case 3: { // Style
-          if (trimmed.includes('{') && trimmed.includes('}')) {
-            outLines.push('  ' + trimmed);
-          } else if (trimmed.includes('{')) {
-            outLines.push('  ' + trimmed);
-            styleIndent = 2;
-          } else if (trimmed.startsWith('}')) {
-            outLines.push('  }');
-            styleIndent = 1;
-          } else {
-            outLines.push('  '.repeat(styleIndent) + trimmed);
-          }
-          break;
-        }
-        default:
-          outLines.push(trimmed);
-      }
-    }
+  const selRange = new vscode.Range(selStartLine, selStartChar, selEndLine, selEndChar);
+  const kind = BV_SYMBOL_KIND_MAP[sym.kind] !== undefined ? BV_SYMBOL_KIND_MAP[sym.kind] : vscode.SymbolKind.Variable;
+  const ds = new vscode.DocumentSymbol(sym.name || '<anonymous>', sym.detail || '', kind, fullRange, selRange);
+  if (Array.isArray(sym.children) && sym.children.length > 0) {
+    ds.children = sym.children.map(toVSCodeDocumentSymbol);
   }
-
-  return outLines.join('\n') + '\n';
+  return ds;
 }
 
 /**
@@ -742,6 +633,14 @@ function activate(context) {
     }
   });
 
+  // 3b. Outline / Breadcrumbs / Go-to-Symbol Provider (.bv)
+  const documentSymbolProvider = vscode.languages.registerDocumentSymbolProvider('blaisevue', {
+    provideDocumentSymbols(document) {
+      const parsed = parseBVDocumentSymbols(document.getText());
+      return parsed.map(toVSCodeDocumentSymbol);
+    }
+  });
+
   // 4. Command: blaisevue.format
   const cmdFormat = vscode.commands.registerCommand('blaisevue.format', async () => {
     const editor = vscode.window.activeTextEditor;
@@ -849,6 +748,7 @@ function activate(context) {
     hoverProvider,
     completionProvider,
     formattingProvider,
+    documentSymbolProvider,
     cmdFormat,
     cmdDev,
     cmdBuild,
@@ -878,5 +778,6 @@ function deactivate() {}
 module.exports = {
   activate,
   deactivate,
-  formatBVContent
+  formatBVContent,
+  parseBVDocumentSymbols
 };
