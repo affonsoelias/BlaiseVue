@@ -19,7 +19,7 @@ $$\text{MAJOR} \,.\, \text{MINOR} \,.\, \text{PATCH} \quad (\text{e.g., } \mathb
 ```
 
 > [!NOTE]
-> **First Official Pre-Release (`v0.1.0`):** BlaiseVue is in the public **`v0.1.x`** pre-release series and will **continue in `v0.1.x`** throughout upcoming roadmap phases without a scheduled `v1.0.0` date yet. End-users install prebuilt binaries via `install.ps1` / `install.sh` and update directly from GitHub Releases using `bv self-update` (zero Git or Free Pascal compiler required for core CLI/SPA builds).
+> **Active Pre-Release Series (`v0.2.x`):** Following the initial `v0.1.0` pre-release, BlaiseVue is currently in the public **`v0.2.x`** series and will continue iterating across `v0.2.x` without a scheduled `v1.0.0` date yet. End-users install prebuilt binaries via `install.ps1` / `install.sh` and update directly from GitHub Releases using `bv self-update` (zero Git or Free Pascal compiler required for core CLI/SPA builds).
 
 ### 1. 🏛️ Major Version (Eras & Architectural Leaps)
 Incremented when fundamental architectural evolutions occur or when breaking API changes are introduced across the framework runtime, compiler pipeline, or core interfaces (`0.x` represents public pre-release development prior to `1.0.0`).
@@ -27,7 +27,7 @@ Incremented when fundamental architectural evolutions occur or when breaking API
 ### 2. ✨ Minor Version (New Features & Capabilities)
 Incremented when new backward-compatible features, directives, components, CLI commands, or platform capabilities are introduced:
 
-- During the **`0.1.x`** pre-release series, minor and patch iterations deliver new subsystems and refinements as the platform matures.
+- During the **`0.2.x`** pre-release series, minor and patch iterations deliver new subsystems, stabilization, and refinements as the platform matures.
 - Starting at **`1.0.0`**, **Minor** increments (`1.1.0`, `1.2.0`, ...) deliver backward-compatible feature additions without breaking public APIs.
 
 ### 3. 🛠️ Patch / Revision

@@ -1066,7 +1066,10 @@ begin
         self[PropertyName] = data.items;
       }
     }).catch(function(err) {
-      console.error('Error fetching ' + ep + ':', err);
+      var isTestEnv = (typeof process !== 'undefined' && process.env && process.env.VITEST);
+      if (!isTestEnv) {
+        console.error('Error fetching ' + ep + ':', err);
+      }
     });
   end;
 end;

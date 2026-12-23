@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Node-Free Dynamic Server-Side Rendering (`bv mormot ssr`): `SsrRenderer.pas` (`TBlaiseSsrEngine`), dynamic `:param` / `*wildcard` routing, SEO/OpenGraph meta tags, `<base href="/">` root asset resolution for nested SSR paths, XSS-safe JSON/HTML escaping, `GET /api/ssr/status`, `dist/ssr-manifest.json` emission, `TBlaiseVue.GetSsrData`, and zero-flicker Pas2JS hydration (`tests/core/ssr_hydration.test.pas`).
+- BlaiseVue Studio Cockpit & Database Modeler (`bv studio`): visual SVG ER schema designer (`.blaise-schema.json`, `ServerModels.pas` auto-discovery, Pascal/SQL DDL preview, topological one-click `bv mormot crud` generation), BlaiseX reactive time-travel snapshot timeline with remote WebSocket jump restoration, and live RPC / WebSocket / DB / SSR telemetry (`BlaiseStudio.pas`, `BVStore`, `BVRpc`, `BVClient`, `GET /api/telemetry`, `tests/fullstack/studio_telemetry.test.pas`).
+- Real-browser headless Chromium/Edge CDP E2E suite (`tests/e2e/browser_e2e.mjs`) wired into `bv test e2e` and multiplatform GitHub Actions CI (`.github/workflows/ci.yml`), covering clean starter boot, live mORMot SSR + Pas2JS hydration, Studio Cockpit ER/Time-Travel interactions, and clean mORMot/Zephyr builds.
+
+### Fixed
+- CLI & DelSafe compiler cache invalidation (`GetCompilerCacheSalt` in `bin/bv.pas`) so `bv` or `delsafec` updates automatically invalidate stale `.bvhash` / `generated/*.pas` / `.blaisevue/` caches without `--no-cache`.
+- Tree-shaking for `this.method()` (`CallMethod` -> `BVPascalDX`), nested/comment edge cases in `CleanPascalPropsTyped`, `b-validate` exclusion from Template AST expression warnings, and partial SDK summary reporting in `bv test --sdk all`.
+- Skipped optional `delsafe*` SDK test files in `CmdTestSdk` when `delsafec` is not installed so pure-Pascal CI suites pass across Linux, macOS, and Windows.
+- Silenced expected offline `Error fetching /api/...` JSDOM noise during Vitest runs in `BVPascalDX.ApiFetch` and generated CRUD `.bv` views, and improved actionable CLI diagnostics (`app.cfg`, `package.json`, `pas2js`, `bv reset`).
+
 ## [0.2.0] - 2026-12-04
 
 ### Added

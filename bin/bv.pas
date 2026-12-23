@@ -10243,6 +10243,7 @@ Begin
       Begin
         WriteLn('');
         WriteLn('ERROR: pas2js returned code ', i);
+        WriteLn('       Run "bv check" to inspect Pascal/template syntax errors or "bv doctor" to verify Pas2JS.');
         Halt(1);
       End;
 
@@ -16485,6 +16486,7 @@ If SubCmd = 'sync' Then
     If Not LoadPackageJson(PkgJson) Then
       Begin
         WriteLn('ERROR: package.json not found in current directory.');
+        WriteLn('       Run "bv meta init" or switch to a BlaiseVue project root.');
         Halt(1);
       End;
     Try
@@ -16544,6 +16546,7 @@ If SubCmd = 'get' Then
     If Not LoadPackageJson(PkgJson) Then
       Begin
         WriteLn('ERROR: package.json not found in current directory.');
+        WriteLn('       Run "bv meta init" or switch to a BlaiseVue project root.');
         Halt(1);
       End;
     Try
@@ -16595,6 +16598,7 @@ If SubCmd = 'bump' Then
     If Not LoadPackageJson(PkgJson) Then
       Begin
         WriteLn('ERROR: package.json not found in current directory.');
+        WriteLn('       Run "bv meta init" or switch to a BlaiseVue project root.');
         Halt(1);
       End;
     Try
@@ -16764,6 +16768,7 @@ Begin
   If Not FileExists(AppCfgPath) Then
     Begin
       WriteLn('ERROR: app.cfg not found in current directory.');
+      WriteLn('       Ensure you are in the root of a BlaiseVue application (or run "bv create my-app").');
       Halt(1);
     End;
 
@@ -16862,6 +16867,7 @@ Begin
   If Not FileExists(AppCfgPath) Then
     Begin
       WriteLn('ERROR: app.cfg not found in current directory.');
+      WriteLn('       Ensure you are in the root of a BlaiseVue application (or run "bv create my-app").');
       Halt(1);
     End;
 
@@ -17651,8 +17657,8 @@ Begin
   // SAFETY GUARD #2: VALIDATE RECOGNIZED PROJECT
   If Not (FileExists('package.json') Or DirectoryExists('src')) Then
     Begin
-      WriteLn('ERROR: Current directory is not a recognized BlaiseVue project.')
-      ;
+      WriteLn('ERROR: Current directory is not a recognized BlaiseVue project.');
+      WriteLn('       Navigate into your project folder or run "bv create my-app".');
       Halt(1);
     End;
 
@@ -18126,6 +18132,7 @@ Begin
       WriteLn('');
       WriteLn('ERROR: pas2js returned code ', i,
               '. The production build was not created.');
+      WriteLn('       Run "bv check" to inspect Pascal/template syntax errors or "bv doctor" to verify Pas2JS.');
       Halt(1);
     End;
 
@@ -31463,8 +31470,14 @@ Begin
 
             '        }).catch(function(err) {' + #13#10 +
 
-            '          console.error(' + Q + 'Error fetching ' + Q +
+            '          var isTestEnv = (typeof process !== ' + Q + 'undefined' + Q + ' && process.env && process.env.VITEST);' + #13#10 +
+
+            '          if (!isTestEnv) {' + #13#10 +
+
+            '            console.error(' + Q + 'Error fetching ' + Q +
             ' + self.apiEndpoint + ' + Q + ':' + Q + ', err);' + #13#10 +
+
+            '          }' + #13#10 +
 
             '        });' + #13#10 +
 
