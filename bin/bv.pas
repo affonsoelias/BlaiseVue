@@ -1739,6 +1739,10 @@ forward;
 Procedure CmdServer(Const SubCmd: String; Const Arg1: String = ''; Const Arg2:
                     String = '');
 forward;
+Procedure EmitSsrManifest(Const ProjectRoot, DistDir: String);
+forward;
+Procedure CmdMormotSsr(Const ProjectRoot: String);
+forward;
 Function CockpitReadLine(out S: String): Boolean;
 forward;
 Function CockpitReadLine(Const Prompt: String; out S: String): Boolean;
@@ -10399,6 +10403,7 @@ Else
 // BlaiseVue 3.0: Generates component documentation automatically into dist/docs/
 
 CmdDoc(False);
+EmitSsrManifest(GetCurrentDir, DistPath);
 WriteLn('');
 WriteLn('=== Build completed successfully! ===');
 WriteLn('');
@@ -18238,6 +18243,7 @@ If DirectoryExists(GetCurrentDir + DirectorySeparator + 'lib') Then
 // Generates component documentation automatically into dist/docs/
 
 CmdDoc(False);
+EmitSsrManifest(GetCurrentDir, DistPath);
 WriteLn('');
 WriteLn('Production build generated in /dist');
 WriteLn('Main file: main.' + Hash + '.js');
@@ -37870,6 +37876,124 @@ Begin
 End;
 
 { Generates compile-time validated client/server RPC proxies (bv mormot rpc). }
+Function SsrManifestEscape(Const S: String): string;
+Var
+  k: Integer;
+Begin
+  Result := '';
+  For k := 1 To Length(S) Do
+    Begin
+      Case S[k] Of
+        '\': Result := Result + '\\';
+        '"': Result := Result + '\"';
+        #13: Result := Result + '\r';
+        #10: Result := Result + '\n';
+        #9: Result := Result + '\t';
+      Else
+        Result := Result + S[k];
+      End;
+    End;
+End;
+
+Procedure EmitSsrManifest(Const ProjectRoot, DistDir: String);
+Var
+  AppFile, CompTag, CompFile, RoutePath, RouteTitle, RouteDesc, Tmpl, OutJson: string;
+  ParsedApp, ParsedComp: TBVParsed;
+  k: Integer;
+Begin
+  AppFile := IncludeTrailingPathDelimiter(ProjectRoot) + 'src' +
+             DirectorySeparator + 'app.bv';
+  If Not FileExists(AppFile) Then Exit;
+  If (DistDir = '') Or (Not DirectoryExists(DistDir)) Then Exit;
+
+  ParseBVFile(AppFile, ParsedApp);
+  OutJson := '{' + #10 + '  "engine": "mORMot SSR",' + #10 +
+             '  "generatedAt": "' + FormatDateTime('yyyy"-"mm"-"dd"T"hh":"nn":"ss', Now) + '",' + #10 +
+             '  "routes": [';
+  For k := 0 To High(ParsedApp.Routes) Do
+    Begin
+      RoutePath := ParsedApp.Routes[k].Path;
+      CompTag := ParsedApp.Routes[k].Component;
+      CompFile := IncludeTrailingPathDelimiter(ProjectRoot) + 'src' +
+                  DirectorySeparator + 'views' + DirectorySeparator +
+                  KebabToPascal(CompTag) + '.bv';
+      If Not FileExists(CompFile) Then
+        CompFile := IncludeTrailingPathDelimiter(ProjectRoot) + 'src' +
+                    DirectorySeparator + 'components' + DirectorySeparator +
+                    KebabToPascal(CompTag) + '.bv';
+      Tmpl := '';
+      If FileExists(CompFile) Then
+        Begin
+          ParseBVFile(CompFile, ParsedComp);
+          Tmpl := ParsedComp.Template;
+        End
+      Else
+        Tmpl := '<div class="bv-ssr-view" data-route="' + RoutePath + '"><h1>' +
+                CompTag + '</h1></div>';
+      RouteTitle := KebabToPascal(CompTag) + ' | BlaiseVue';
+      RouteDesc := 'Server-rendered route ' + RoutePath + ' via mORMot 2 SSR';
+      If k > 0 Then OutJson := OutJson + ',';
+      OutJson := OutJson + #10 + '    {' + #10 +
+                 '      "path": "' + SsrManifestEscape(RoutePath) + '",' + #10 +
+                 '      "component": "' + SsrManifestEscape(CompTag) + '",' + #10 +
+                 '      "title": "' + SsrManifestEscape(RouteTitle) + '",' + #10 +
+                 '      "description": "' + SsrManifestEscape(RouteDesc) + '",' + #10 +
+                 '      "template": "' + SsrManifestEscape(Tmpl) + '"' + #10 +
+                 '    }';
+    End;
+  OutJson := OutJson + #10 + '  ]' + #10 + '}' + #10;
+  WriteStringToFile(IncludeTrailingPathDelimiter(DistDir) + 'ssr-manifest.json', OutJson);
+End;
+
+Procedure CmdMormotSsr(Const ProjectRoot: String);
+Var
+  ServerDir, DistDir, ManifestPath, SsrUnitPath, SdkTemplateSsr: string;
+  AppFile: string;
+  ParsedApp: TBVParsed;
+  k: Integer;
+Begin
+  ServerDir := ResolveMormotServerDir(ProjectRoot, False);
+  DistDir := IncludeTrailingPathDelimiter(ProjectRoot) + 'dist';
+  ManifestPath := IncludeTrailingPathDelimiter(DistDir) + 'ssr-manifest.json';
+  SsrUnitPath := IncludeTrailingPathDelimiter(ServerDir) + 'SsrRenderer.pas';
+  SdkTemplateSsr := GetSDKPath + 'templates' + DirectorySeparator +
+                    'fullstack-mormot' + DirectorySeparator + 'SsrRenderer.pas';
+
+  WriteLn('=== BlaiseVue Node-Free Dynamic SSR (mORMot 2 SSR) ===');
+  If (Not FileExists(SsrUnitPath)) And DirectoryExists(ServerDir) And FileExists(SdkTemplateSsr) Then
+    Begin
+      WriteStringToFile(SsrUnitPath, ReadFileToString(SdkTemplateSsr));
+      WriteLn('  [+] Installed SsrRenderer.pas into ', ExtractFileName(ExcludeTrailingPathDelimiter(ServerDir)), '/');
+    End;
+
+  If DirectoryExists(DistDir) Then
+    Begin
+      EmitSsrManifest(ProjectRoot, DistDir);
+      If FileExists(ManifestPath) Then
+        WriteLn('  [+] Updated dist/ssr-manifest.json from src/app.bv');
+    End
+  Else
+    WriteLn('  [!] dist/ not found yet. Run "bv build" first to generate index.html & ssr-manifest.json.');
+
+  AppFile := IncludeTrailingPathDelimiter(ProjectRoot) + 'src' +
+             DirectorySeparator + 'app.bv';
+  If FileExists(AppFile) Then
+    Begin
+      ParseBVFile(AppFile, ParsedApp);
+      WriteLn('  [+] Detected ', Length(ParsedApp.Routes), ' SPA route(s) in src/app.bv:');
+      For k := 0 To High(ParsedApp.Routes) Do
+        WriteLn('      - ', ParsedApp.Routes[k].Path, ' -> <', ParsedApp.Routes[k].Component, '>');
+    End;
+
+  WriteLn('  [+] Built-in Dynamic mORMot SSR routes (zero Node.js required):');
+  WriteLn('      - /products/:id       (HTML + OpenGraph + window.__BV_SSR_DATA__)');
+  WriteLn('      - /orders/:id         (HTML + OpenGraph + window.__BV_SSR_DATA__)');
+  WriteLn('      - /blog/:slug         (HTML + OpenGraph + window.__BV_SSR_DATA__)');
+  WriteLn('      - /api/ssr/status     (JSON metrics: routes, rendersTotal, lastRenderUs)');
+  WriteLn('');
+  WriteLn('  Run "bv mormot run" to serve dynamic SSR pages natively on port 8090.');
+End;
+
 Procedure CmdMormotRPC(Const ProjectRoot: String);
 
 Var 
@@ -39693,6 +39817,12 @@ Begin
            Exit;
          End
 
+  Else If (SubCmd = 'ssr') Then
+         Begin
+           CmdMormotSsr(ProjectRoot);
+           Exit;
+         End
+
   Else If (SubCmd = 'init') Then
          Begin
            WriteLn(
@@ -39898,7 +40028,11 @@ Begin
              FpcCmd := FpcCmd + '-Fl"' + MormotPath + DirectorySeparator +
                        'static' + DirectorySeparator + 'x86_64-win64" ';
            FpcCmd := FpcCmd + '-FEbin -FUlib server.lpr';
-           ExecuteProcess('cmd', '/c cd /d "' + ServerDir + '" && ' + FpcCmd);
+           If ExecuteProcess('cmd', '/c cd /d "' + ServerDir + '" && ' + FpcCmd) <> 0 Then
+             Begin
+               WriteLn('  [ERROR] Server compilation failed. Check FPC compiler output above.');
+               Halt(1);
+             End;
     {$ELSE}
            If DirectoryExists(MormotPath + DirectorySeparator + 'static' +
               DirectorySeparator + 'x86_64-linux') Then
@@ -39909,8 +40043,12 @@ Begin
                          'static' + DirectorySeparator + 'x86_64-linux" ';
              End;
            FpcCmd := FpcCmd + '-FEbin -FUlib server.lpr';
-           ExecuteProcess('/bin/sh', ['-c', 'cd "' + ServerDir + '" && ' +
-                          FpcCmd]);
+           If ExecuteProcess('/bin/sh', ['-c', 'cd "' + ServerDir + '" && ' +
+                          FpcCmd]) <> 0 Then
+             Begin
+               WriteLn('  [ERROR] Server compilation failed. Check FPC compiler output above.');
+               Halt(1);
+             End;
     {$ENDIF}
 
            If FileExists(TargetExe) Then
@@ -42710,6 +42848,8 @@ Begin
 
 
 '   init                       Scaffolds mORMot 2 server structure in server-mormot/'
+              + LineEnding +
+'   ssr                        Syncs dist/ssr-manifest.json & inspects native dynamic SSR routes'
               + LineEnding +
 
 
@@ -49051,6 +49191,11 @@ Begin
 
 
 '  bv mormot init             Scaffolds mORMot 2 backend server in server-mormot/'
+      );
+      WriteLn(
+
+
+'  bv mormot ssr              Syncs dist/ssr-manifest.json & inspects native dynamic SSR routes'
       );
       WriteLn(
 

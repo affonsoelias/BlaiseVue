@@ -30,7 +30,7 @@ uses
   mormot.net.server,
   mormot.net.ws.core,
   mormot.net.ws.server,
-  ServerModels;
+  ServerModels, SsrRenderer;
 
 type
   { Real-time WebSocket Protocol for BlaiseVue clients }
@@ -51,7 +51,9 @@ type
     FStartTime: TDateTime;
     FRequestCount: Int64;
     FItems: TBlaiseItemDynArray;
+    FSsrEngine: TBlaiseSsrEngine;
     function HandleDataSetApply(const InContent: RawUtf8): RawUtf8;
+    function ProvideDynamicSsr(const RoutePattern, CleanUrl: RawUtf8; const ParamNames, ParamValues: TRawUtf8DynArray; out DataJson: RawUtf8; out Meta: TSsrMeta; out CustomBodyHtml: RawUtf8; out StatusCode: Integer): Boolean;
     function DoRequest(Ctxt: THttpServerRequestAbstract): cardinal;
   public
     constructor Create(const APort: RawUtf8 = '8090'; const ADistPath: string = '../dist');
@@ -103,10 +105,18 @@ begin
   FWSProtocol := TBlaiseWebSocketProtocol.CreateProtocol;
   FServer.WebSocketProtocols.Add(FWSProtocol);
   FServer.OnRequest := DoRequest;
+
+  FSsrEngine := TBlaiseSsrEngine.Create(FDistPath, 'http://localhost:' + FPort);
+  if FDistPath <> '' then
+    FSsrEngine.LoadManifestFile(IncludeTrailingPathDelimiter(FDistPath) + 'ssr-manifest.json');
+  FSsrEngine.RegisterRoute('/products/:id', '<article class="bv-ssr-product"><h1>{{title}}</h1><p>ID: {{id}} | Server-rendered by mORMot 2 SSR</p></article>', 'Product Detail | BlaiseVue SSR', 'Dynamic product SSR route', ProvideDynamicSsr);
+  FSsrEngine.RegisterRoute('/orders/:id', '<article class="bv-ssr-order"><h1>Order #{{id}}</h1><p>Status: {{status}}</p></article>', 'Order Status | BlaiseVue SSR', 'Dynamic order tracking SSR route', ProvideDynamicSsr);
+  FSsrEngine.RegisterRoute('/blog/:slug', '<article class="bv-ssr-article"><h1>{{title}}</h1><p>{{summary}}</p></article>', 'BlaiseVue Blog | SSR', 'Dynamic SEO blog route', ProvideDynamicSsr);
 end;
 
 destructor TBlaiseServerApp.Destroy;
 begin
+  FSsrEngine.Free;
   FServer.Free;
   inherited Destroy;
 end;
@@ -241,6 +251,42 @@ begin
     ',"insertedIds":{' + InsertedIdsJson + '},"conflicts":[]}';
 end;
 
+function TBlaiseServerApp.ProvideDynamicSsr(
+  const RoutePattern, CleanUrl: RawUtf8;
+  const ParamNames, ParamValues: TRawUtf8DynArray;
+  out DataJson: RawUtf8;
+  out Meta: TSsrMeta;
+  out CustomBodyHtml: RawUtf8;
+  out StatusCode: Integer
+): Boolean;
+var
+  KeyVal, TitleVal: RawUtf8;
+begin
+  Result := True;
+  CustomBodyHtml := '';
+  StatusCode := 200;
+  KeyVal := '';
+  if Length(ParamValues) > 0 then KeyVal := ParamValues[0];
+  TitleVal := StringReplace(KeyVal, '-', ' ', [rfReplaceAll]);
+  if Pos('/orders/', RoutePattern) = 1 then
+  begin
+    DataJson := '{"id":"' + SsrJsonEscape(KeyVal) + '","status":"confirmed","engine":"mORMot 2 SSR"}';
+    Meta := SsrDefaultMeta('Order #' + KeyVal + ' — Confirmed', 'Live order tracking via mORMot 2 SSR');
+  end
+  else if Pos('/blog/', RoutePattern) = 1 then
+  begin
+    DataJson := '{"slug":"' + SsrJsonEscape(KeyVal) + '","title":"' + SsrJsonEscape(TitleVal) + '","summary":"Node-free Pascal SSR article."}';
+    Meta := SsrDefaultMeta(TitleVal + ' | Blog', 'Server-rendered article (' + KeyVal + ')');
+    Meta.OgType := 'article';
+  end
+  else
+  begin
+    DataJson := '{"id":"' + SsrJsonEscape(KeyVal) + '","title":"Item #' + SsrJsonEscape(KeyVal) + '","engine":"mORMot 2 SSR"}';
+    Meta := SsrDefaultMeta('Product #' + KeyVal + ' | BlaiseVue SSR', 'Dynamic product route rendered in native Pascal');
+    Meta.OgType := 'product';
+  end;
+end;
+
 function TBlaiseServerApp.DoRequest(Ctxt: THttpServerRequestAbstract): cardinal;
 var
   LocalFile, DistIndex, Ext: string;
@@ -249,6 +295,7 @@ var
   V: Variant;
   CleanUrl: RawUtf8;
   qPos: Integer;
+  SsrRes: TSsrRenderResult;
 begin
   Inc(FRequestCount);
 
@@ -324,7 +371,32 @@ begin
     Exit;
   end;
 
-  // 5. Static File Server & SPA History Fallback
+  // Dynamic SSR Telemetry: GET /api/ssr/status
+  if (Ctxt.Method = 'GET') and (CleanUrl = '/api/ssr/status') then
+  begin
+    Ctxt.OutContentType := JSON_CONTENT_TYPE;
+    Ctxt.OutContent := FSsrEngine.GetStatusJson;
+    Result := HTTP_SUCCESS;
+    Exit;
+  end;
+
+  // 5. Node-Free Dynamic Server-Side Rendering (mORMot SSR) for HTML routes
+  if (Ctxt.Method = 'GET') and (FSsrEngine <> nil) and
+     (Pos('/api/', CleanUrl) <> 1) and (ExtractFileExt(string(CleanUrl)) = '') then
+  begin
+    if FSsrEngine.TryRenderRoute(CleanUrl, '', SsrRes) then
+    begin
+      Ctxt.OutCustomHeaders := Ctxt.OutCustomHeaders + #13#10 +
+        'X-BlaiseVue-SSR: hit'#13#10 +
+        'X-BlaiseVue-SSR-Time-Us: ' + IntToStr(SsrRes.RenderTimeUs);
+      Ctxt.OutContentType := SsrRes.ContentType;
+      Ctxt.OutContent := SsrRes.Html;
+      Result := SsrRes.StatusCode;
+      Exit;
+    end;
+  end;
+
+  // 6. Static File Server & SPA History Fallback
   if (FDistPath <> '') and DirectoryExists(FDistPath) then
   begin
     if (CleanUrl <> '') and (CleanUrl <> '/') then

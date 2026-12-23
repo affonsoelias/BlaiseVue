@@ -119,6 +119,21 @@ If you want a lightweight, Express.js-style Pascal microframework instead of ent
   bv horse remove -y
   ```
 
+### 4. Using Serverless Edge (`server-edge/`, WASI `server.wasm`)
+For edge functions / Cloudflare Workers / Fastly Compute or `node:wasi` microservices:
+- Scaffold via `bv edge init`, compile with `bv edge build` (`ppcrosswasm32 -Twasi` to `dist/edge/server.wasm`, with automatic native FPC fallback), and invoke from your frontend via `$edge`.
+- See **[62. Serverless Edge Computing (bv edge / BlaiseEdge)](62-serverless-edge-blaiseedge.md)**.
+
+### Comparing Server-Side Execution Targets
+
+| Backend Option | Language & Compiler | Binary Output | Best Used For |
+| :--- | :--- | :--- | :--- |
+| **`bv mormot`** (`server-mormot/`) | Object Pascal (`fpc`) | Native server executable | Enterprise monoliths, Delphi/Lazarus teams, complex mORMot 2 ORM/SOA & multi-DB |
+| **`bv zephyr`** (`server-zephyr/`) | DelSafe (`delsafec --target=c` or `pascal`) | Native C99 `-O3` / FPC executable | High-throughput APIs, WebSockets, SQLite3/PostgreSQL ORM, JWT/RBAC, jobs, PDF & OpenAPI |
+| **`bv horse`** (`server-horse/`) | Object Pascal (`fpc` + `blaise-horse`) | Native server executable | Lightweight Express-style Pascal REST APIs |
+| **`bv edge`** (`server-edge/`) | Pure Object Pascal (`ppcrosswasm32` / `fpc`) | `server.wasm` (`wasm32-wasi`) or native fallback | Stateless edge handlers, Cloudflare Workers, Fastly Compute |
+| **External Backend** | Node.js, Go, Python, C#, Java, etc. | Any | Integrating an existing API with a BlaiseVue SPA/Mobile/Desktop frontend via `$api`/`$ws` |
+
 ---
 
 ## 🚀 Standalone Production Deployment (`deploy/server-mormot/`)
@@ -600,6 +615,39 @@ docker compose logs -f
 # Stop container
 docker compose down
 ```
+
+---
+
+## ⚡ Node-Free Dynamic Server-Side Rendering (`bv mormot ssr`)
+
+BlaiseVue delivers **Dynamic Server-Side Rendering inside the native mORMot 2 binary** without requiring Node.js or headless browsers on the server. When crawlers or browsers request dynamic URLs directly, mORMot renders full HTML with SEO metadata, injects `window.__BV_SSR_DATA__`, and lets Pas2JS hydrate zero-flicker on arrival.
+
+### 1. Generating the SSR Route Manifest
+
+Every `bv build` automatically generates `dist/ssr-manifest.json` from `src/app.bv` routes. You can also regenerate and inspect the active SSR routes at any time:
+
+```bash
+bv mormot ssr
+```
+
+This emits `dist/ssr-manifest.json` mapping static and dynamic paths so `TBlaiseSsrEngine` can match both declarative manifest routes and live Pascal data providers.
+
+### 2. Native Pascal Route Engine (`SsrRenderer.pas`)
+
+Each mORMot backend project (`server-mormot/SsrRenderer.pas`) embeds `TBlaiseSsrEngine`, which intercepts incoming `GET` routes before the static SPA fallback:
+
+- **Parameterized & Wildcard Patterns**: Supports exact paths (`/`), named segments (`/products/:id`, `/orders/:id`, `/blog/:slug`), and catch-all wildcards (`*wildcard`).
+- **Dynamic Data Providers (`TSsrDataProvider`)**: Register Pascal callbacks via `FSsrEngine.RegisterRoute` to query live ORM/CRUD data (`FCrudProduct.GetByIdJson`, `FCrudCustomer.GetByIdJson`, etc.) and return semantic HTTP codes (`200 OK` or `404 Not Found` HTML).
+- **SEO & OpenGraph Injection**: Automatically populates `<title>`, `<meta name="description">`, `og:title`, `og:description`, `og:type`, `og:url`, and `<link rel="canonical">`.
+- **XSS-Safe Escaping**: Uses `SsrHtmlEncode`, `SsrJsonEscape`, and `SsrSafeJsonForScript` (`<` → `\u003c`, `>` → `\u003e`) to prevent HTML or inline `<script>` breakout inside `window.__BV_SSR_DATA__`.
+- **Microsecond Telemetry**: Attaches `X-BlaiseVue-SSR: hit` and `X-BlaiseVue-SSR-Time-Us` headers and exposes live metrics at `GET /api/ssr/status`.
+
+### 3. Zero-Flicker Pas2JS Hydration
+
+The server marks `<div id="app" data-bv-ssr="true" data-bv-ssr-route="...">` and injects `<script id="__BV_SSR_STATE__">window.__BV_SSR_DATA__=...;</script>` ahead of `main.js`. When `TBlaiseVue.Create` boots on the client:
+
+- It detects `data-bv-ssr="true"`, marks `data-bv-hydrated="true"` and `window.__BV_CORE__.ssrHydrated = true`, and engages reactive hydration.
+- It binds `window.__BV_SSR_DATA__` automatically to reactive `App.Data.FData['$ssr']` (and exposes `TBlaiseVue.GetSsrData` for components and views).
 
 ---
 ## 🎯 Summary

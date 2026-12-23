@@ -98,7 +98,7 @@ BlaiseVue delivers full-stack mORMot 2 and DelSafe/Zephyr integration, native mo
 52. [52. Global Mixins and Global Plugins in BlaiseVue](52-mixins-and-plugins.md) — Extending framework functionality, global option injection, and cross-cutting plugin architecture.
 
 ### ⚙️ 5. Full-Stack Backend Architecture & Cloud
-37. [37. Full-Stack Pascal with mORMot 2 & Alternative Backends](37-mormot2-backend.md) — Enterprise SOA (`server-mormot/`), Zephyr DelSafe backend (`server-zephyr/`), Horse (`server-horse/`), and frontend-only architecture.
+37. [37. Full-Stack Pascal with mORMot 2 & Alternative Backends](37-mormot2-backend.md) — Enterprise SOA (`server-mormot/`), node-free mORMot SSR (`bv mormot ssr`), Zephyr DelSafe backend (`server-zephyr/`), Horse (`server-horse/`), and frontend-only architecture.
 43. [43. End-to-End Type-Safe Pascal RPC with mORMot 2](43-typesafe-rpc-mormot.md) — Shared Pascal service contracts, automated proxy scaffolding (`bv mormot rpc`), and compile-time API validation.
 46. [46. Multi-Database ORM & Relational Master-Detail CRUD](46-relational-master-detail-crud.md) — Pluggable database engines (SQLite, Postgres, MySQL, Firebird), foreign key mapping, and parent-child dual-grid CRUD scaffolding (`bv mormot crud`).
 59. [59. DelSafe Integration & Zephyr Native Backend](59-delsafe-integration-and-zephyr-backend.md) — `<script lang="delsafe">` SFCs, DelSafe + Object Pascal interop in `src/services/`, native `.test.dels` testing, and `bv zephyr` server (`server-zephyr/`).

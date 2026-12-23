@@ -18,7 +18,7 @@
 | **Ecosystem, Packages & Tooling** | ✅ Delivered | Official UI/report/chart packages, `BVPascalDX`, `bv repo` / `bv lib`, `--lib [--delsafe] [--npm]`, `bv tool`, Cockpit `bv enter`, `bv doctor`, `bv self-update` |
 | **Bidirectional npm Integration (`bv npm`)** | ✅ Delivered | `bv npm` (`install`, `sync`, `dts`, `build`, `pack`, `publish`) + `bv install`: `.d.ts` -> `.pas` bindings, CJS->ESM shims, hybrid `.pas`/`.dels` discovery, isolated ESM/CJS & `index.d.ts` |
 | **Zephyr Native Backend (`v1.0.0 LTS`)** | ✅ Delivered | Full DelSafe server (`vendor/zephyr/`): dynamic router, middlewares, WS/SSE, SQLite3/PostgreSQL ORM & Auto-REST, SOA/ZRPC/OpenAPI, OpenSSL 4 crypto/JWT/RBAC, cache/jobs/DDD/PDF, ring logger, Prometheus/OTLP, clustering/proxy/TLS, SemVer `1.x` freeze & fuzz audit |
-| **Dynamic Server-Side Rendering (mORMot SSR)** | 🗺️ Planned | On-demand native Pascal HTML rendering (`<3ms`, `<25MB` RAM) with SEO meta tags and zero-flicker Pas2JS hydration |
+| **Dynamic Server-Side Rendering (mORMot SSR)** | ✅ Delivered | On-demand native Pascal HTML rendering (`SsrRenderer.pas`, `bv mormot ssr`), dynamic `:param` / `*wildcard` routes, SEO/OpenGraph tags, `GET /api/ssr/status`, and zero-flicker Pas2JS hydration (`data-bv-ssr` / `$ssr`) |
 | **BlaiseVue Studio Cockpit & DB Modeler** | 🗺️ Planned | Visual ER database schema designer, code generation, time-travel state inspector, and live RPC/DB telemetry |
 
 ---
@@ -70,6 +70,10 @@
 - **Decentralized Package & Tool Ecosystem (`bv repo`, `bv lib`, `bv tool`)**: Multi-registry catalogs, `--lib` package scaffolding for Object Pascal (`.pas`) and hybrid DelSafe (`.dels` via `--lib --delsafe`) with license selector and signed release zips (`bv lib pack`), plus developer tool packages (`blaise-vscode`, `blaise-lazarus`, `blaise-devtools`).
 - **Developer CLI & Release Tooling**: Interactive project Cockpit (`bv enter`, `bv rename`), local SDK diagnostics (`bv doctor`), interactive AST component docs (`bv doc`), automated license/SemVer sync (`bv license`, `bv meta`, per-package `CHANGELOG.md`), multi-version manager (`bv framework`), and SHA-256 verified binary updates with rollback (`bv self-update`, `bv channel`, `bv rollback`).
 
+### Node-Free Dynamic Server-Side Rendering (mORMot SSR)
+- **Native Route Engine (`SsrRenderer.pas` / `TBlaiseSsrEngine`)**: On-demand dynamic HTML rendering (`/products/:id`, `/customers/:id`, `/orders/:id`, `/blog/:slug`, `*wildcard`) directly inside the native mORMot 2 binary with zero Node.js runtime, XSS-safe HTML/JSON escaping (`SsrHtmlEncode`, `SsrJsonEscape`, `SsrSafeJsonForScript`), and microsecond telemetry (`X-BlaiseVue-SSR`, `X-BlaiseVue-SSR-Time-Us`, `GET /api/ssr/status`).
+- **CLI Manifest & Reactive Hydration**: `bv build` and `bv mormot ssr` emit `dist/ssr-manifest.json` from `src/app.bv`; the server injects SEO/OpenGraph `<meta>` tags, `<link rel="canonical">`, `data-bv-ssr="true"`, and `window.__BV_SSR_DATA__`, and `TBlaiseVue` engages zero-flicker client hydration (`data-bv-hydrated="true"`, `TBlaiseVue.GetSsrData`, reactive `App.Data.FData['$ssr']`).
+
 ### Bidirectional npm Integration (`bv npm`)
 - **Consuming npm Packages (`npm -> Pascal / DelSafe`)**: `bv npm <install|remove|list|sync|dts [--eject]>`, automatic `<script type="importmap">` + browser JS/CSS vendor bundling into `dist/js/vendor/` and `dist/css/vendor/` (plus browser ESM shims for pure CJS packages), typed `generated/npm/uNpm_<Pkg>.pas` wrappers parsed from `.d.ts` (interoperable with Object Pascal and `<script lang="delsafe" uses="...">`), and automatic hybrid `"blaisevue"` package resolution inside `node_modules/` (`-Fu`, DelSafe `-I`, `.bv`, `.css`).
 - **Publishing Hybrid Pascal / DelSafe Libraries to npm (`Pascal / DelSafe -> npm`)**: `bv create <name> --lib [--delsafe] --npm` and `bv npm <build|pack|publish>` compiling `.pas` + `.dels` modules into RTL-isolated ESM (`dist/index.mjs`) and CommonJS (`dist/index.cjs`) bundles with source maps, auto-generated `dist/index.d.ts` TypeScript declarations derived from Pascal/DelSafe `interface` blocks, and dual-ecosystem `package.json` exports.
@@ -78,10 +82,6 @@
 ---
 
 ## 🗺️ Planned
-
-### Node-Free Dynamic Server-Side Rendering (mORMot SSR)
-- Real-time, on-demand dynamic route rendering (e.g., `/products/:id`, `/orders/:id`, `/blog/:slug`) executed directly inside the native mORMot Pascal binary (`<3ms` response latency, `<25MB` RAM, no Node.js runtime required).
-- Complete SEO/OpenGraph HTML emission on first response paired with zero-flicker Pas2JS reactive hydration (`data-bv-hydrated`) on the client.
 
 ### BlaiseVue Studio Cockpit & Database Modeler
 - Expand `packages/core/blaise-studio` (`bv studio`) into a visual database ER designer (tables, columns, foreign keys) with one-click generation of mORMot ORM records, relational services, and `.bv` CRUD views.

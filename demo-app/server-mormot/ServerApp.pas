@@ -31,7 +31,7 @@ uses
   mormot.net.server,
   mormot.net.ws.core,
   mormot.net.ws.server,
-  ServerModels, CrudCustomer, CrudProduct, AuthService, SwaggerService, RpcService;
+  ServerModels, CrudCustomer, CrudProduct, AuthService, SwaggerService, RpcService, SsrRenderer;
 
 type
   { Real-time WebSocket Protocol for BlaiseVue clients }
@@ -60,7 +60,12 @@ type
     FAuthService: TAuthService;
     FSwaggerService: TSwaggerService;
     FRpcDispatcher: TRpcDispatcher;
+    FSsrEngine: TBlaiseSsrEngine;
     function HandleDataSetApply(const InContent: RawUtf8): RawUtf8;
+    function ProvideProductSsr(const RoutePattern, CleanUrl: RawUtf8; const ParamNames, ParamValues: TRawUtf8DynArray; out DataJson: RawUtf8; out Meta: TSsrMeta; out CustomBodyHtml: RawUtf8; out StatusCode: Integer): Boolean;
+    function ProvideCustomerSsr(const RoutePattern, CleanUrl: RawUtf8; const ParamNames, ParamValues: TRawUtf8DynArray; out DataJson: RawUtf8; out Meta: TSsrMeta; out CustomBodyHtml: RawUtf8; out StatusCode: Integer): Boolean;
+    function ProvideOrderSsr(const RoutePattern, CleanUrl: RawUtf8; const ParamNames, ParamValues: TRawUtf8DynArray; out DataJson: RawUtf8; out Meta: TSsrMeta; out CustomBodyHtml: RawUtf8; out StatusCode: Integer): Boolean;
+    function ProvideBlogSsr(const RoutePattern, CleanUrl: RawUtf8; const ParamNames, ParamValues: TRawUtf8DynArray; out DataJson: RawUtf8; out Meta: TSsrMeta; out CustomBodyHtml: RawUtf8; out StatusCode: Integer): Boolean;
     function DoRequest(Ctxt: THttpServerRequestAbstract): cardinal;
   public
     constructor Create(const APort: RawUtf8 = '8090'; const ADistPath: string = '../dist');
@@ -123,6 +128,14 @@ begin
   FRpcDispatcher := TRpcDispatcher.Create(FCrudCustomer, FCrudProduct, FAuthService);
   FRpcDispatcher.OnBroadcast := BroadcastEvent;
 
+  FSsrEngine := TBlaiseSsrEngine.Create(FDistPath, 'http://localhost:' + FPort);
+  if FDistPath <> '' then
+    FSsrEngine.LoadManifestFile(IncludeTrailingPathDelimiter(FDistPath) + 'ssr-manifest.json');
+  FSsrEngine.RegisterRoute('/products/:id', '<article class="bv-ssr-product"><h1>{{name}}</h1><p>Category: {{category}} | Price: ${{price}}</p></article>', 'Product Detail | BlaiseVue SSR', 'Server-rendered product page', ProvideProductSsr);
+  FSsrEngine.RegisterRoute('/customers/:id', '<article class="bv-ssr-customer"><h1>{{name}}</h1><p>Email: {{email}}</p></article>', 'Customer Detail | BlaiseVue SSR', 'Server-rendered customer profile', ProvideCustomerSsr);
+  FSsrEngine.RegisterRoute('/orders/:id', '<article class="bv-ssr-order"><h1>Order #{{id}}</h1><p>Status: {{status}}</p></article>', 'Order Status | BlaiseVue SSR', 'Live server-rendered order tracking', ProvideOrderSsr);
+  FSsrEngine.RegisterRoute('/blog/:slug', '<article class="bv-ssr-article"><h1>{{title}}</h1><p>{{summary}}</p></article>', 'BlaiseVue Engineering Blog', 'Server-rendered article', ProvideBlogSsr);
+
   FServer := TWebSocketServer.Create(FPort, nil, nil, 'blaisevue_fullstack', 4);
   FWSProtocol := TBlaiseWebSocketProtocol.CreateProtocol(FRpcDispatcher);
   FServer.WebSocketProtocols.Add(FWSProtocol);
@@ -131,6 +144,7 @@ end;
 
 destructor TBlaiseServerApp.Destroy;
 begin
+  FSsrEngine.Free;
   FRpcDispatcher.Free;
   FCrudProduct.Free;
   FAuthService.Free;
@@ -262,6 +276,131 @@ begin
     ',"insertedIds":{' + InsertedIdsJson + '},"conflicts":[]}';
 end;
 
+function TBlaiseServerApp.ProvideProductSsr(
+  const RoutePattern, CleanUrl: RawUtf8;
+  const ParamNames, ParamValues: TRawUtf8DynArray;
+  out DataJson: RawUtf8;
+  out Meta: TSsrMeta;
+  out CustomBodyHtml: RawUtf8;
+  out StatusCode: Integer
+): Boolean;
+var
+  IdStr, ItemJson, ProdName, ProdCat, ProdPrice: RawUtf8;
+  IdVal: Integer;
+  Doc: TDocVariantData;
+begin
+  Result := True;
+  CustomBodyHtml := '';
+  StatusCode := 200;
+  IdStr := '';
+  if Length(ParamValues) > 0 then IdStr := ParamValues[0];
+  IdVal := StrToIntDef(IdStr, 0);
+  if (IdVal > 0) and FCrudProduct.GetByIdJson(IdVal, ItemJson) then
+  begin
+    DataJson := ItemJson;
+    Doc.InitJson(ItemJson);
+    try
+      ProdName := VariantToUtf8(Doc.GetValueOrDefault('name', 'Product #' + IdStr));
+      ProdCat := VariantToUtf8(Doc.GetValueOrDefault('category', 'General'));
+      ProdPrice := VariantToUtf8(Doc.GetValueOrDefault('price', '0.00'));
+    finally
+      Doc.Clear;
+    end;
+    Meta := SsrDefaultMeta(ProdName + ' — BlaiseVue Store', 'Category: ' + ProdCat + ' | Price: $' + ProdPrice);
+    Meta.OgType := 'product';
+  end
+  else
+  begin
+    StatusCode := 404;
+    DataJson := '{"error":"Product not found","id":' + IntToStr(IdVal) + '}';
+    Meta := SsrDefaultMeta('Product Not Found | BlaiseVue SSR', 'The requested product #' + IdStr + ' does not exist.');
+    CustomBodyHtml := '<section class="bv-ssr-notfound"><h1>Product #' + SsrHtmlEncode(IdStr) + ' not found</h1></section>';
+  end;
+end;
+
+function TBlaiseServerApp.ProvideCustomerSsr(
+  const RoutePattern, CleanUrl: RawUtf8;
+  const ParamNames, ParamValues: TRawUtf8DynArray;
+  out DataJson: RawUtf8;
+  out Meta: TSsrMeta;
+  out CustomBodyHtml: RawUtf8;
+  out StatusCode: Integer
+): Boolean;
+var
+  IdStr, CustJson, CustName, CustEmail: RawUtf8;
+  IdVal: Integer;
+  Doc: TDocVariantData;
+begin
+  Result := True;
+  CustomBodyHtml := '';
+  StatusCode := 200;
+  IdStr := '';
+  if Length(ParamValues) > 0 then IdStr := ParamValues[0];
+  IdVal := StrToIntDef(IdStr, 0);
+  if (IdVal > 0) and FCrudCustomer.GetByIdJson(IdVal, CustJson) then
+  begin
+    DataJson := CustJson;
+    Doc.InitJson(CustJson);
+    try
+      CustName := VariantToUtf8(Doc.GetValueOrDefault('name', 'Customer #' + IdStr));
+      CustEmail := VariantToUtf8(Doc.GetValueOrDefault('email', ''));
+    finally
+      Doc.Clear;
+    end;
+    Meta := SsrDefaultMeta(CustName + ' — Customer Profile', 'BlaiseVue CRM profile (' + CustEmail + ')');
+    Meta.OgType := 'profile';
+  end
+  else
+  begin
+    StatusCode := 404;
+    DataJson := '{"error":"Customer not found","id":' + IntToStr(IdVal) + '}';
+    Meta := SsrDefaultMeta('Customer Not Found', 'Customer #' + IdStr + ' not found.');
+    CustomBodyHtml := '<section class="bv-ssr-notfound"><h1>Customer #' + SsrHtmlEncode(IdStr) + ' not found</h1></section>';
+  end;
+end;
+
+function TBlaiseServerApp.ProvideOrderSsr(
+  const RoutePattern, CleanUrl: RawUtf8;
+  const ParamNames, ParamValues: TRawUtf8DynArray;
+  out DataJson: RawUtf8;
+  out Meta: TSsrMeta;
+  out CustomBodyHtml: RawUtf8;
+  out StatusCode: Integer
+): Boolean;
+var
+  IdStr: RawUtf8;
+begin
+  Result := True;
+  CustomBodyHtml := '';
+  StatusCode := 200;
+  IdStr := '';
+  if Length(ParamValues) > 0 then IdStr := ParamValues[0];
+  DataJson := '{"id":"' + SsrJsonEscape(IdStr) + '","status":"confirmed","engine":"mORMot 2 SSR"}';
+  Meta := SsrDefaultMeta('Order #' + IdStr + ' — Confirmed', 'Live order tracking rendered natively by mORMot 2 SSR');
+end;
+
+function TBlaiseServerApp.ProvideBlogSsr(
+  const RoutePattern, CleanUrl: RawUtf8;
+  const ParamNames, ParamValues: TRawUtf8DynArray;
+  out DataJson: RawUtf8;
+  out Meta: TSsrMeta;
+  out CustomBodyHtml: RawUtf8;
+  out StatusCode: Integer
+): Boolean;
+var
+  SlugStr, TitleStr: RawUtf8;
+begin
+  Result := True;
+  CustomBodyHtml := '';
+  StatusCode := 200;
+  SlugStr := '';
+  if Length(ParamValues) > 0 then SlugStr := ParamValues[0];
+  TitleStr := StringReplace(SlugStr, '-', ' ', [rfReplaceAll]);
+  DataJson := '{"slug":"' + SsrJsonEscape(SlugStr) + '","title":"' + SsrJsonEscape(TitleStr) + '","summary":"Node-free Pascal SSR article for ' + SsrJsonEscape(TitleStr) + '."}';
+  Meta := SsrDefaultMeta(TitleStr + ' | BlaiseVue Blog', 'Dynamic SEO article rendered in native Pascal (' + SlugStr + ')');
+  Meta.OgType := 'article';
+end;
+
 function TBlaiseServerApp.DoRequest(Ctxt: THttpServerRequestAbstract): cardinal;
 var
   LocalFile, DistIndex, Ext: string;
@@ -270,6 +409,7 @@ var
   V: Variant;
   CleanUrl: RawUtf8;
   qPos: Integer;
+  SsrRes: TSsrRenderResult;
 begin
   Inc(FRequestCount);
 
@@ -374,7 +514,32 @@ begin
   if FCrudCustomer.HandleRequest(Ctxt, CleanUrl, Result) then
     Exit;
 
-  // 5. Static File Server & SPA History Fallback
+  // Dynamic SSR Telemetry: GET /api/ssr/status
+  if (Ctxt.Method = 'GET') and (CleanUrl = '/api/ssr/status') then
+  begin
+    Ctxt.OutContentType := JSON_CONTENT_TYPE;
+    Ctxt.OutContent := FSsrEngine.GetStatusJson;
+    Result := HTTP_SUCCESS;
+    Exit;
+  end;
+
+  // 5. Node-Free Dynamic Server-Side Rendering (mORMot SSR) for HTML routes
+  if (Ctxt.Method = 'GET') and (FSsrEngine <> nil) and
+     (Pos('/api/', CleanUrl) <> 1) and (ExtractFileExt(string(CleanUrl)) = '') then
+  begin
+    if FSsrEngine.TryRenderRoute(CleanUrl, '', SsrRes) then
+    begin
+      Ctxt.OutCustomHeaders := Ctxt.OutCustomHeaders + #13#10 +
+        'X-BlaiseVue-SSR: hit'#13#10 +
+        'X-BlaiseVue-SSR-Time-Us: ' + IntToStr(SsrRes.RenderTimeUs);
+      Ctxt.OutContentType := SsrRes.ContentType;
+      Ctxt.OutContent := SsrRes.Html;
+      Result := SsrRes.StatusCode;
+      Exit;
+    end;
+  end;
+
+  // 6. Static File Server & SPA History Fallback
   if (FDistPath <> '') and DirectoryExists(FDistPath) then
   begin
     if (CleanUrl <> '') and (CleanUrl <> '/') then

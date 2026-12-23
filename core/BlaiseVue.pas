@@ -38,6 +38,9 @@ type
     
     { Registers a global mixin for all components }
     class procedure Mixin(AMixin: JSValue);
+
+    { Returns initial dynamic SSR payload injected by mORMot/native backend (if present) }
+    class function GetSsrData: JSValue;
     
     { Attaches a router to the application and triggers initial routing }
     procedure UseRouter(ARouter: TBVRouter);
@@ -123,10 +126,24 @@ begin
     if (window.__BV_CORE__.federation && !d.FData.$mf) d.FData.$mf = window.__BV_CORE__.federation;
     if (window.__BV_CORE__.edge && !d.FData.$edge) d.FData.$edge = window.__BV_CORE__.edge;
     
-    // Check for SSG Pre-rendered content for instant zero-flicker Hydration
-    if (this.FRoot && (this.FRoot.hasAttribute('data-bv-ssg') || this.FRoot.querySelector('[data-bv-ssg]'))) {
-      console.log("[Hydration] SSG pre-rendered content detected on " + rootID + ". Engaging Reactive Hydration...");
+    // Inject initial server-rendered state (window.__BV_SSR_DATA__) if emitted by mORMot SSR
+    if (typeof window.__BV_SSR_DATA__ !== 'undefined' && window.__BV_SSR_DATA__ !== null) {
+      d.FData.$ssr = window.__BV_SSR_DATA__;
+      window.__BV_CORE__.ssrData = window.__BV_SSR_DATA__;
+    } else if (!d.FData.$ssr) {
+      d.FData.$ssr = null;
+    }
+
+    // Check for Dynamic SSR or SSG Pre-rendered content for instant zero-flicker Hydration
+    if (this.FRoot && (
+          this.FRoot.hasAttribute('data-bv-ssr') ||
+          this.FRoot.hasAttribute('data-bv-ssg') ||
+          this.FRoot.querySelector('[data-bv-ssr]') ||
+          this.FRoot.querySelector('[data-bv-ssg]')
+        )) {
+      console.log("[Hydration] SSR/SSG pre-rendered content detected on " + rootID + ". Engaging Reactive Hydration...");
       this.FRoot.setAttribute('data-bv-hydrated', 'true');
+      window.__BV_CORE__.ssrHydrated = true;
     }
   end;
 
@@ -227,6 +244,13 @@ begin
   asm
     if (!window.__BV_CORE__.mixins) window.__BV_CORE__.mixins = [];
     window.__BV_CORE__.mixins.push(AMixin);
+  end;
+end;
+
+class function TBlaiseVue.GetSsrData: JSValue;
+begin
+  asm
+    return (typeof window !== 'undefined' && window.__BV_SSR_DATA__) ? window.__BV_SSR_DATA__ : null;
   end;
 end;
 
