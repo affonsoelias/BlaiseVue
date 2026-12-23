@@ -19121,6 +19121,19 @@ Begin
                              DirectorySeparator + Domains[I], FilterLow,
                              TestFiles);
 
+    If FindDelsafecPath = '' Then
+      Begin
+        For I := TestFiles.Count - 1 DownTo 0 Do
+          Begin
+            If Pos('delsafe', LowerCase(ExtractFileName(TestFiles[I]))) > 0 Then
+              Begin
+                WriteLn('  [skip] ', ExtractFileName(TestFiles[I]),
+                        ' (optional delsafec not installed)');
+                TestFiles.Delete(I);
+              End;
+          End;
+      End;
+
     RunVitest := (TestFiles.Count > 0);
     AllOk := True;
     CompiledCnt := 0;
@@ -21860,33 +21873,53 @@ End;
 
 { Runs headless end-to-end browser test suites validating navigation, forms, and hydration (bv test e2e). }
 Procedure CmdTestE2E;
+
+Var 
+  E2EScript, ExtraArgs: string;
+  I, RC: Integer;
 Begin
   WriteLn('=== BlaiseVue v' + GetCliVersion + ' Headless E2E Test Suite ===');
   If Not HasCommand('node') Then
     Begin
-      PrintNodeRequiredError('run headless E2E tests with Vitest');
+      PrintNodeRequiredError('run headless E2E tests');
+      Exit;
+    End;
+
+  E2EScript := GetSDKPath + 'tests' + DirectorySeparator + 'e2e' +
+               DirectorySeparator + 'browser_e2e.mjs';
+  If FileExists(E2EScript) And (FileExists(GetCurrentDir + DirectorySeparator +
+     'bin' + DirectorySeparator + 'bv.pas') Or FileExists(GetCurrentDir +
+     DirectorySeparator + 'tests' + DirectorySeparator + 'e2e' +
+     DirectorySeparator + 'browser_e2e.mjs')) Then
+    Begin
+      ExtraArgs := '';
+      For I := 3 To ParamCount Do
+        ExtraArgs := ExtraArgs + ' "' + ParamStr(I) + '"';
+      WriteLn('Executing real-browser Chromium CDP E2E journeys...');
+      {$IFDEF WINDOWS}
+      RC := ExecuteProcess('cmd', '/c node "' + E2EScript + '"' + ExtraArgs);
+      {$ELSE}
+      RC := ExecuteProcess('/bin/sh', '-c "node ''' + E2EScript + '''' +
+                           ExtraArgs + '"');
+      {$ENDIF}
+      If RC <> 0 Then Halt(RC);
       Exit;
     End;
 
   WriteLn(
-
-
      'Executing end-to-end user journeys (Routing, Forms, Themes, Hydration)...'
   );
 
   {$IFDEF WINDOWS}
-  ExecuteProcess('cmd',
-
-
+  RC := ExecuteProcess('cmd',
                '/c npx vitest run --testNamePattern="E2E|Integration|Hydration"'
   );
   {$ELSE}
-  ExecuteProcess('/bin/sh',
-
-
+  RC := ExecuteProcess('/bin/sh',
            '-c "npx vitest run --testNamePattern=\"E2E|Integration|Hydration\""'
   );
   {$ENDIF}
+  If RC <> 0 Then Halt(RC);
 End;
 
 // =====================================================================

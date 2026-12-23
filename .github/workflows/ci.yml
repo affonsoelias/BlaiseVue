@@ -77,6 +77,9 @@ jobs:
       - name: Run CLI & WebSocket smoke tests
         run: node tests/cli/cli_smoke.mjs
 
+      - name: Run real-browser E2E tests (Chromium CDP)
+        run: node tests/e2e/browser_e2e.mjs --optional
+
       - name: Install Vitest for SDK unit suites
         run: npm install --no-package-lock
 
@@ -90,6 +93,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\bin\bv.exe test --sdk routing_i18n --no-cache
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\bin\bv.exe test --sdk sfc_compiler --no-cache
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\bin\bv.exe test --sdk fullstack --no-cache
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\bin\bv.exe test --sdk platforms --no-cache
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -99,4 +106,6 @@ jobs:
           ./bin/bv test --sdk core --no-cache
           ./bin/bv test --sdk state --no-cache
           ./bin/bv test --sdk routing_i18n --no-cache
+          ./bin/bv test --sdk sfc_compiler --no-cache
+          ./bin/bv test --sdk fullstack --no-cache
           ./bin/bv test --sdk platforms --no-cache

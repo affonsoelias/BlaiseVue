@@ -583,9 +583,21 @@ function TBlaiseSsrEngine.InjectIntoShell(
 ): RawUtf8;
 var
   OutHtml: RawUtf8;
-  tStart, tEnd, headPos, bodyEndPos, appPos: Integer;
+  tStart, tEnd, headPos, headOpenPos, headCloseBracket, bodyEndPos, appPos: Integer;
 begin
   OutHtml := ShellHtml;
+
+  // Ensure <base href="/"> inside <head> so nested SSR routes (/products/1) resolve js/ and css/ from root
+  if Pos('<base ', LowerCase(OutHtml)) = 0 then
+  begin
+    headOpenPos := Pos('<head', LowerCase(OutHtml));
+    if headOpenPos > 0 then
+    begin
+      headCloseBracket := PosEx('>', OutHtml, headOpenPos);
+      if headCloseBracket > 0 then
+        OutHtml := Copy(OutHtml, 1, headCloseBracket) + #10'  <base href="/">' + Copy(OutHtml, headCloseBracket + 1, MaxInt);
+    end;
+  end;
 
   // Replace existing <title>...</title> or inject inside <head>
   if TitleText <> '' then
