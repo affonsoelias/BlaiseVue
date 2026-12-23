@@ -254,6 +254,9 @@ begin
             this.socket.onmessage = function(ev) {
               var payload = ev.data;
               try { payload = JSON.parse(ev.data); } catch(e) {}
+              if (typeof window !== 'undefined' && window.$studio && typeof window.$studio.trackWsFrame === 'function') {
+                window.$studio.trackWsFrame('IN', (payload && payload.event) ? payload.event : 'blaise-ws', payload);
+              }
               self.emit('message', payload);
               if (payload && typeof payload === 'object' && payload.event) {
                 self.emit(payload.event, payload.data !== undefined ? payload.data : payload);
@@ -280,6 +283,9 @@ begin
           }
           var msg = (typeof data === 'object') ? JSON.stringify(data) : String(data);
           this.socket.send(msg);
+          if (typeof window !== 'undefined' && window.$studio && typeof window.$studio.trackWsFrame === 'function') {
+            window.$studio.trackWsFrame('OUT', (data && data.event) ? data.event : 'blaise-ws', data);
+          }
           return true;
         },
 

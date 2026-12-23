@@ -159,6 +159,7 @@ begin
         invoke: function(service, method, params, onSuccess, onError) {
           var self = this;
           var callId = ++this.idCounter;
+          var startTime = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
           var normParams = (params !== undefined && params !== null) ? params : [];
           if (!Array.isArray(normParams)) {
             normParams = [normParams];
@@ -186,11 +187,19 @@ begin
               self.pendingCalls[callId] = {
                 resolve: function(val) {
                   clearTimeout(timer);
+                  var nowTs = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+                  if (typeof window !== 'undefined' && window.$studio && typeof window.$studio.trackRpcCall === 'function') {
+                    window.$studio.trackRpcCall(service, method, nowTs - startTime, 'ok', 'ws', normParams);
+                  }
                   if (onSuccess) onSuccess(val);
                   resolve(val);
                 },
                 reject: function(err) {
                   clearTimeout(timer);
+                  var nowTs = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+                  if (typeof window !== 'undefined' && window.$studio && typeof window.$studio.trackRpcCall === 'function') {
+                    window.$studio.trackRpcCall(service, method, nowTs - startTime, 'error', 'ws', normParams);
+                  }
                   var msg = (err && err.message) ? err.message : String(err);
                   var code = (err && err.code) ? err.code : -32603;
                   if (onError) onError(msg, code);
@@ -267,10 +276,18 @@ begin
           }
 
           fetchPromise.then(function(result) {
+            var nowTs = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+            if (typeof window !== 'undefined' && window.$studio && typeof window.$studio.trackRpcCall === 'function') {
+              window.$studio.trackRpcCall(service, method, nowTs - startTime, 'ok', 'http', normParams);
+            }
             if (typeof onSuccess === 'function') {
               try { onSuccess(result); } catch(e) { console.error('[BVRpc Callback Error]', e); }
             }
           }).catch(function(err) {
+            var nowTs = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+            if (typeof window !== 'undefined' && window.$studio && typeof window.$studio.trackRpcCall === 'function') {
+              window.$studio.trackRpcCall(service, method, nowTs - startTime, 'error', 'http', normParams);
+            }
             var msg = (err && err.message) ? err.message : String(err);
             var code = (err && err.code) ? err.code : -32603;
             if (typeof onError === 'function') {

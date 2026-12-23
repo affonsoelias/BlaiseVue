@@ -31,6 +31,7 @@ type
   TBVActionProc = reference to function(AContext: JSValue; APayload: JSValue): JSValue;
   TBVGetterFunc = reference to function(AState: JSValue): JSValue;
   TBVStoreSubscriberProc = reference to procedure(Slice: TBVStoreSlice; const AMutation: string; AState: JSValue; APayload: JSValue);
+  TBVStudioJumpFn = reference to function(Idx: Integer): Boolean;
 
   { Represents an isolated modular store slice (Pinia / Redux Toolkit style) }
   TBVStoreSlice = class
@@ -47,6 +48,7 @@ type
     FPipeline: TBVMiddlewarePipeline;
     FHistory: TBVStoreHistory;
     function BuildActionContext: TJSObject;
+    procedure EmitStudioTimeline(const AMutation: string);
   public
     constructor Create(AStore: TBVStore; const AName: string; AInitialState: JSValue);
     destructor Destroy; override;
@@ -190,6 +192,7 @@ begin
       Patch(JSONToSnapshot(AStateJSON));
     end);
   FHistory.RecordSnapshot('@@INIT', nil, FInitialStateRaw);
+  EmitStudioTimeline('@@INIT');
 end;
 
 destructor TBVStoreSlice.Destroy;
@@ -304,7 +307,10 @@ begin
       MutProc(FState, Ctx.Payload);
 
     if not FHistory.IsRestoring then
+    begin
       FHistory.RecordSnapshot(CleanName, Ctx.Payload, SnapshotToJSON(FState));
+      EmitStudioTimeline(CleanName);
+    end;
 
     Ctx.Complete(FState);
     FPipeline.ExecuteAfter(Ctx);
@@ -406,16 +412,64 @@ end;
 function TBVStoreSlice.Undo: Boolean;
 begin
   Result := FHistory.Undo;
+  if Result then
+    EmitStudioTimeline('@@UNDO');
 end;
 
 function TBVStoreSlice.Redo: Boolean;
 begin
   Result := FHistory.Redo;
+  if Result then
+    EmitStudioTimeline('@@REDO');
 end;
 
 function TBVStoreSlice.TimeTravel(Index: Integer): Boolean;
 begin
   Result := FHistory.JumpTo(Index);
+  if Result then
+    EmitStudioTimeline('@@JUMP:' + IntToStr(Index));
+end;
+
+procedure TBVStoreSlice.EmitStudioTimeline(const AMutation: string);
+var
+  SnapArr: TJSArray;
+  i, CurIdx, TotCount: Integer;
+  Sn: TBVStoreSnapshot;
+  ItemObj: TJSObject;
+  CurJson, SliceNm, MutNm: string;
+  RestoreCb: TBVStudioJumpFn;
+begin
+  TotCount := FHistory.Count;
+  CurIdx := FHistory.Cursor;
+  CurJson := SnapshotToJSON(FState);
+  SliceNm := FName;
+  MutNm := AMutation;
+
+  SnapArr := TJSArray.new;
+  for i := 0 to TotCount - 1 do
+  begin
+    Sn := FHistory.Snapshots[i];
+    if Sn <> nil then
+    begin
+      ItemObj := TJSObject.new;
+      ItemObj['index'] := Sn.Index;
+      ItemObj['mutation'] := Sn.Mutation;
+      ItemObj['timestamp'] := Sn.Timestamp;
+      ItemObj['stateJson'] := Sn.StateJSON;
+      SnapArr.push(ItemObj);
+    end;
+  end;
+
+  RestoreCb := function(Idx: Integer): Boolean
+    begin
+      Result := Self.TimeTravel(Idx);
+    end;
+
+  asm
+    if (typeof window !== 'undefined' && window.$studio && typeof window.$studio.recordStateSnapshot === 'function') {
+      window.$studio.recordStateSnapshot(SliceNm, MutNm, CurIdx, TotCount, CurJson, SnapArr, RestoreCb);
+    }
+  end;
 end;
 
 procedure TBVStoreSlice.EnableHistory(AMaxSnapshots: Integer);

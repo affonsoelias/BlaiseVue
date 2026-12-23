@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>BlaiseVue Studio 4.0 - Developer Cockpit</title>
+  <title>BlaiseVue Studio — Cockpit &amp; Database Modeler</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🛡️</text></svg>">
   <style>
     :root {
@@ -43,7 +43,6 @@
       overflow: hidden;
     }
 
-    /* Top Navigation Bar */
     .topbar {
       height: 56px;
       background-color: var(--bg-secondary);
@@ -54,14 +53,7 @@
       padding: 0 20px;
       z-index: 10;
     }
-    .brand {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      font-weight: 700;
-      font-size: 1.15rem;
-      letter-spacing: -0.02em;
-    }
+    .brand { display: flex; align-items: center; gap: 12px; font-weight: 700; font-size: 1.12rem; }
     .brand-badge {
       font-size: 0.72rem;
       background: linear-gradient(135deg, #10b981, #3b82f6);
@@ -71,272 +63,164 @@
       font-weight: 600;
       text-transform: uppercase;
     }
-    .topbar-actions {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-    }
+    .topbar-actions { display: flex; align-items: center; gap: 8px; }
     .status-dot {
-      width: 9px;
-      height: 9px;
-      border-radius: 50%;
+      width: 9px; height: 9px; border-radius: 50%;
       background-color: var(--accent-emerald);
       box-shadow: 0 0 8px var(--accent-emerald);
       display: inline-block;
     }
     .status-badge {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      font-size: 0.8rem;
-      color: var(--text-secondary);
-      background: var(--bg-tertiary);
-      padding: 4px 10px;
-      border-radius: 6px;
+      display: flex; align-items: center; gap: 6px; font-size: 0.78rem;
+      color: var(--text-secondary); background: var(--bg-tertiary);
+      padding: 4px 10px; border-radius: 6px;
     }
 
-    /* Buttons */
     .btn {
-      padding: 6px 12px;
-      border-radius: 6px;
-      font-size: 0.82rem;
-      font-weight: 600;
-      cursor: pointer;
-      border: 1px solid transparent;
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      transition: all 0.15s ease;
+      padding: 6px 12px; border-radius: 6px; font-size: 0.8rem; font-weight: 600;
+      cursor: pointer; border: 1px solid transparent;
+      display: inline-flex; align-items: center; gap: 6px; transition: all 0.15s ease;
     }
+    .btn-sm { padding: 4px 8px; font-size: 0.74rem; }
     .btn-primary { background: var(--accent-blue); color: white; }
     .btn-primary:hover { background: #2563eb; }
     .btn-success { background: var(--accent-emerald); color: white; }
     .btn-success:hover { background: #059669; }
+    .btn-danger { background: var(--accent-rose); color: white; }
     .btn-outline { background: transparent; border-color: var(--border-color); color: var(--text-primary); }
     .btn-outline:hover { background: var(--bg-tertiary); }
 
-    /* App Shell Layout */
-    .app-shell {
-      flex: 1;
-      display: flex;
-      overflow: hidden;
-    }
-
-    /* Sidebar Navigation */
+    .app-shell { flex: 1; display: flex; overflow: hidden; }
     .sidebar {
-      width: 240px;
-      background-color: var(--bg-secondary);
+      width: 248px; background-color: var(--bg-secondary);
       border-right: 1px solid var(--border-color);
-      display: flex;
-      flex-direction: column;
-      padding: 12px 8px;
-      gap: 4px;
+      display: flex; flex-direction: column; padding: 12px 8px; gap: 4px; overflow-y: auto;
     }
     .nav-item {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      padding: 10px 14px;
-      border-radius: 8px;
-      color: var(--text-secondary);
-      text-decoration: none;
-      font-size: 0.88rem;
-      font-weight: 500;
-      cursor: pointer;
-      transition: all 0.15s ease;
+      display: flex; align-items: center; gap: 10px; padding: 10px 12px;
+      border-radius: 8px; color: var(--text-secondary); text-decoration: none;
+      font-size: 0.85rem; font-weight: 500; cursor: pointer; transition: all 0.15s ease;
     }
-    .nav-item:hover {
-      background-color: var(--bg-tertiary);
-      color: var(--text-primary);
-    }
-    .nav-item.active {
-      background-color: rgba(59, 130, 246, 0.15);
-      color: var(--accent-blue);
-      font-weight: 600;
-    }
+    .nav-item:hover { background-color: var(--bg-tertiary); color: var(--text-primary); }
+    .nav-item.active { background-color: rgba(59, 130, 246, 0.15); color: var(--accent-blue); font-weight: 600; }
     .nav-item .badge {
-      margin-left: auto;
-      font-size: 0.75rem;
-      background: var(--bg-tertiary);
-      padding: 2px 6px;
-      border-radius: 10px;
+      margin-left: auto; font-size: 0.72rem; background: var(--bg-tertiary);
+      padding: 2px 6px; border-radius: 10px; color: var(--text-primary);
     }
 
-    /* Main Content Area */
-    .main-view {
-      flex: 1;
-      overflow-y: auto;
-      padding: 24px;
-      background-color: var(--bg-primary);
-    }
+    .main-view { flex: 1; overflow-y: auto; padding: 20px; background-color: var(--bg-primary); }
 
-    /* Cards & Stats */
     .grid-stats {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-      gap: 16px;
-      margin-bottom: 24px;
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+      gap: 14px; margin-bottom: 20px;
     }
     .stat-card {
-      background-color: var(--bg-secondary);
-      border: 1px solid var(--border-color);
-      border-radius: 10px;
-      padding: 18px;
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
+      background-color: var(--bg-secondary); border: 1px solid var(--border-color);
+      border-radius: 10px; padding: 16px; display: flex; flex-direction: column; gap: 5px;
     }
-    .stat-title {
-      font-size: 0.8rem;
-      color: var(--text-muted);
-      text-transform: uppercase;
-      font-weight: 600;
-      letter-spacing: 0.05em;
-    }
-    .stat-value {
-      font-size: 1.8rem;
-      font-weight: 700;
-      color: var(--text-primary);
-    }
-    .stat-desc {
-      font-size: 0.8rem;
-      color: var(--accent-emerald);
-    }
+    .stat-title { font-size: 0.76rem; color: var(--text-muted); text-transform: uppercase; font-weight: 600; letter-spacing: 0.05em; }
+    .stat-value { font-size: 1.65rem; font-weight: 700; color: var(--text-primary); }
+    .stat-desc { font-size: 0.78rem; color: var(--accent-emerald); }
 
-    /* Section Card */
     .card {
-      background-color: var(--bg-secondary);
-      border: 1px solid var(--border-color);
-      border-radius: 12px;
-      padding: 20px;
-      margin-bottom: 24px;
+      background-color: var(--bg-secondary); border: 1px solid var(--border-color);
+      border-radius: 12px; padding: 18px; margin-bottom: 20px;
     }
     .card-header {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      margin-bottom: 16px;
-      padding-bottom: 12px;
-      border-bottom: 1px solid var(--border-color);
+      display: flex; justify-content: space-between; align-items: center;
+      margin-bottom: 14px; padding-bottom: 10px; border-bottom: 1px solid var(--border-color); gap: 12px; flex-wrap: wrap;
     }
-    .card-title {
-      font-size: 1.1rem;
-      font-weight: 600;
-    }
+    .card-title { font-size: 1.05rem; font-weight: 600; }
 
-    /* Split Pane for Component Tree */
     .split-pane {
-      display: flex;
-      height: calc(100vh - 180px);
-      border: 1px solid var(--border-color);
-      border-radius: 12px;
-      overflow: hidden;
-      background: var(--bg-secondary);
+      display: flex; height: calc(100vh - 140px); border: 1px solid var(--border-color);
+      border-radius: 12px; overflow: hidden; background: var(--bg-secondary);
     }
-    .split-list {
-      width: 320px;
-      border-right: 1px solid var(--border-color);
-      display: flex;
-      flex-direction: column;
+    .split-list { width: 300px; border-right: 1px solid var(--border-color); display: flex; flex-direction: column; }
+    .search-box { padding: 10px; border-bottom: 1px solid var(--border-color); }
+    .search-input, .form-input, .form-select {
+      width: 100%; background: var(--bg-primary); border: 1px solid var(--border-color);
+      padding: 7px 10px; border-radius: 6px; color: var(--text-primary); font-size: 0.82rem; outline: none;
     }
-    .search-box {
-      padding: 12px;
-      border-bottom: 1px solid var(--border-color);
-    }
-    .search-input {
-      width: 100%;
-      background: var(--bg-primary);
-      border: 1px solid var(--border-color);
-      padding: 8px 12px;
-      border-radius: 6px;
-      color: var(--text-primary);
-      font-size: 0.85rem;
-      outline: none;
-    }
-    .comp-scroll {
-      flex: 1;
-      overflow-y: auto;
-    }
+    .comp-scroll { flex: 1; overflow-y: auto; }
     .comp-item {
-      padding: 10px 16px;
-      border-bottom: 1px solid var(--border-color);
-      cursor: pointer;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      transition: background 0.12s;
+      padding: 10px 14px; border-bottom: 1px solid var(--border-color); cursor: pointer;
+      display: flex; justify-content: space-between; align-items: center;
     }
     .comp-item:hover { background-color: var(--bg-tertiary); }
     .comp-item.active { background-color: rgba(59, 130, 246, 0.15); border-left: 3px solid var(--accent-blue); }
-    .comp-item-name { font-weight: 600; font-size: 0.88rem; }
-    .comp-item-tag { font-size: 0.75rem; color: var(--text-muted); font-family: var(--font-mono); }
-    .comp-detail {
-      flex: 1;
-      overflow-y: auto;
-      padding: 24px;
-    }
+    .comp-item-name { font-weight: 600; font-size: 0.86rem; }
+    .comp-item-tag { font-size: 0.74rem; color: var(--text-muted); font-family: var(--font-mono); }
+    .comp-detail { flex: 1; overflow-y: auto; padding: 20px; }
 
-    /* Tables */
-    .data-table {
-      width: 100%;
-      border-collapse: collapse;
-      font-size: 0.85rem;
-    }
-    .data-table th, .data-table td {
-      padding: 10px 12px;
-      border-bottom: 1px solid var(--border-color);
-      text-align: left;
-    }
-    .data-table th {
-      color: var(--text-muted);
-      font-weight: 600;
-      text-transform: uppercase;
-      font-size: 0.75rem;
-    }
-    .badge-pill {
-      font-size: 0.75rem;
-      padding: 3px 8px;
-      border-radius: 12px;
-      font-weight: 600;
-    }
-    .badge-blue { background: rgba(59, 130, 246, 0.15); color: var(--accent-blue); }
-    .badge-emerald { background: rgba(16, 185, 129, 0.15); color: var(--accent-emerald); }
-    .badge-purple { background: rgba(139, 92, 246, 0.15); color: var(--accent-purple); }
+    .data-table { width: 100%; border-collapse: collapse; font-size: 0.83rem; }
+    .data-table th, .data-table td { padding: 9px 10px; border-bottom: 1px solid var(--border-color); text-align: left; }
+    .data-table th { color: var(--text-muted); font-weight: 600; text-transform: uppercase; font-size: 0.72rem; }
+    .badge-pill { font-size: 0.72rem; padding: 2px 8px; border-radius: 12px; font-weight: 600; display: inline-block; }
+    .badge-blue { background: rgba(59, 130, 246, 0.16); color: var(--accent-blue); }
+    .badge-emerald { background: rgba(16, 185, 129, 0.16); color: var(--accent-emerald); }
+    .badge-purple { background: rgba(139, 92, 246, 0.16); color: var(--accent-purple); }
+    .badge-amber { background: rgba(245, 158, 11, 0.18); color: var(--accent-amber); }
+    .badge-rose { background: rgba(244, 63, 94, 0.18); color: var(--accent-rose); }
 
-    /* Code & Terminal */
     pre.code-block {
-      background: var(--bg-primary);
-      padding: 16px;
-      border-radius: 8px;
-      font-family: var(--font-mono);
-      font-size: 0.82rem;
-      overflow-x: auto;
-      border: 1px solid var(--border-color);
-      color: #38bdf8;
-      line-height: 1.5;
+      background: var(--bg-primary); padding: 14px; border-radius: 8px;
+      font-family: var(--font-mono); font-size: 0.8rem; overflow-x: auto;
+      border: 1px solid var(--border-color); color: #38bdf8; line-height: 1.45;
     }
     .terminal-window {
-      background: #090d16;
-      border: 1px solid #1e293b;
-      border-radius: 8px;
-      padding: 16px;
-      font-family: var(--font-mono);
-      font-size: 0.82rem;
-      color: #10b981;
-      height: 380px;
-      overflow-y: auto;
-      line-height: 1.6;
+      background: #090d16; border: 1px solid #1e293b; border-radius: 8px;
+      padding: 14px; font-family: var(--font-mono); font-size: 0.8rem;
+      color: #10b981; height: 340px; overflow-y: auto; line-height: 1.55; white-space: pre-wrap;
     }
+
+    /* ER Modeler Layout */
+    .er-workspace {
+      display: grid; grid-template-columns: 1fr 380px; gap: 16px; height: calc(100vh - 170px);
+    }
+    .er-canvas-wrap {
+      position: relative; overflow: auto; border: 1px solid var(--border-color); border-radius: 12px;
+      background-color: var(--bg-primary);
+      background-image: radial-gradient(rgba(148, 163, 184, 0.18) 1px, transparent 1px);
+      background-size: 22px 22px;
+      min-height: 520px;
+    }
+    .er-canvas-stage { position: relative; width: 1600px; height: 1000px; }
+    svg.er-svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 1; }
+    .er-table-card {
+      position: absolute; width: 245px; background: var(--bg-secondary);
+      border: 1.5px solid var(--border-color); border-radius: 10px; z-index: 2;
+      box-shadow: 0 10px 25px rgba(0,0,0,0.28); user-select: none;
+    }
+    .er-table-card.selected { border-color: var(--accent-blue); box-shadow: 0 0 0 2px rgba(59,130,246,0.3); }
+    .er-table-header {
+      padding: 9px 12px; background: rgba(59, 130, 246, 0.12); border-bottom: 1px solid var(--border-color);
+      border-radius: 8px 8px 0 0; display: flex; align-items: center; justify-content: space-between;
+      cursor: grab; font-weight: 700; font-size: 0.88rem;
+    }
+    .er-col-row {
+      padding: 6px 10px; font-size: 0.78rem; display: flex; justify-content: space-between; align-items: center;
+      border-bottom: 1px solid rgba(51, 65, 85, 0.45); font-family: var(--font-mono);
+    }
+    .er-col-row:last-child { border-bottom: none; }
+    .er-inspector {
+      border: 1px solid var(--border-color); border-radius: 12px; background: var(--bg-secondary);
+      padding: 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px;
+    }
+
+    /* Time-Travel Timeline */
+    .timeline-layout { display: grid; grid-template-columns: 340px 1fr; gap: 16px; }
+    .timeline-item {
+      padding: 10px 12px; border: 1px solid var(--border-color); border-radius: 8px; margin-bottom: 8px;
+      cursor: pointer; display: flex; justify-content: space-between; align-items: center;
+      background: var(--bg-primary); transition: border-color 0.15s;
+    }
+    .timeline-item.active { border-color: var(--accent-emerald); background: rgba(16, 185, 129, 0.12); }
 
     /* WebSocket Stream */
     .ws-event-row {
-      display: flex;
-      gap: 12px;
-      padding: 10px 12px;
-      border-bottom: 1px solid var(--border-color);
-      font-size: 0.82rem;
-      align-items: center;
-      font-family: var(--font-mono);
+      display: flex; gap: 10px; padding: 8px 10px; border-bottom: 1px solid var(--border-color);
+      font-size: 0.8rem; align-items: center; font-family: var(--font-mono);
     }
     .ws-in { color: var(--accent-emerald); font-weight: 700; }
     .ws-out { color: var(--accent-blue); font-weight: 700; }
@@ -345,50 +229,58 @@
 </head>
 <body>
 
-  <!-- Top Bar -->
   <header class="topbar">
     <div class="brand">
       <span>🛡️ BlaiseVue Studio</span>
-      <span class="brand-badge">v4.0 Cockpit</span>
+      <span class="brand-badge">Cockpit &amp; Modeler</span>
     </div>
 
     <div class="topbar-actions">
       <div class="status-badge">
         <span class="status-dot"></span>
-        <span id="studioWsStatus">Studio Connected (ws://localhost:9000/ws)</span>
+        <span id="studioWsStatus">Studio Connected</span>
       </div>
-      <button class="btn btn-primary" onclick="runBuild()">▶ Build App</button>
-      <button class="btn btn-success" onclick="runTests()">🧪 Run Tests</button>
-      <button class="btn btn-outline" onclick="pingMormot()">⚡ Ping mORMot 2</button>
+      <button class="btn btn-primary" onclick="runBuild()">▶ Build</button>
+      <button class="btn btn-success" onclick="runTests()">🧪 Tests</button>
+      <button class="btn btn-outline" onclick="pingMormot()">⚡ Ping mORMot</button>
       <button class="btn btn-outline" onclick="toggleTheme()">🌓 Theme</button>
     </div>
   </header>
 
-  <!-- Shell Layout -->
   <div class="app-shell">
-    <!-- Sidebar -->
     <aside class="sidebar">
       <a class="nav-item active" data-tab="overview" onclick="switchTab('overview')">
         <span>📊 Overview / Cockpit</span>
+      </a>
+      <a class="nav-item" data-tab="modeler" onclick="switchTab('modeler')">
+        <span>🗄️ ER Database Modeler</span>
+        <span class="badge" id="badgeSchemaCount">0</span>
+      </a>
+      <a class="nav-item" data-tab="timetravel" onclick="switchTab('timetravel')">
+        <span>⏱️ Time-Travel State</span>
+        <span class="badge" id="badgeTimelineCount">0</span>
+      </a>
+      <a class="nav-item" data-tab="telemetry" onclick="switchTab('telemetry')">
+        <span>📡 RPC &amp; DB Telemetry</span>
+        <span class="badge" id="badgeTelemetryCount">0</span>
       </a>
       <a class="nav-item" data-tab="components" onclick="switchTab('components')">
         <span>🌳 Component Tree</span>
         <span class="badge" id="badgeCompCount">0</span>
       </a>
       <a class="nav-item" data-tab="websocket" onclick="switchTab('websocket')">
-        <span>⚡ WebSocket Live Monitor</span>
+        <span>⚡ WebSocket Monitor</span>
         <span class="badge" id="badgeWsCount">0</span>
       </a>
       <a class="nav-item" data-tab="tests" onclick="switchTab('tests')">
         <span>🧪 Vitest &amp; Console</span>
       </a>
       <a class="nav-item" data-tab="routes" onclick="switchTab('routes')">
-        <span>🌐 Routes &amp; API Explorer</span>
+        <span>🌐 Routes &amp; API</span>
         <span class="badge" id="badgeRoutesCount">0</span>
       </a>
     </aside>
 
-    <!-- Main Content Views -->
     <main class="main-view">
       
       <!-- TAB 1: OVERVIEW -->
@@ -397,51 +289,173 @@
           <div class="stat-card">
             <span class="stat-title">Componentes .bv</span>
             <span class="stat-value" id="statComps">0</span>
-            <span class="stat-desc">Analisados no AST</span>
+            <span class="stat-desc">Analisados no Projeto</span>
           </div>
           <div class="stat-card">
             <span class="stat-title">Rotas SPA</span>
             <span class="stat-value" id="statRoutes">0</span>
-            <span class="stat-desc">HTML5 History API</span>
+            <span class="stat-desc">Extraídas de app.bv</span>
+          </div>
+          <div class="stat-card">
+            <span class="stat-title">Entidades ER</span>
+            <span class="stat-value" id="statTables">0</span>
+            <span class="stat-desc">Modelador ORM/CRUD</span>
           </div>
           <div class="stat-card">
             <span class="stat-title">Linhas de Pascal</span>
-            <span class="stat-value" id="statPascalLines">34,600+</span>
-            <span class="stat-desc">Compiladas em 0.2s</span>
+            <span class="stat-value" id="statPascalLines">0</span>
+            <span class="stat-desc">src/ + server-mormot/</span>
           </div>
           <div class="stat-card">
             <span class="stat-title">mORMot 2 Server</span>
-            <span class="stat-value" id="statMormot" style="color: #10b981;">Online :8090</span>
-            <span class="stat-desc">Ultra-High Throughput</span>
+            <span class="stat-value" id="statMormot" style="font-size:1.25rem; color: var(--text-muted);">Checking...</span>
+            <span class="stat-desc" id="statMormotSub">Porta :8090</span>
           </div>
         </div>
 
         <div class="card">
           <div class="card-header">
             <h2 class="card-title">⚡ Ações Rápidas do Desenvolvedor</h2>
-            <span style="font-size: 0.8rem; color: var(--text-muted);">Dispare comandos CLI sem sair do navegador</span>
+            <span style="font-size: 0.8rem; color: var(--text-muted);">Dispare comandos CLI diretamente pelo Cockpit</span>
           </div>
-          <div style="display: flex; gap: 12px; flex-wrap: wrap;">
-            <button class="btn btn-primary" onclick="runBuild()">🔨 Executar Build de Desenvolvimento (`bv run dev`)</button>
-            <button class="btn btn-success" onclick="runTests()">🧪 Rodar Suíte Vitest (`bv test`)</button>
-            <button class="btn btn-outline" onclick="syncMobile()">📱 Sincronizar Capacitor Android (`bv mobile sync`)</button>
-            <button class="btn btn-outline" onclick="syncDesktop()">🖥️ Sincronizar Desktop WebUI (`bv desktop sync`)</button>
-            <button class="btn btn-outline" onclick="scaffoldCrudDialog()">📦 Scaffolding CRUD mORMot 2</button>
+          <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+            <button class="btn btn-primary" onclick="runBuild()">🔨 Build (`bv build`)</button>
+            <button class="btn btn-success" onclick="runTests()">🧪 Testes (`bv test`)</button>
+            <button class="btn btn-outline" onclick="switchTab('modeler')">🗄️ Abrir ER Modeler</button>
+            <button class="btn btn-outline" onclick="syncMobile()">📱 Sync Capacitor (`bv mobile sync`)</button>
+            <button class="btn btn-outline" onclick="syncDesktop()">🖥️ Sync Desktop (`bv desktop sync`)</button>
+            <button class="btn btn-outline" onclick="scaffoldCrudDialog()">📦 Scaffolding CRUD Rápido</button>
           </div>
         </div>
 
         <div class="card">
           <div class="card-header">
             <h2 class="card-title">🏗️ Arquitetura do Projeto Ativo</h2>
-            <span class="badge-pill badge-emerald">BlaiseVue 4.0 Multiplataforma</span>
+            <span class="badge-pill badge-emerald">BlaiseVue Studio Cockpit</span>
           </div>
-          <div style="font-size: 0.9rem; line-height: 1.6; color: var(--text-secondary);" id="projectOverviewDetails">
+          <div style="font-size: 0.88rem; line-height: 1.65; color: var(--text-secondary);" id="projectOverviewDetails">
             Carregando informações do projeto...
           </div>
         </div>
       </section>
 
-      <!-- TAB 2: COMPONENT TREE & AST INSPECTOR -->
+      <!-- TAB 2: VISUAL DATABASE ER MODELER -->
+      <section id="tab-modeler" style="display: none;">
+        <div class="card" style="padding: 12px 16px; margin-bottom: 14px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;">
+            <div>
+              <strong style="font-size: 1rem;">🗄️ Visual Database ER Designer &amp; One-Click mORMot Generator</strong>
+              <span style="font-size: 0.78rem; color: var(--text-muted); margin-left: 8px;">Arraste entidades, crie Foreign Keys / Master-Detail e gere ORM + CRUD + Views `.bv`.</span>
+            </div>
+            <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+              <button class="btn btn-outline btn-sm" onclick="addErTable()">+ Nova Tabela</button>
+              <button class="btn btn-outline btn-sm" onclick="autoLayoutEr()">📐 Auto Layout</button>
+              <button class="btn btn-outline btn-sm" onclick="saveErSchema()">💾 Salvar .blaise-schema.json</button>
+              <button class="btn btn-primary btn-sm" onclick="previewErCode()">👁️ Preview Pascal &amp; SQL</button>
+              <button class="btn btn-success btn-sm" onclick="generateAllErTables()">⚡ Gerar Todas (ORM+CRUD+.bv)</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="er-workspace">
+          <div class="er-canvas-wrap" id="erCanvasWrap">
+            <div class="er-canvas-stage" id="erCanvasStage">
+              <svg class="er-svg" id="erSvgLines"></svg>
+              <div id="erNodesLayer"></div>
+            </div>
+          </div>
+
+          <aside class="er-inspector" id="erInspector">
+            <div style="color: var(--text-muted); font-size: 0.85rem;">Selecione uma tabela no diagrama para editar colunas, FK e gerar código.</div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- TAB 3: REACTIVE TIME-TRAVEL STATE INSPECTOR -->
+      <section id="tab-timetravel" style="display: none;">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">⏱️ BlaiseX Time-Travel State Timeline</h2>
+              <p style="font-size: 0.78rem; color: var(--text-muted); margin-top: 3px;">Inspecione snapshots de estado reativo e viaje no tempo clicando em qualquer mutação.</p>
+            </div>
+            <div style="display: flex; gap: 8px; align-items: center;">
+              <select class="form-select" id="ttSliceSelect" style="width: 170px;" onchange="renderTimeTravelTab()"></select>
+              <button class="btn btn-outline btn-sm" onclick="stepTimeTravel(-1)">⏮️ Undo</button>
+              <button class="btn btn-outline btn-sm" onclick="stepTimeTravel(1)">⏭️ Redo</button>
+              <button class="btn btn-primary btn-sm" onclick="refreshTelemetry()">🔄 Atualizar</button>
+            </div>
+          </div>
+
+          <div class="timeline-layout">
+            <div id="ttTimelineList" style="max-height: 480px; overflow-y: auto; padding-right: 4px;">
+              <div style="color: var(--text-muted); font-size: 0.83rem;">Nenhum snapshot recebido ainda. Conecte uma app com `TBVStore` / `$studio` ou envie eventos via telemetry ingest.</div>
+            </div>
+            <div>
+              <h3 style="font-size: 0.9rem; margin-bottom: 8px;">Snapshot State (JSON) &amp; Diff</h3>
+              <pre class="code-block" id="ttStateInspector" style="min-height: 220px;">{}</pre>
+              <h3 style="font-size: 0.9rem; margin: 14px 0 8px 0;">Mudanças vs Snapshot Anterior</h3>
+              <pre class="code-block" id="ttStateDiff" style="min-height: 140px; color: #10b981;">Selecione um snapshot para visualizar o diff.</pre>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: LIVE RPC, WS & DB TELEMETRY -->
+      <section id="tab-telemetry" style="display: none;">
+        <div class="grid-stats">
+          <div class="stat-card">
+            <span class="stat-title">JSON-RPC 2.0 Calls</span>
+            <span class="stat-value" id="telRpcTotal">0</span>
+            <span class="stat-desc" id="telRpcAvg">Avg: 0 ms | Erros: 0</span>
+          </div>
+          <div class="stat-card">
+            <span class="stat-title">Database Queries</span>
+            <span class="stat-value" id="telDbTotal">0</span>
+            <span class="stat-desc" id="telDbAvg">Avg: 0 ms | mORMot: 0</span>
+          </div>
+          <div class="stat-card">
+            <span class="stat-title">WebSocket Frames</span>
+            <span class="stat-value" id="telWsTotal">0</span>
+            <span class="stat-desc" id="telWsDir">IN: 0 | OUT: 0</span>
+          </div>
+          <div class="stat-card">
+            <span class="stat-title">mORMot 2 Native SSR</span>
+            <span class="stat-value" id="telSsrHits">0</span>
+            <span class="stat-desc" id="telSsrLast">Último render: 0 μs</span>
+          </div>
+        </div>
+
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px;">
+          <div class="card">
+            <div class="card-header">
+              <h2 class="card-title">🚀 Throughput JSON-RPC 2.0</h2>
+              <button class="btn btn-outline btn-sm" onclick="refreshTelemetry()">🔄 Refresh</button>
+            </div>
+            <div style="max-height: 360px; overflow-y: auto;">
+              <table class="data-table">
+                <thead><tr><th>Serviço.Método</th><th>Transp.</th><th>Latência</th><th>Status</th></tr></thead>
+                <tbody id="telRpcBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2 class="card-title">🗃️ Queries SQL / ORM</h2>
+              <span class="badge-pill badge-purple" id="telMormotBadge">mORMot Offline</span>
+            </div>
+            <div style="max-height: 360px; overflow-y: auto;">
+              <table class="data-table">
+                <thead><tr><th>Engine</th><th>Operação</th><th>Entidade</th><th>Tempo</th></tr></thead>
+                <tbody id="telDbBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 5: COMPONENT TREE -->
       <section id="tab-components" style="display: none;">
         <div class="split-pane">
           <div class="split-list">
@@ -452,118 +466,58 @@
           </div>
           <div class="comp-detail" id="compDetailView">
             <div style="text-align: center; color: var(--text-muted); margin-top: 100px;">
-              Selecione um componente para inspecionar AST, props, eventos e código fonte.
+              Selecione um componente para inspecionar props e código fonte.
             </div>
           </div>
         </div>
       </section>
 
-      <!-- TAB 3: WEBSOCKET LIVE MONITOR -->
+      <!-- TAB 6: WEBSOCKET LIVE MONITOR -->
       <section id="tab-websocket" style="display: none;">
         <div class="card">
           <div class="card-header">
             <div>
-              <h2 class="card-title">⚡ Monitor de Tráfego WebSocket em Tempo Real</h2>
-              <p style="margin: 4px 0 0 0; font-size: 0.82rem; color: var(--text-muted);">
-                Inspeciona frames enviados e recebidos pelo cliente, devtools e conexões mORMot 2.
-              </p>
+              <h2 class="card-title">⚡ Monitor WebSocket em Tempo Real</h2>
+              <p style="margin: 4px 0 0 0; font-size: 0.8rem; color: var(--text-muted);">Frames capturados entre clientes BlaiseVue, DevTools e Studio Hub.</p>
             </div>
             <div style="display: flex; gap: 8px;">
-              <button class="btn btn-outline" onclick="sendMockPacket()">📨 Enviar Pacote Teste</button>
-              <button class="btn btn-outline" onclick="clearWsLog()">🗑️ Limpar Log</button>
+              <button class="btn btn-outline btn-sm" onclick="sendMockPacket()">📨 Enviar Pacote Teste</button>
+              <button class="btn btn-outline btn-sm" onclick="clearWsLog()">🗑️ Limpar Log</button>
             </div>
           </div>
-
-          <div style="max-height: 550px; overflow-y: auto;" id="wsStreamContainer">
+          <div style="max-height: 520px; overflow-y: auto;" id="wsStreamContainer">
             <div class="ws-event-row">
               <span class="ws-event">[SYSTEM]</span>
-              <span style="color: var(--text-muted);">Iniciando monitor WebSocket do BlaiseVue Studio...</span>
+              <span style="color: var(--text-muted);">Monitor WebSocket do BlaiseVue Studio ativo.</span>
             </div>
           </div>
         </div>
       </section>
 
-      <!-- TAB 4: VITEST & TERMINAL RUNNER -->
+      <!-- TAB 7: VITEST & TERMINAL RUNNER -->
       <section id="tab-tests" style="display: none;">
         <div class="card">
           <div class="card-header">
-            <h2 class="card-title">🧪 Console do Terminal &amp; Testes Automatizados</h2>
+            <h2 class="card-title">🧪 Console do Terminal &amp; Gerador</h2>
             <div style="display: flex; gap: 8px;">
-              <button class="btn btn-success" onclick="runTests()">Executar Vitest</button>
-              <button class="btn btn-outline" onclick="clearConsole()">Limpar Console</button>
+              <button class="btn btn-success btn-sm" onclick="runTests()">Executar Testes</button>
+              <button class="btn btn-outline btn-sm" onclick="clearConsole()">Limpar Console</button>
             </div>
           </div>
-          <div class="terminal-window" id="terminalOutput">[BlaiseVue Studio Console pronto]
-Clique em "Executar Vitest" ou "Build App" para acompanhar a execução aqui em tempo real.</div>
+          <div class="terminal-window" id="terminalOutput">[BlaiseVue Studio Console pronto]</div>
         </div>
       </section>
 
-      <!-- TAB 5: ROUTES & REST EXPLORER -->
+      <!-- TAB 8: ROUTES & API EXPLORER -->
       <section id="tab-routes" style="display: none;">
         <div class="card">
           <div class="card-header">
-            <h2 class="card-title">🌐 Rotas SPA Registradas</h2>
+            <h2 class="card-title">🌐 Rotas SPA Registradas (src/app.bv)</h2>
             <span class="badge-pill badge-blue">Frontend Routing</span>
           </div>
           <table class="data-table">
-            <thead>
-              <tr>
-                <th>Caminho (URL)</th>
-                <th>Componente de Exibição</th>
-                <th>Requer Autenticação</th>
-                <th>Ações</th>
-              </tr>
-            </thead>
+            <thead><tr><th>Caminho (URL)</th><th>Componente</th><th>Auth Guard</th><th>Ações</th></tr></thead>
             <tbody id="routesTableBody"></tbody>
-          </table>
-        </div>
-
-        <div class="card" style="margin-top: 24px;">
-          <div class="card-header">
-            <h2 class="card-title">⚙️ Endpoints REST do Backend mORMot 2</h2>
-            <span class="badge-pill badge-purple">High Throughput REST</span>
-          </div>
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th>Método</th>
-                <th>Endpoint</th>
-                <th>Modelo / Módulo</th>
-                <th>Autenticação JWT</th>
-              </tr>
-            </thead>
-            <tbody id="mormotEndpointsBody">
-              <tr>
-                <td><span class="badge-pill badge-emerald">GET</span></td>
-                <td><code>/api/status</code></td>
-                <td>Server Core</td>
-                <td>Público</td>
-              </tr>
-              <tr>
-                <td><span class="badge-pill badge-blue">POST</span></td>
-                <td><code>/api/auth/login</code></td>
-                <td>AuthService</td>
-                <td>Público</td>
-              </tr>
-              <tr>
-                <td><span class="badge-pill badge-emerald">GET</span></td>
-                <td><code>/api/products</code></td>
-                <td>Product CRUD</td>
-                <td>Opcional</td>
-              </tr>
-              <tr>
-                <td><span class="badge-pill badge-blue">POST</span></td>
-                <td><code>/api/products</code></td>
-                <td>Product CRUD</td>
-                <td><span class="badge-pill badge-purple">JWT Bearer</span></td>
-              </tr>
-              <tr>
-                <td><span class="badge-pill badge-emerald">GET</span></td>
-                <td><code>/api/docs</code></td>
-                <td>SwaggerService (OpenAPI 3.0)</td>
-                <td>Público</td>
-              </tr>
-            </tbody>
           </table>
         </div>
       </section>
@@ -571,7 +525,6 @@ Clique em "Executar Vitest" ou "Build App" para acompanhar a execução aqui em 
     </main>
   </div>
 
-  <!-- Studio External Script to prevent inline HTML parser termination -->
   <script src="/studio.js"></script>
 </body>
 </html>

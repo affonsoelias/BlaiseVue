@@ -12,19 +12,19 @@ Operating at `http://localhost:9000`, BlaiseVue Studio provides visual component
 ┌────────────────────────────────────────────────────────────────────────┐
 │                   BlaiseVue Studio Cockpit UI                          │
 │     Web Dashboard (http://localhost:9000) • Dark/Light Mode            │
-│  [Overview] • [Component Tree] • [WS Monitor] • [Vitest] • [Routes]    │
+│  [Overview] • [ER Modeler] • [Time-Travel] • [Telemetry] • [WS] • ...  │
 └───────────────────────────────────┬────────────────────────────────────┘
                                     │ HTTP REST + WebSocket (/ws)
                                     ▼
 ┌────────────────────────────────────────────────────────────────────────┐
 │              Studio Hub & Dev Server (studio-server.js)                │
-│    Project Scanner  •  AST Parser  •  HMR Watcher  •  CLI Bridge       │
+│  ER Schema Engine (.blaise-schema.json) • Time-Travel • Telemetry Poll │
 └──────────────┬────────────────────┬────────────────────┬───────────────┘
                │                    │                    │
                ▼                    ▼                    ▼
      [ Frontend Client ]    [ mORMot 2 Backend ]   [ CLI Runner ]
-       TBVStudioClient         WebSocket Stream       bv run build
-       window.$studio           REST Endpoints         bv test
+       TBVStudioClient        /api/telemetry         bv build / test
+       TBVStore / $rpc        /api/ssr/status        bv mormot crud
 ```
 
 ---
@@ -39,6 +39,7 @@ bv studio
 
 Options:
 - `--port <number>`: Specify custom port (default: `9000`).
+- `--mormot-port <number>`: Specify mORMot 2 backend port for telemetry polling (auto-detected from `server-mormot/.env`, default `8090`).
 - `--no-open`: Prevents automatic browser launch.
 
 Example:
@@ -104,8 +105,28 @@ Output:
 ---
 
 ### 5. 🌐 Routes & REST API Explorer
-- **SPA Frontend Routes**: Displays all registered client-side routes, path parameters, component mappings, and JWT authentication requirements.
-- **mORMot 2 REST Endpoints**: Lists active backend microservice routes (`GET`, `POST`, `PUT`, `DELETE`), target records, and role requirements.
+- **SPA Frontend Routes**: Dynamically parsed from `src/app.bv`, displaying registered client-side routes, component mappings, auth guards, and direct SSR preview links.
+- **mORMot 2 Telemetry & Status**: Inspects active backend health, request throughput, and SSR route count.
+
+---
+
+### 6. 🗄️ Visual Database ER Modeler & One-Click Generator
+- **Interactive SVG Entity Diagram**: Drag entity cards across a grid canvas with live curved foreign-key (`N:1 FK`) and master-detail (`1:* Detail`) cardinality connectors.
+- **Schema Persistence & Auto-Discovery**: Automatically parses existing `T<Model> = record` definitions from `server-mormot/ServerModels.pas` and saves canvas layouts + custom columns to `.blaise-schema.json`.
+- **Live Pascal & SQL DDL Preview**: Inspect generated `ServerModels.pas` records and `CREATE TABLE ... FOREIGN KEY ...` DDL before writing files.
+- **One-Click Code Generation**: Generates or updates `ServerModels.pas`, `Crud<Model>.pas`, `ServerApp.pas` endpoints, `src/views/<Model>View.bv`, and `src/app.bv` routes in topological dependency order (`bv mormot crud`).
+
+---
+
+### 7. ⏱️ Reactive Time-Travel State Timeline Inspector
+- **Automatic `TBVStore` Streaming**: Every `BlaiseX` slice automatically emits mutation snapshots (`@@INIT`, mutations, `@@UNDO`/`@@REDO`) with cursor positions and JSON state.
+- **Diff & Remote Travel**: View JSON diffs between snapshots and click **Viajar** (or **Undo** / **Redo**) in Studio to jump the live running application back or forward over WebSocket (`studio:time-travel`).
+
+---
+
+### 8. 📡 Live JSON-RPC, WebSocket & DB Telemetry
+- **Throughput & Latency Metrics**: Tracks client `BVRpc` call counts, average latency (ms), error rate, WebSocket `IN`/`OUT` frames, and database queries.
+- **mORMot 2 Native Polling (`GET /api/telemetry`)**: Merges live backend metrics (`dbQueries`, `dbLastQueryUs`, `rpcCalls`, `wsFrames`, `ssrRenders`, `ssrLastUs`) directly into the Telemetry tab.
 
 ---
 
@@ -126,29 +147,22 @@ TBVStudioClient.SendEvent('user:action', ActionPayload);
 // 3. Inspect component reactive state in Studio tree
 TBVStudioClient.InspectState('OrderGrid', this['Orders']);
 
-// 4. Trace WebSocket network frames
+// 4. Trace WebSocket, RPC & DB telemetry
 TBVStudioClient.TrackWebSocketFrame('OUT', 'orders:subscribe', SubPayload);
+TBVStudioClient.TrackRpcCall('OrderService', 'Create', 8.4, 'ok', 'http', nil);
+TBVStudioClient.TrackDbQuery('mORMot-ORM', 'SELECT', 'orders', 0.9, 12);
+
+// 5. Inspect summary & trigger state time-travel
+Summary := TBVStudioClient.GetTelemetrySummary;
+TBVStudioClient.JumpToSnapshot('orders', 0);
 ```
 
 ---
 
 ## 🧪 Automated Testing & Vitest Suite
 
-BlaiseVue Studio is covered by unit tests in `demo-app/tests/studio.test.pas`:
+BlaiseVue Studio is covered by SDK telemetry tests in [`tests/fullstack/studio_telemetry.test.pas`](../../tests/fullstack/studio_telemetry.test.pas):
 - Bridge initialization (`window.$studio`).
-- Dynamic WebSocket URL configuration.
-- Telemetry, logging, and WebSocket frame dispatchers.
-- DevTools hook integration and event forwarding.
-- Endpoint and schema validation.
-
-Run tests:
-```bash
-bv test
-```
-
-Result:
-```text
-✓ tests/studio.test.pas (6 tests passed)
-✓ Test Files  22 passed (22)
-✓ Tests       326 passed (326)
-```
+- Automatic `TBVStore` snapshot emission and remote `JumpToSnapshot` state restoration.
+- RPC latency/error, WebSocket frame, and DB query telemetry ring buffers.
+- ER schema parsing, Pascal/SQL preview, one-click `bv mormot crud` generation, and mORMot `/api/telemetry` integration.

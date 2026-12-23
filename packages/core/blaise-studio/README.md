@@ -16,7 +16,8 @@ bv studio --port 9000
 Studio automatically serves the developer dashboard on `http://localhost:9000` and launches your default browser.
 
 ## 🌟 Key Features
-- **Live Component Tree & AST Inspector**: Interactive searchable view of all `.bv` components, props, data, slots, events, and syntax-highlighted source code.
-- **Real-Time WebSocket Monitor**: Live traffic analyzer for client-server messages, HMR, and mORMot 2 events with formatted JSON inspection.
-- **One-Click Actions**: Run Vitest unit tests, build production packages, sync mobile/desktop assets, or verify mORMot 2 backend health with a single click.
-- **Client Pascal Telemetry (`BlaiseStudio.pas`)**: Track custom component state, log messages, and WebSocket frames directly from Pascal.
+- **Visual ER Database Modeler & Generator**: Drag-and-drop SVG ER diagram with `FK` / `Detail` relationships, `.blaise-schema.json` persistence, Pascal/SQL preview, and one-click mORMot CRUD + `.bv` generation.
+- **Reactive Time-Travel State Inspector**: Live `TBVStore` snapshot timeline with JSON diffs and bidirectional WebSocket jump-to-snapshot restoration.
+- **Live RPC, WebSocket & DB Telemetry**: Real-time `BVRpc` throughput/latency, `IN`/`OUT` WS frames, DB queries, and mORMot `/api/telemetry` + `/api/ssr/status` monitoring.
+- **Live Component Tree & AST Inspector**: Interactive searchable view of `.bv` components, props, and source code.
+- **One-Click Actions**: Run builds, Vitest suites, mobile/desktop syncs, and backend health checks directly from the browser.

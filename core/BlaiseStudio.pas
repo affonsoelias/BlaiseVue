@@ -54,6 +54,11 @@ type
     class procedure SendLog(const ALevel, AMessage: string; const AData: JSValue = nil);
     class procedure InspectState(const AComponentName: string; const AState: JSValue);
     class procedure TrackWebSocketFrame(const ADirection, AChannel: string; const APayload: JSValue);
+    class procedure TrackRpcCall(const AService, AMethod: string; ADurationMs: Double; const AStatus: string = 'ok'; const ATransport: string = 'http'; const APayload: JSValue = nil);
+    class procedure TrackDbQuery(const AEngine, AOperation, AEntity: string; ADurationMs: Double; ARowCount: Integer = 0);
+    class procedure RecordStateSnapshot(const ASliceName, AMutation: string; ACursor, ACount: Integer; const AStateJSON: string; ASnapshots: JSValue = nil; ARestoreFn: JSValue = nil);
+    class function JumpToSnapshot(const ASliceName: string; AIndex: Integer): Boolean;
+    class function GetTelemetrySummary: JSValue;
     class function IsConnected: Boolean;
     class function GetUrl: string;
   end;
@@ -78,6 +83,20 @@ begin
         connected: false,
         socket: null,
         url: 'ws://localhost:9000/ws',
+        metrics: {
+          rpcCount: 0,
+          rpcTotalMs: 0,
+          rpcErrors: 0,
+          wsInCount: 0,
+          wsOutCount: 0,
+          dbQueryCount: 0,
+          dbTotalMs: 0,
+          snapshotCount: 0
+        },
+        timelines: {},
+        recentRpc: [],
+        recentDb: [],
+        recentWs: [],
         
         connect: function(url) {
           if (this.socket && this.connected) return;
@@ -92,6 +111,18 @@ begin
                 time: new Date().toISOString(),
                 url: window.location.href
               });
+              // Flush existing state timelines when Studio attaches
+              Object.keys(this.timelines).forEach((sliceKey) => {
+                const tl = this.timelines[sliceKey];
+                this.send('studio:state-snapshot', {
+                  slice: tl.slice,
+                  mutation: tl.mutation,
+                  cursor: tl.cursor,
+                  count: tl.count,
+                  stateJson: tl.stateJson,
+                  snapshots: tl.snapshots
+                });
+              });
             };
             this.socket.onclose = () => {
               this.connected = false;
@@ -105,6 +136,13 @@ begin
                 const data = JSON.parse(msg.data);
                 if (data.type === 'studio:eval') {
                   console.log('[BlaiseStudio Eval]', eval(data.code));
+                } else if (data.type === 'studio:time-travel' && data.payload) {
+                  const ok = this.jumpToSnapshot(data.payload.slice || 'default', Number(data.payload.index));
+                  this.send('studio:time-travel-ack', {
+                    slice: data.payload.slice || 'default',
+                    index: Number(data.payload.index),
+                    restored: ok
+                  });
                 }
               } catch(e) {}
             };
@@ -146,7 +184,138 @@ begin
         },
 
         trackWsFrame: function(direction, channel, payload) {
-          this.send('studio:ws-frame', { direction: direction, channel: channel, payload: payload });
+          const dir = String(direction || 'IN').toUpperCase();
+          if (dir === 'OUT') this.metrics.wsOutCount++;
+          else this.metrics.wsInCount++;
+          const entry = {
+            direction: dir,
+            channel: channel || 'blaise-ws',
+            payload: payload,
+            time: new Date().toISOString()
+          };
+          this.recentWs.unshift(entry);
+          if (this.recentWs.length > 100) this.recentWs.pop();
+          this.send('studio:ws-frame', entry);
+        },
+
+        trackRpcCall: function(service, method, durationMs, status, transport, payload) {
+          const dur = Number(durationMs) || 0;
+          const ok = String(status || 'ok').toLowerCase() !== 'error';
+          this.metrics.rpcCount++;
+          this.metrics.rpcTotalMs += dur;
+          if (!ok) this.metrics.rpcErrors++;
+          const entry = {
+            service: service || 'UnknownService',
+            method: method || 'call',
+            durationMs: Math.round(dur * 100) / 100,
+            status: ok ? 'ok' : 'error',
+            transport: transport || 'http',
+            payload: payload,
+            time: new Date().toISOString()
+          };
+          this.recentRpc.unshift(entry);
+          if (this.recentRpc.length > 100) this.recentRpc.pop();
+          this.send('studio:rpc-call', entry);
+          if (window.__BV_DEVTOOLS_HOOK__) {
+            window.__BV_DEVTOOLS_HOOK__.emit('studio:rpc-call', entry);
+          }
+        },
+
+        trackDbQuery: function(engine, operation, entity, durationMs, rowCount) {
+          const dur = Number(durationMs) || 0;
+          this.metrics.dbQueryCount++;
+          this.metrics.dbTotalMs += dur;
+          const entry = {
+            engine: engine || 'mORMot-ORM',
+            operation: operation || 'SELECT',
+            entity: entity || '',
+            durationMs: Math.round(dur * 100) / 100,
+            rowCount: Number(rowCount) || 0,
+            time: new Date().toISOString()
+          };
+          this.recentDb.unshift(entry);
+          if (this.recentDb.length > 100) this.recentDb.pop();
+          this.send('studio:db-query', entry);
+          if (window.__BV_DEVTOOLS_HOOK__) {
+            window.__BV_DEVTOOLS_HOOK__.emit('studio:db-query', entry);
+          }
+        },
+
+        recordStateSnapshot: function(sliceName, mutation, cursor, count, stateJson, snapshots, restoreFn) {
+          const key = sliceName || 'default';
+          this.metrics.snapshotCount++;
+          const timelineEntry = {
+            slice: key,
+            mutation: mutation || '@@MUTATION',
+            cursor: Number(cursor),
+            count: Number(count),
+            stateJson: stateJson || '{}',
+            snapshots: Array.isArray(snapshots) ? snapshots : [],
+            restoreFn: (typeof restoreFn === 'function') ? restoreFn : (this.timelines[key] && this.timelines[key].restoreFn) || null,
+            time: new Date().toISOString()
+          };
+          this.timelines[key] = timelineEntry;
+          this.send('studio:state-snapshot', {
+            slice: timelineEntry.slice,
+            mutation: timelineEntry.mutation,
+            cursor: timelineEntry.cursor,
+            count: timelineEntry.count,
+            stateJson: timelineEntry.stateJson,
+            snapshots: timelineEntry.snapshots,
+            time: timelineEntry.time
+          });
+          if (window.__BV_DEVTOOLS_HOOK__) {
+            window.__BV_DEVTOOLS_HOOK__.emit('studio:state-snapshot', {
+              slice: timelineEntry.slice,
+              mutation: timelineEntry.mutation,
+              cursor: timelineEntry.cursor,
+              count: timelineEntry.count
+            });
+          }
+        },
+
+        jumpToSnapshot: function(sliceName, index) {
+          const key = sliceName || 'default';
+          const tl = this.timelines[key];
+          if (!tl || typeof tl.restoreFn !== 'function') return false;
+          try {
+            return Boolean(tl.restoreFn(Number(index)));
+          } catch(e) {
+            return false;
+          }
+        },
+
+        getTelemetrySummary: function() {
+          const rpcAvgMs = this.metrics.rpcCount > 0 ? Math.round((this.metrics.rpcTotalMs / this.metrics.rpcCount) * 100) / 100 : 0;
+          const dbAvgMs = this.metrics.dbQueryCount > 0 ? Math.round((this.metrics.dbTotalMs / this.metrics.dbQueryCount) * 100) / 100 : 0;
+          const sliceOut = {};
+          Object.keys(this.timelines).forEach((k) => {
+            const tl = this.timelines[k];
+            sliceOut[k] = {
+              slice: tl.slice,
+              mutation: tl.mutation,
+              cursor: tl.cursor,
+              count: tl.count,
+              stateJson: tl.stateJson,
+              snapshots: tl.snapshots
+            };
+          });
+          return {
+            rpcCount: this.metrics.rpcCount,
+            rpcAvgMs: rpcAvgMs,
+            rpcErrors: this.metrics.rpcErrors,
+            wsInCount: this.metrics.wsInCount,
+            wsOutCount: this.metrics.wsOutCount,
+            wsFramesCount: this.metrics.wsInCount + this.metrics.wsOutCount,
+            dbQueryCount: this.metrics.dbQueryCount,
+            dbAvgMs: dbAvgMs,
+            snapshotCount: this.metrics.snapshotCount,
+            slices: Object.keys(this.timelines),
+            timelines: sliceOut,
+            recentRpc: this.recentRpc.slice(0, 20),
+            recentDb: this.recentDb.slice(0, 20),
+            recentWs: this.recentWs.slice(0, 20)
+          };
         },
 
         isConnected: function() {
@@ -213,6 +382,46 @@ begin
   EnsureBridge;
   asm
     window.$studio.trackWsFrame(ADirection, AChannel, APayload);
+  end;
+end;
+
+class procedure TBVStudioClient.TrackRpcCall(const AService, AMethod: string; ADurationMs: Double; const AStatus: string; const ATransport: string; const APayload: JSValue);
+begin
+  EnsureBridge;
+  asm
+    window.$studio.trackRpcCall(AService, AMethod, ADurationMs, AStatus, ATransport, APayload);
+  end;
+end;
+
+class procedure TBVStudioClient.TrackDbQuery(const AEngine, AOperation, AEntity: string; ADurationMs: Double; ARowCount: Integer);
+begin
+  EnsureBridge;
+  asm
+    window.$studio.trackDbQuery(AEngine, AOperation, AEntity, ADurationMs, ARowCount);
+  end;
+end;
+
+class procedure TBVStudioClient.RecordStateSnapshot(const ASliceName, AMutation: string; ACursor, ACount: Integer; const AStateJSON: string; ASnapshots: JSValue; ARestoreFn: JSValue);
+begin
+  EnsureBridge;
+  asm
+    window.$studio.recordStateSnapshot(ASliceName, AMutation, ACursor, ACount, AStateJSON, ASnapshots, ARestoreFn);
+  end;
+end;
+
+class function TBVStudioClient.JumpToSnapshot(const ASliceName: string; AIndex: Integer): Boolean;
+begin
+  EnsureBridge;
+  asm
+    return window.$studio.jumpToSnapshot(ASliceName, AIndex);
+  end;
+end;
+
+class function TBVStudioClient.GetTelemetrySummary: JSValue;
+begin
+  EnsureBridge;
+  asm
+    return window.$studio.getTelemetrySummary();
   end;
 end;
 

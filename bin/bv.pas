@@ -18302,7 +18302,7 @@ End;
 Procedure CmdStudio;
 
 Var 
-  PortArg: string;
+  PortArg, MormotPortArg, BvBinArg, ExtraArgs: string;
   StudioScript: string;
   NoOpen: Boolean;
   i: Integer;
@@ -18315,11 +18315,15 @@ Begin
     End;
 
   PortArg := '9000';
+  MormotPortArg := '';
   NoOpen := False;
   For i := 2 To ParamCount Do
     Begin
       If (LowerCase(ParamStr(i)) = '--port') And (i < ParamCount) Then
         PortArg := ParamStr(i + 1)
+
+      Else If (LowerCase(ParamStr(i)) = '--mormot-port') And (i < ParamCount) Then
+        MormotPortArg := ParamStr(i + 1)
 
       Else If LowerCase(ParamStr(i)) = '--no-open' Then
              NoOpen := True;
@@ -18332,6 +18336,11 @@ Begin
       Exit;
     End;
 
+  BvBinArg := ParamStr(0);
+  ExtraArgs := ' --port ' + PortArg + ' --bv-bin "' + BvBinArg + '"';
+  If MormotPortArg <> '' Then
+    ExtraArgs := ExtraArgs + ' --mormot-port ' + MormotPortArg;
+
   WriteLn('  Dashboard: http://localhost:' + PortArg);
   WriteLn('  WebSocket: ws://localhost:' + PortArg + '/ws');
   WriteLn('');
@@ -18339,13 +18348,12 @@ Begin
   {$IFDEF WINDOWS}
   If Not NoOpen Then
     ExecuteProcess('cmd', '/c start http://localhost:' + PortArg);
-  ExecuteProcess('cmd', '/c node "' + StudioScript + '" --port ' + PortArg);
+  ExecuteProcess('cmd', '/c node "' + StudioScript + '"' + ExtraArgs);
   {$ELSE}
   If Not NoOpen Then
     ExecuteProcess('/bin/sh', '-c "xdg-open http://localhost:' + PortArg +
                    ' >/dev/null 2>&1 &"');
-  ExecuteProcess('/bin/sh', '-c "node ''' + StudioScript + ''' --port ' +
-                 PortArg + '"');
+  ExecuteProcess('/bin/sh', '-c "node ''' + StudioScript + '''' + ExtraArgs + '"');
   {$ENDIF}
 End;
 

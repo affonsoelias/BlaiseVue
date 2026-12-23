@@ -19,7 +19,7 @@
 | **Bidirectional npm Integration (`bv npm`)** | ✅ Delivered | `bv npm` (`install`, `sync`, `dts`, `build`, `pack`, `publish`) + `bv install`: `.d.ts` -> `.pas` bindings, CJS->ESM shims, hybrid `.pas`/`.dels` discovery, isolated ESM/CJS & `index.d.ts` |
 | **Zephyr Native Backend (`v1.0.0 LTS`)** | ✅ Delivered | Full DelSafe server (`vendor/zephyr/`): dynamic router, middlewares, WS/SSE, SQLite3/PostgreSQL ORM & Auto-REST, SOA/ZRPC/OpenAPI, OpenSSL 4 crypto/JWT/RBAC, cache/jobs/DDD/PDF, ring logger, Prometheus/OTLP, clustering/proxy/TLS, SemVer `1.x` freeze & fuzz audit |
 | **Dynamic Server-Side Rendering (mORMot SSR)** | ✅ Delivered | On-demand native Pascal HTML rendering (`SsrRenderer.pas`, `bv mormot ssr`), dynamic `:param` / `*wildcard` routes, SEO/OpenGraph tags, `GET /api/ssr/status`, and zero-flicker Pas2JS hydration (`data-bv-ssr` / `$ssr`) |
-| **BlaiseVue Studio Cockpit & DB Modeler** | 🗺️ Planned | Visual ER database schema designer, code generation, time-travel state inspector, and live RPC/DB telemetry |
+| **BlaiseVue Studio Cockpit & DB Modeler** | ✅ Delivered | Visual SVG ER database designer (`.blaise-schema.json`), Pascal/SQL DDL preview, one-click ORM/CRUD/`.bv` codegen, BlaiseX time-travel timeline inspector, and live JSON-RPC / WS / DB / SSR telemetry |
 
 ---
 
@@ -79,13 +79,15 @@
 - **Publishing Hybrid Pascal / DelSafe Libraries to npm (`Pascal / DelSafe -> npm`)**: `bv create <name> --lib [--delsafe] --npm` and `bv npm <build|pack|publish>` compiling `.pas` + `.dels` modules into RTL-isolated ESM (`dist/index.mjs`) and CommonJS (`dist/index.cjs`) bundles with source maps, auto-generated `dist/index.d.ts` TypeScript declarations derived from Pascal/DelSafe `interface` blocks, and dual-ecosystem `package.json` exports.
 - **Unified Project Bootstrap (`bv install`)**: Single reproducible command restoring `node_modules/` (`dependencies`/`devDependencies`), `lib/` (`blaisevue.libraries`), and synced `generated/npm/` bindings from the project's `package.json`.
 
+### BlaiseVue Studio Cockpit & Database Modeler
+- **Visual ER Database Modeler (`bv studio`)**: Interactive SVG ER canvas in `bin/studio/` & `bin/studio-server.js` auto-discovering `ServerModels.pas`, persisting `.blaise-schema.json`, previewing Pascal records & SQL DDL, and running topological one-click generation of `Crud*.pas`, `ServerModels.pas`, and `<Model>View.bv` views (`bv mormot crud`).
+- **Time-Travel State & Live Full-Stack Telemetry**: Instrumented `BlaiseStudio.pas` (`packages/core/blaise-studio/` & `core/`), `BVStore`, `BVRpc`, `BVClient`, and mORMot `GET /api/telemetry` to stream `TBVStore` mutation snapshots with remote `JumpToSnapshot`, JSON diffs, JSON-RPC latency/throughput, WebSocket frames, and DB/SSR timings.
+
 ---
 
-## 🗺️ Planned
+## 🎯 Current Platform Milestone Summary
 
-### BlaiseVue Studio Cockpit & Database Modeler
-- Expand `packages/core/blaise-studio` (`bv studio`) into a visual database ER designer (tables, columns, foreign keys) with one-click generation of mORMot ORM records, relational services, and `.bv` CRUD views.
-- Reactive time-travel state timeline inspector and live telemetry for JSON-RPC throughput, WebSocket frames, and database queries.
+All planned roadmap items for the BlaiseVue core framework, native backends (`mORMot 2` + `mORMot SSR` + `Zephyr v1.0.0 LTS`), bidirectional `npm` integration, and **BlaiseVue Studio Cockpit & DB Modeler** are **100% Delivered**.
 
 ---
 

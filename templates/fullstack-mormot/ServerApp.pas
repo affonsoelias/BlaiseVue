@@ -50,6 +50,11 @@ type
     FWSProtocol: TBlaiseWebSocketProtocol;
     FStartTime: TDateTime;
     FRequestCount: Int64;
+    FDbQueriesCount: Int64;
+    FDbLastQueryUs: Int64;
+    FRpcCallsCount: Int64;
+    FWebSocketFramesCount: Int64;
+    FLastResponseUs: Int64;
     FItems: TBlaiseItemDynArray;
     FSsrEngine: TBlaiseSsrEngine;
     function HandleDataSetApply(const InContent: RawUtf8): RawUtf8;
@@ -95,6 +100,11 @@ begin
   FDistPath := ADistPath;
   FStartTime := Now;
   FRequestCount := 0;
+  FDbQueriesCount := 0;
+  FDbLastQueryUs := 0;
+  FRpcCallsCount := 0;
+  FWebSocketFramesCount := 0;
+  FLastResponseUs := 0;
 
   // Initial demonstration items
   AddItem('Explore BlaiseVue Reactive Components', 'Frontend', True);
@@ -159,6 +169,7 @@ var
   Frame: TWebSocketFrame;
   Payload: RawUtf8;
 begin
+  Inc(FWebSocketFramesCount);
   Payload := '{"event":"' + EventName + '","data":' + DataJson + '}';
   Frame.opcode := focText;
   Frame.payload := Payload;
@@ -296,8 +307,10 @@ var
   CleanUrl: RawUtf8;
   qPos: Integer;
   SsrRes: TSsrRenderResult;
+  TReqStart, TReqEnd, TDbStart, TDbEnd: Int64;
 begin
   Inc(FRequestCount);
+  QueryPerformanceMicroSeconds(TReqStart);
 
   // 0. Extract CleanUrl without query parameters (?v=... or #anchor)
   CleanUrl := Ctxt.Url;
@@ -339,8 +352,15 @@ begin
   // 3. REST API: GET /api/items
   if (Ctxt.Method = 'GET') and (CleanUrl = '/api/items') then
   begin
+    QueryPerformanceMicroSeconds(TDbStart);
     Ctxt.OutContentType := JSON_CONTENT_TYPE;
     Ctxt.OutContent := ItemsToJson;
+    QueryPerformanceMicroSeconds(TDbEnd);
+    Inc(FDbQueriesCount);
+    FDbLastQueryUs := TDbEnd - TDbStart;
+    if FDbLastQueryUs < 0 then FDbLastQueryUs := 0;
+    QueryPerformanceMicroSeconds(TReqEnd);
+    FLastResponseUs := TReqEnd - TReqStart;
     Result := HTTP_SUCCESS;
     Exit;
   end;
@@ -348,6 +368,7 @@ begin
   // 4. REST API: POST /api/items
   if (Ctxt.Method = 'POST') and (CleanUrl = '/api/items') then
   begin
+    QueryPerformanceMicroSeconds(TDbStart);
     NewTitle := 'New Task';
     NewCat := 'General';
     Doc.InitJson(Ctxt.InContent);
@@ -363,10 +384,37 @@ begin
     AddItem(NewTitle, NewCat, False);
     Ctxt.OutContentType := JSON_CONTENT_TYPE;
     Ctxt.OutContent := '{"success":true,"id":' + IntToStr(Length(FItems)) + '}';
+    QueryPerformanceMicroSeconds(TDbEnd);
+    Inc(FDbQueriesCount);
+    FDbLastQueryUs := TDbEnd - TDbStart;
+    if FDbLastQueryUs < 0 then FDbLastQueryUs := 0;
 
     // Broadcast to real-time clients!
     BroadcastEvent('item_created', Ctxt.OutContent);
 
+    QueryPerformanceMicroSeconds(TReqEnd);
+    FLastResponseUs := TReqEnd - TReqStart;
+    Result := HTTP_SUCCESS;
+    Exit;
+  end;
+
+  // Studio Telemetry Feed: GET /api/telemetry
+  if (Ctxt.Method = 'GET') and (CleanUrl = '/api/telemetry') then
+  begin
+    Ctxt.OutContentType := JSON_CONTENT_TYPE;
+    Ctxt.OutContent :=
+      '{"server":"mORMot 2"' +
+      ',"port":' + FPort +
+      ',"uptimeSeconds":' + IntToStr(SecondsBetween(Now, FStartTime)) +
+      ',"requestsServed":' + IntToStr(FRequestCount) +
+      ',"rpcCalls":' + IntToStr(FRpcCallsCount) +
+      ',"dbQueries":' + IntToStr(FDbQueriesCount) +
+      ',"dbLastQueryUs":' + IntToStr(FDbLastQueryUs) +
+      ',"wsConnections":' + IntToStr(FServer.WebSocketConnections) +
+      ',"wsFrames":' + IntToStr(FWebSocketFramesCount) +
+      ',"ssrRenders":' + IntToStr(FSsrEngine.RendersTotal) +
+      ',"ssrLastUs":' + IntToStr(FSsrEngine.LastRenderUs) +
+      ',"lastResponseUs":' + IntToStr(FLastResponseUs) + '}';
     Result := HTTP_SUCCESS;
     Exit;
   end;
