@@ -19010,12 +19010,12 @@ End;
 Procedure CmdTestSDK(Const SuiteArg, FilterArg: String; Const NoCache: Boolean);
 
 Var 
-  SDKDir, SuiteLow, FilterLow, OldDir, RTLFile, GenPath, CacheDir: string;
+  SDKDir, SuiteLow, FilterLow, OldDir, RTLFile, GenPath, CacheDir, SecScript: string;
   DelsafecExe, ZephyrDir, RawOut, DemoDir, ExplicitTarget, SummaryLine: string;
   Domains, TestFiles, FixtureBVs, PkgBVs, ExtraFus: TStringList;
   I, CompiledCnt, CachedCnt, CompileFailCnt, VitestExitCode: Integer;
-  CFPassed, CFTotal, ZephyrRC, DemoRC: Integer;
-  RunVitest, RunCF, RunZephyr, RunDemo, AllOk, SuiteOk: Boolean;
+  CFPassed, CFTotal, ZephyrRC, DemoRC, SecRC: Integer;
+  RunVitest, RunCF, RunZephyr, RunDemo, RunSec, AllOk, SuiteOk: Boolean;
 Begin
   SDKDir := ExcludeTrailingPathDelimiter(GetSDKPath);
   If (Not DirectoryExists(SDKDir + DirectorySeparator + 'tests')) Or
@@ -19040,7 +19040,7 @@ Begin
      (SuiteLow <> 'state') And (SuiteLow <> 'routing_i18n') And (SuiteLow <>
      'sfc_compiler') And
      (SuiteLow <> 'compile_fail') And (SuiteLow <> 'fullstack') And (SuiteLow <>
-     'platforms') And
+     'platforms') And (SuiteLow <> 'security') And
      (SuiteLow <> 'zephyr') And (SuiteLow <> 'demo') Then
     Begin
       If FilterLow = '' Then
@@ -19054,7 +19054,7 @@ Begin
           WriteLn(
 
 
-'Valid suites: all, core, state, routing_i18n, sfc_compiler (sfc), compile_fail, fullstack, platforms, zephyr, demo'
+'Valid suites: all, core, state, routing_i18n, sfc_compiler (sfc), compile_fail, fullstack, platforms, security, zephyr, demo'
           );
           Halt(1);
         End;
@@ -19101,20 +19101,23 @@ Begin
         Domains.Add('sfc_compiler');
         Domains.Add('fullstack');
         Domains.Add('platforms');
+        Domains.Add('security');
       End
     Else If (SuiteLow = 'core') Or (SuiteLow = 'state') Or (SuiteLow =
             'routing_i18n') Or
             (SuiteLow = 'sfc_compiler') Or (SuiteLow = 'fullstack') Or (SuiteLow
-            = 'platforms') Then
+            = 'platforms') Or (SuiteLow = 'security') Then
            Domains.Add(SuiteLow);
 
     RunCF := (SuiteLow = 'compile_fail') Or (SuiteLow = 'all');
+    RunSec := (SuiteLow = 'security') Or (SuiteLow = 'all');
     RunZephyr := (SuiteLow = 'zephyr') Or (SuiteLow = 'fullstack') Or (SuiteLow
                  = 'all');
     RunDemo := (SuiteLow = 'demo') Or (SuiteLow = 'all');
     If (FilterLow <> '') And (SuiteArg = '') Then
       Begin
         RunCF := False;
+        RunSec := False;
         RunZephyr := False;
         RunDemo := False;
       End;
@@ -19151,6 +19154,7 @@ Begin
     CFTotal := 0;
     ZephyrRC := 0;
     DemoRC := 0;
+    SecRC := 0;
 
     If RunVitest Then
       Begin
@@ -19254,6 +19258,22 @@ If RunZephyr Then
       );
   End;
 
+If RunSec Then
+  Begin
+    SecScript := SDKDir + DirectorySeparator + 'tests' + DirectorySeparator +
+                 'security' + DirectorySeparator + 'security_audit.mjs';
+    If FileExists(SecScript) Then
+      Begin
+        WriteLn('=== BlaiseVue Security Attack Suite ===');
+        {$IFDEF WINDOWS}
+        SecRC := ExecuteProcess('cmd', '/c node "' + SecScript + '"');
+        {$ELSE}
+        SecRC := ExecuteProcess('/bin/sh', ['-c', 'node "' + SecScript + '"']);
+        {$ENDIF}
+        If SecRC <> 0 Then AllOk := False;
+      End;
+  End;
+
 If RunDemo Then
   Begin
     DemoDir := SDKDir + DirectorySeparator + 'demo-app';
@@ -19306,6 +19326,12 @@ If RunZephyr Then
     If SummaryLine <> 'Summary: ' Then SummaryLine := SummaryLine + ' | ';
     If ZephyrRC = 0 Then SummaryLine := SummaryLine + 'Zephyr PASS'
     Else SummaryLine := SummaryLine + 'Zephyr FAIL';
+  End;
+If RunSec Then
+  Begin
+    If SummaryLine <> 'Summary: ' Then SummaryLine := SummaryLine + ' | ';
+    If SecRC = 0 Then SummaryLine := SummaryLine + 'Security PASS'
+    Else SummaryLine := SummaryLine + 'Security FAIL';
   End;
 If RunDemo Then
   Begin
@@ -32632,13 +32658,21 @@ Begin
 
             'var' + #13#10 +
 
-            '  Idx: Integer;' + #13#10 +
+            '  EnvSecret: string;' + #13#10 +
 
             'begin' + #13#10 +
 
             '  inherited Create;' + #13#10 +
 
-            '  FSecretKey := ASecretKey;' + #13#10 +
+            '  EnvSecret := GetEnvironmentVariable(''BLAISE_JWT_SECRET'');' + #13#10 +
+
+            '  if (ASecretKey = ''blaisevue_jwt_super_secret_key_2026'') and (Trim(EnvSecret) <> '''') then' + #13#10 +
+
+            '    FSecretKey := RawUtf8(Trim(EnvSecret))' + #13#10 +
+
+            '  else' + #13#10 +
+
+            '    FSecretKey := ASecretKey;' + #13#10 +
 
             '  FNextId := 1;' + #13#10 +
 
@@ -32790,6 +32824,48 @@ Begin
 
             '' + #13#10 +
 
+            'function EscapeAuthJsonStr(const S: RawUtf8): RawUtf8;' + #13#10 +
+
+            'begin' + #13#10 +
+
+            '  Result := StringReplace(S, ''\'', ''\\'', [rfReplaceAll]);' + #13#10 +
+
+            '  Result := StringReplace(Result, ''"'', ''\"'', [rfReplaceAll]);' + #13#10 +
+
+            '  Result := StringReplace(Result, #13, ''\r'', [rfReplaceAll]);' + #13#10 +
+
+            '  Result := StringReplace(Result, #10, ''\n'', [rfReplaceAll]);' + #13#10 +
+
+            '  Result := StringReplace(Result, #9, ''\t'', [rfReplaceAll]);' + #13#10 +
+
+            'end;' + #13#10 +
+
+            '' + #13#10 +
+
+            'function ConstantTimeEqualUtf8(const A, B: RawUtf8): Boolean;' + #13#10 +
+
+            'var' + #13#10 +
+
+            '  i: Integer;' + #13#10 +
+
+            '  Diff: Byte;' + #13#10 +
+
+            'begin' + #13#10 +
+
+            '  if Length(A) <> Length(B) then Exit(False);' + #13#10 +
+
+            '  Diff := 0;' + #13#10 +
+
+            '  for i := 1 to Length(A) do' + #13#10 +
+
+            '    Diff := Diff or (Ord(A[i]) xor Ord(B[i]));' + #13#10 +
+
+            '  Result := (Diff = 0);' + #13#10 +
+
+            'end;' + #13#10 +
+
+            '' + #13#10 +
+
             'function TAuthService.UserToJson(const AUser: TAuthUser): RawUtf8;'
             + #13#10 +
 
@@ -32800,22 +32876,22 @@ Begin
 
 
 
-'            '',"name":"'' + StringReplace(AUser.Name, ''"'', ''\"'', [rfReplaceAll]) + ''"'' +'
+'            '',"name":"'' + EscapeAuthJsonStr(AUser.Name) + ''"'' +'
             + #13#10 +
 
 
 
 
-'            '',"email":"'' + StringReplace(AUser.Email, ''"'', ''\"'', [rfReplaceAll]) + ''"'' +'
+'            '',"email":"'' + EscapeAuthJsonStr(AUser.Email) + ''"'' +'
             + #13#10 +
 
 
 
 
-'            '',"role":"'' + StringReplace(AUser.Role, ''"'', ''\"'', [rfReplaceAll]) + ''"'' +'
+'            '',"role":"'' + EscapeAuthJsonStr(AUser.Role) + ''"'' +'
             + #13#10 +
 
-            '            '',"createdAt":"'' + AUser.CreatedAt + ''"}'';' + #13#10 +
+            '            '',"createdAt":"'' + EscapeAuthJsonStr(AUser.CreatedAt) + ''"}'';' + #13#10 +
 
             'end;' + #13#10 +
 
@@ -32912,14 +32988,16 @@ Begin
 
 
 
-   '  SigningInput, SigReceived, ExpectedSig, PayloadB64, PayloadJson: RawUtf8;'
+   '  SigningInput, SigReceived, ExpectedSig, HeaderB64, HeaderJson, PayloadB64, PayloadJson: RawUtf8;'
             + #13#10 +
 
             '  Digest: TSha256Digest;' + #13#10 +
 
-            '  Doc: TDocVariantData;' + #13#10 +
+            '  HeaderDoc, Doc: TDocVariantData;' + #13#10 +
 
             '  ExpUnix: Int64;' + #13#10 +
+
+            '  AlgVal: RawUtf8;' + #13#10 +
 
             '  V: Variant;' + #13#10 +
 
@@ -32943,6 +33021,30 @@ Begin
 
             '' + #13#10 +
 
+            '  HeaderB64 := Copy(AToken, 1, p1 - 1);' + #13#10 +
+
+            '  HeaderJson := Base64uriToBin(HeaderB64);' + #13#10 +
+
+            '  HeaderDoc.InitJson(HeaderJson);' + #13#10 +
+
+            '  try' + #13#10 +
+
+            '    if HeaderDoc.Kind <> dvObject then Exit;' + #13#10 +
+
+            '    V := HeaderDoc.GetValueOrDefault(''alg'', '''');' + #13#10 +
+
+            '    AlgVal := VariantToUtf8(V);' + #13#10 +
+
+            '    if AlgVal <> ''HS256'' then Exit;' + #13#10 +
+
+            '  finally' + #13#10 +
+
+            '    HeaderDoc.Clear;' + #13#10 +
+
+            '  end;' + #13#10 +
+
+            '' + #13#10 +
+
             '  SigningInput := Copy(AToken, 1, p2 - 1);' + #13#10 +
 
             '  SigReceived := Copy(AToken, p2 + 1, MaxInt);' + #13#10 +
@@ -32955,7 +33057,7 @@ Begin
 
             '' + #13#10 +
 
-            '  if SigReceived <> ExpectedSig then' + #13#10 +
+            '  if not ConstantTimeEqualUtf8(SigReceived, ExpectedSig) then' + #13#10 +
 
             '    Exit;' + #13#10;
 
@@ -32977,15 +33079,17 @@ Begin
 
             '    ExpUnix := Int64(V);' + #13#10 +
 
-            '    if (ExpUnix > 0) and (DateTimeToUnix(Now) > ExpUnix) then' + #13#10 +
+            '    if (ExpUnix <= 0) or (DateTimeToUnix(Now) > ExpUnix) then' + #13#10 +
 
-            '      Exit; // Token expired!' + #13#10 +
+            '      Exit; // Missing expiration or expired token!' + #13#10 +
 
             '' + #13#10 +
 
             '    V := Doc.GetValueOrDefault(''sub'', 0);' + #13#10 +
 
             '    AUser.ID := Integer(V);' + #13#10 +
+
+            '    if AUser.ID <= 0 then Exit;' + #13#10 +
 
             '    V := Doc.GetValueOrDefault(''name'', '''');' + #13#10 +
 
@@ -33103,15 +33207,7 @@ Begin
 
             '  NewEntry.User.Email := LowerCase(Trim(AEmail));' + #13#10 +
 
-            '  NewEntry.User.Role := LowerCase(Trim(ARole));' + #13#10 +
-
-
-
-
-'  if (NewEntry.User.Role <> ''admin'') and (NewEntry.User.Role <> ''manager'') then'
-            + #13#10 +
-
-            '    NewEntry.User.Role := ''user'';' + #13#10 +
+            '  NewEntry.User.Role := ''user'';' + #13#10 +
 
             '  NewEntry.User.CreatedAt := DateTimeToStr(Now);' + #13#10 +
 
@@ -33397,7 +33493,7 @@ Begin
 
 
 
-'    if RegisterUser(ReqName, ReqEmail, ReqPassword, ReqRole, OutToken, AuthUser) then'
+'    if RegisterUser(ReqName, ReqEmail, ReqPassword, ''user'', OutToken, AuthUser) then'
             + #13#10 +
 
             '    begin' + #13#10 +
@@ -33415,7 +33511,7 @@ Begin
 
 
 
-'        FOnBroadcast(''user_registered'', ''{"id":'' + IntToStr(AuthUser.ID) + '',"email":"'' + AuthUser.Email + ''"}'');'
+'        FOnBroadcast(''user_registered'', ''{"id":'' + IntToStr(AuthUser.ID) + '',"email":"'' + EscapeAuthJsonStr(AuthUser.Email) + ''"}'');'
             + #13#10 +
 
             '    end' + #13#10 +

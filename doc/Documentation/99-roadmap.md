@@ -20,7 +20,7 @@
 | **Zephyr Native Backend (`v1.0.0 LTS`)** | ✅ Delivered | Full DelSafe server (`vendor/zephyr/`): dynamic router, middlewares, WS/SSE, SQLite3/PostgreSQL ORM & Auto-REST, SOA/ZRPC/OpenAPI, OpenSSL 4 crypto/JWT/RBAC, cache/jobs/DDD/PDF, ring logger, Prometheus/OTLP, clustering/proxy/TLS, SemVer `1.x` freeze & fuzz audit |
 | **Dynamic Server-Side Rendering (mORMot SSR)** | ✅ Delivered | On-demand native Pascal HTML rendering (`SsrRenderer.pas`, `bv mormot ssr`), dynamic `:param` / `*wildcard` routes, SEO/OpenGraph tags, `GET /api/ssr/status`, and zero-flicker Pas2JS hydration (`data-bv-ssr` / `$ssr`) |
 | **BlaiseVue Studio Cockpit & DB Modeler** | ✅ Delivered | Visual SVG ER database designer (`.blaise-schema.json`), Pascal/SQL DDL preview, one-click ORM/CRUD/`.bv` codegen, BlaiseX time-travel timeline inspector, and live JSON-RPC / WS / DB / SSR telemetry |
-| **Stabilization, Bug-Hunting & DX Polish** | 🚧 Planned (Next) | Feature freeze for `v0.2.x` hardening: CLI cache invalidation, `.bv` transpiler edge-case audit, real-browser E2E & CI verification, clean test logs, and release alignment |
+| **Stabilization, Bug-Hunting & Security Audit (`v0.3.0` Gate)** | 🚧 In Progress | Feature freeze for `v0.3.0` hardening: CLI cache salt, `.bv` transpiler edge-case audit, chromium CDP E2E & CI, **BlaiseVue + Zephyr Security Audit & Suites**, and unified release alignment |
 | **Native Mobile Plugins (`bv capacitor plugin`)** | 💡 Future Horizon | Idiomatic Kotlin (Android) & Swift (iOS) Capacitor plugin scaffolding with typed Object Pascal wrappers (after stabilization) |
 
 ---
@@ -87,26 +87,28 @@
 
 ---
 
-## 🗺️ Planned — Stabilization, Bug-Hunting & DX Polish Plan (`v0.2.x` Hardening)
+## 🗺️ Planned — Stabilization, Security Audit & Release Plan (`v0.3.0` Gate)
 
-With all major architectural pillars delivered, the active priority shifts from adding new features to **stability, edge-case bug hunting, real-world E2E verification, and developer experience polish**.
+With all major architectural pillars delivered, the active priority shifts from adding new features to **stability, edge-case bug hunting, adversarial security verification, real-world E2E testing, and developer experience polish** before cutting the `v0.3.0` release.
 
-### Phase 1 — Compiler, Transpiler Cache & CLI Hardening (`bin/bv.pas`)
-- **CLI-Aware Cache Invalidation (`TranspileBVListCached`):** Include the active CLI version/build hash/binary timestamp in the transpile cache key so upgrading or rebuilding `bv` automatically invalidates stale `generated/*.pas` units without requiring `--no-cache`.
-- **`.bv` Pre-Processor Edge-Case Audit:** Audit `CleanPascalPropsTyped`, `AppendRequiredCoreUnits`, `ScopeCssSelectors`, and the `Template AST` checker with targeted regression tests for tricky comment/string quoting, complex template expressions, and tree-shaken core helpers.
-- **Clearer Partial Failure Reporting (`bv test --sdk all`):** Preserve per-suite compilation and execution summaries cleanly when any single test file fails Pas2JS compilation.
+### Completed Hardening Milestones (Local on `main`)
+- **CLI & Transpiler Cache Hardening (`bin/bv.pas`):** CLI/DelSafe build-aware cache salting (`GetCompilerCacheSalt`), `CleanPascalPropsTyped` nested/comment guards, `BVPascalDX` tree-shaking fixes, and partial SDK test summaries (`bv test --sdk all`).
+- **Real-Browser Chromium CDP E2E & Multiplatform CI (`bv test e2e`):** Headless Chromium end-to-end checks for starter boot, live mORMot SSR + Pas2JS hydration, Studio Cockpit ER Modeler / Time-Travel, and cross-OS GitHub Actions runs.
+- **DX Polish & Log Hygiene:** Silenced offline JSDOM fetch noise in tests, added actionable CLI fix hints, and completed fresh-user onboarding verification.
 
-### Phase 2 — Real-Browser E2E & Multiplatform CI Verification
-- **Multiplatform CI Matrix:** Validate Linux, macOS, and Windows GitHub Actions builds and test suites for all recent commits (`mORMot SSR`, `Studio Cockpit`, and compiler fixes).
-- **Real Browser & Live Full-Stack E2E (`bv test e2e`):** Expand beyond JSDOM mocks with real Chromium end-to-end checks for:
-  - Native `mORMot SSR` first-paint HTML + live Pas2JS client hydration (`data-bv-hydrated="true"`).
-  - Live `bv studio` WebSocket session attached to a running app (ER Modeler generation + live Time-Travel jump).
-  - Clean-directory starter journeys (`bv create`, `bv npm`, `bv mormot`, `bv zephyr`, `bv edge`).
-
-### Phase 3 — DX Polish, Log Hygiene & Release Alignment
-- **Clean Test Output:** Eliminate noisy expected offline errors (such as `Error fetching /api/products: TypeError: fetch failed`) during offline JSDOM tests in `demo-app`.
-- **Actionable CLI Diagnostics & Fresh-User Walkthrough:** Audit CLI error paths so every failure prints root cause + exact next command, and verify `README.md` / `doc/README.md` onboarding step by step inside a clean folder.
-- **Unified Release Versioning:** Align SemVer metadata across root `package.json`, `packages/core/*`, `packages/tools/blaise-vscode`, and `CHANGELOG.md` for a stability-focused release (`v0.2.1` / `v0.3.0`).
+### Security Hardening & Adversarial Testing (`v0.3.0` Gate)
+- **Security Phase 1 — BlaiseVue Framework Security Audit & Automated Suite (`tests/security/`):**
+  - Harden static path traversal checks in `bin/dev-server.js` and `mORMot ServerApp.pas` (demo + fullstack template), preventing sibling-directory prefix bypasses (`dist-secret`), backslash/`..`, null-byte, and URL-encoded escapes.
+  - Harden `BVCompiler.pas` template expression sandbox (`bv.fastEval` blocking `__proto__`, `constructor`, `prototype`, `eval`, `Function`) and sanitize dangerous URL schemes (`javascript:`, `vbscript:`, `data:text/html`) on bound attributes (`href`, `src`, `action`, `formaction`).
+  - Eliminate public registration privilege escalation in `AuthService.pas` (demo + `bv mormot auth` generator) by enforcing `'user'` role on self-registration, validating JWT `alg: HS256` explicitly, and constant-time signature checks.
+  - Lock down `BlaiseStudio.pas` WebSocket `studio:eval` to explicit loopback dev opt-in, enforce request body size limits + header sanitization in `bin/edge-server.js`, and add loopback Origin/CSRF & identifier guards to `bin/studio-server.js`.
+  - Integrate `tests/security/` (`bv test --sdk security` + Vitest + HTTP/CLI exploit suite) into `bv test --sdk all` and CI.
+- **Security Phase 2 — Zephyr Offensive Security Expansion (`vendor/zephyr/tests/`):**
+  - Expand `IsSafeFilePath` / static serving guards against literal `\`, double URL encoding (`%252e%252e`), and unapproved absolute paths.
+  - Add live end-to-end exploit suites (TCP HTTP/1.1 smuggling/malformed headers, SQLite QueryBuilder/ORM SQLi & `QuoteSqlIdent`, Auth/JWT/RBAC/CSRF/RateLimit/trusted-proxy bypass) verified across both FPC and GCC C99 backends.
+- **Security Phase 3 — `v0.3.0` Release Alignment & GitHub Push:**
+  - Synchronize monorepo versions (`0.3.0`) across root `package.json`, `core/uAppVersion.pas`, `demo-app`, `packages/core/*`, and `packages/tools/blaise-vscode`.
+  - Finalize `CHANGELOG.md`, run full security + E2E + SDK suites, push to GitHub, and tag `v0.3.0`.
 
 ---
 

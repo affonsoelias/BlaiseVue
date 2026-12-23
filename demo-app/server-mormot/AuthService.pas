@@ -64,10 +64,14 @@ implementation
 
 constructor TAuthService.Create(const ASecretKey: RawUtf8);
 var
-  Idx: Integer;
+  EnvSecret: string;
 begin
   inherited Create;
-  FSecretKey := ASecretKey;
+  EnvSecret := GetEnvironmentVariable('BLAISE_JWT_SECRET');
+  if (ASecretKey = 'blaisevue_jwt_super_secret_key_2026') and (Trim(EnvSecret) <> '') then
+    FSecretKey := RawUtf8(Trim(EnvSecret))
+  else
+    FSecretKey := ASecretKey;
   FNextId := 1;
   SetLength(FUsers, 3);
 
@@ -136,13 +140,35 @@ begin
   Result := Sha256('bv_salt_2026_' + APassword);
 end;
 
+function EscapeAuthJsonStr(const S: RawUtf8): RawUtf8;
+begin
+  Result := StringReplace(S, '\', '\\', [rfReplaceAll]);
+  Result := StringReplace(Result, '"', '\"', [rfReplaceAll]);
+  Result := StringReplace(Result, #13, '\r', [rfReplaceAll]);
+  Result := StringReplace(Result, #10, '\n', [rfReplaceAll]);
+  Result := StringReplace(Result, #9, '\t', [rfReplaceAll]);
+end;
+
+function ConstantTimeEqualUtf8(const A, B: RawUtf8): Boolean;
+var
+  i: Integer;
+  Diff: Byte;
+begin
+  if Length(A) <> Length(B) then
+    Exit(False);
+  Diff := 0;
+  for i := 1 to Length(A) do
+    Diff := Diff or (Ord(A[i]) xor Ord(B[i]));
+  Result := (Diff = 0);
+end;
+
 function TAuthService.UserToJson(const AUser: TAuthUser): RawUtf8;
 begin
   Result := '{"id":' + IntToStr(AUser.ID) +
-            ',"name":"' + StringReplace(AUser.Name, '"', '\"', [rfReplaceAll]) + '"' +
-            ',"email":"' + StringReplace(AUser.Email, '"', '\"', [rfReplaceAll]) + '"' +
-            ',"role":"' + StringReplace(AUser.Role, '"', '\"', [rfReplaceAll]) + '"' +
-            ',"createdAt":"' + AUser.CreatedAt + '"}';
+            ',"name":"' + EscapeAuthJsonStr(AUser.Name) + '"' +
+            ',"email":"' + EscapeAuthJsonStr(AUser.Email) + '"' +
+            ',"role":"' + EscapeAuthJsonStr(AUser.Role) + '"' +
+            ',"createdAt":"' + EscapeAuthJsonStr(AUser.CreatedAt) + '"}';
 end;
 
 function TAuthService.GenerateJwt(const AUser: TAuthUser): RawUtf8;
@@ -175,10 +201,11 @@ end;
 function TAuthService.ValidateToken(const AToken: RawUtf8; out AUser: TAuthUser): Boolean;
 var
   p1, p2: Integer;
-  SigningInput, SigReceived, ExpectedSig, PayloadB64, PayloadJson: RawUtf8;
+  SigningInput, SigReceived, ExpectedSig, HeaderB64, HeaderJson, PayloadB64, PayloadJson: RawUtf8;
   Digest: TSha256Digest;
-  Doc: TDocVariantData;
+  HeaderDoc, Doc: TDocVariantData;
   ExpUnix: Int64;
+  AlgVal: RawUtf8;
   V: Variant;
 begin
   Result := False;
@@ -190,13 +217,25 @@ begin
   p2 := PosEx('.', string(AToken), p1 + 1);
   if p2 = 0 then Exit;
 
+  HeaderB64 := Copy(AToken, 1, p1 - 1);
+  HeaderJson := Base64uriToBin(HeaderB64);
+  HeaderDoc.InitJson(HeaderJson);
+  try
+    if HeaderDoc.Kind <> dvObject then Exit;
+    V := HeaderDoc.GetValueOrDefault('alg', '');
+    AlgVal := VariantToUtf8(V);
+    if AlgVal <> 'HS256' then Exit;
+  finally
+    HeaderDoc.Clear;
+  end;
+
   SigningInput := Copy(AToken, 1, p2 - 1);
   SigReceived := Copy(AToken, p2 + 1, MaxInt);
 
   HmacSha256(FSecretKey, SigningInput, Digest);
   ExpectedSig := BinToBase64uri(Digest);
 
-  if SigReceived <> ExpectedSig then
+  if not ConstantTimeEqualUtf8(SigReceived, ExpectedSig) then
     Exit;
 
   PayloadB64 := Copy(AToken, p1 + 1, p2 - p1 - 1);
@@ -206,11 +245,12 @@ begin
   try
     V := Doc.GetValueOrDefault('exp', 0);
     ExpUnix := Int64(V);
-    if (ExpUnix > 0) and (DateTimeToUnix(Now) > ExpUnix) then
-      Exit; // Token expired!
+    if (ExpUnix <= 0) or (DateTimeToUnix(Now) > ExpUnix) then
+      Exit; // Missing expiration or expired token!
 
     V := Doc.GetValueOrDefault('sub', 0);
     AUser.ID := Integer(V);
+    if AUser.ID <= 0 then Exit;
     V := Doc.GetValueOrDefault('name', '');
     AUser.Name := VariantToUtf8(V);
     V := Doc.GetValueOrDefault('email', '');
@@ -261,9 +301,8 @@ begin
   if NewEntry.User.Name = '' then
     NewEntry.User.Name := 'User ' + IntToStr(NewEntry.User.ID);
   NewEntry.User.Email := LowerCase(Trim(AEmail));
-  NewEntry.User.Role := LowerCase(Trim(ARole));
-  if (NewEntry.User.Role <> 'admin') and (NewEntry.User.Role <> 'manager') then
-    NewEntry.User.Role := 'user';
+  // Security: public registration must never allow self-assigned 'admin' or 'manager' roles
+  NewEntry.User.Role := 'user';
   NewEntry.User.CreatedAt := DateTimeToStr(Now);
   NewEntry.PasswordHash := HashPassword(APassword);
 
@@ -377,12 +416,12 @@ begin
       Doc.Clear;
     end;
 
-    if RegisterUser(ReqName, ReqEmail, ReqPassword, ReqRole, OutToken, AuthUser) then
+    if RegisterUser(ReqName, ReqEmail, ReqPassword, 'user', OutToken, AuthUser) then
     begin
       Ctxt.OutContent := '{"success":true,"token":"' + OutToken + '","user":' + UserToJson(AuthUser) + '}';
       HttpResult := HTTP_CREATED;
       if Assigned(FOnBroadcast) then
-        FOnBroadcast('user_registered', '{"id":' + IntToStr(AuthUser.ID) + ',"email":"' + AuthUser.Email + '"}');
+        FOnBroadcast('user_registered', '{"id":' + IntToStr(AuthUser.ID) + ',"email":"' + EscapeAuthJsonStr(AuthUser.Email) + '"}');
     end
     else
     begin

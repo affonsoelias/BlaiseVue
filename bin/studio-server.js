@@ -558,6 +558,16 @@ function fetchMormotJson(endpointPath, timeoutMs = 1200) {
   });
 }
 
+function isLoopbackOrigin(originHeader) {
+  if (!originHeader) return true;
+  try {
+    const u = new URL(String(originHeader));
+    return u.hostname === 'localhost' || u.hostname === '127.0.0.1' || u.hostname === '[::1]';
+  } catch {
+    return false;
+  }
+}
+
 function sendJson(res, statusCode, data) {
   res.writeHead(statusCode, { 'Content-Type': 'application/json; charset=utf-8' });
   res.end(JSON.stringify(data));
@@ -567,8 +577,15 @@ function sendJson(res, statusCode, data) {
 const server = http.createServer(async (req, res) => {
   const parsedUrl = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   const pathname = parsedUrl.pathname;
+  const origin = req.headers.origin;
 
-  res.setHeader('Access-Control-Allow-Origin', '*');
+  if (origin) {
+    if (!isLoopbackOrigin(origin)) {
+      return sendJson(res, 403, { success: false, error: 'Cross-site origin rejected by BlaiseVue Studio CSRF guard.' });
+    }
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+  }
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
 
@@ -794,8 +811,16 @@ const server = http.createServer(async (req, res) => {
     try {
       const body = await readJsonBody(req);
       const model = String(body.model || '').trim();
-      if (!model) return sendJson(res, 400, { success: false, output: 'Model name is required.' });
-      const fields = Array.isArray(body.fields) ? body.fields : [];
+      if (!model || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(model)) {
+        return sendJson(res, 400, { success: false, output: 'Invalid model identifier.' });
+      }
+      const rawFields = Array.isArray(body.fields) ? body.fields : [];
+      const fields = rawFields.map(f => String(f || '').trim()).filter(Boolean);
+      for (const fld of fields) {
+        if (!/^[A-Za-z_][A-Za-z0-9_]*:[A-Za-z0-9_(),.<>]+$/.test(fld)) {
+          return sendJson(res, 400, { success: false, output: `Invalid field specification: ${fld}` });
+        }
+      }
       return sendJson(res, 200, await runBvCommand(['mormot', 'crud', model, ...fields]));
     } catch (e) {
       return sendJson(res, 400, { success: false, output: String(e.message || e) });
@@ -857,7 +882,7 @@ let wsClientSeq = 0;
 server.on('upgrade', (req, socket) => {
   const reqPath = (req.url || '').split('?')[0];
   const key = req.headers['sec-websocket-key'];
-  if (reqPath !== '/ws' || !key) {
+  if (reqPath !== '/ws' || !key || !isLoopbackOrigin(req.headers.origin)) {
     socket.destroy();
     return;
   }

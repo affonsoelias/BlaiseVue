@@ -36,6 +36,42 @@ initialization
     if (!window.__BV_CORE__) window.__BV_CORE__ = {};
     const bv = window.__BV_CORE__;
     
+    if (!bv.isBlockedProp) {
+      bv.isBlockedProp = function(name) {
+        let s = String(name || '');
+        return s === '__proto__' || s === 'constructor' || s === 'prototype';
+      };
+    }
+
+    if (!bv.isBlockedGlobal) {
+      bv.isBlockedGlobal = function(name) {
+        let s = String(name || '');
+        return s === 'eval' || s === 'Function' || s === 'AsyncFunction' ||
+               s === 'GeneratorFunction' || s === 'Proxy' || s === 'Reflect' ||
+               s === 'process' || s === 'require' || s === 'module' ||
+               s === 'globalThis' || bv.isBlockedProp(s);
+      };
+    }
+
+    if (!bv.sanitizeAttrValue) {
+      bv.sanitizeAttrValue = function(attrName, val) {
+        if (val === null || val === undefined || val === false) return val;
+        let attrLow = String(attrName || '').toLowerCase();
+        if (attrLow === 'href' || attrLow === 'src' || attrLow === 'xlink:href' ||
+            attrLow === 'action' || attrLow === 'formaction' || attrLow === 'poster' || attrLow === 'data') {
+          let s = String(val);
+          let normalized = s.replace(/[\u0000-\u0020\u007F]+/g, '').toLowerCase();
+          if (normalized.indexOf('javascript:') === 0 ||
+              normalized.indexOf('vbscript:') === 0 ||
+              normalized.indexOf('data:text/html') === 0 ||
+              normalized.indexOf('data:image/svg+xml') === 0) {
+            return 'about:blank';
+          }
+        }
+        return val;
+      };
+    }
+
     if (!bv.setDeepValue) {
       bv.setDeepValue = function(target, path, val) {
         if (!target || !path) return;
@@ -44,13 +80,17 @@ initialization
           let curr = target;
           for (let i = 0; i < parts.length - 1; i++) {
             let part = parts[i];
+            if (bv.isBlockedProp(part)) return;
             if (!curr[part] || typeof curr[part] !== 'object') {
               curr[part] = {};
             }
             curr = curr[part];
           }
-          curr[parts[parts.length - 1]] = val;
+          let leaf = parts[parts.length - 1];
+          if (bv.isBlockedProp(leaf)) return;
+          curr[leaf] = val;
         } else {
+          if (bv.isBlockedProp(path)) return;
           target[path] = val;
         }
       };
@@ -64,11 +104,12 @@ initialization
           let parts = path.split('.');
           let curr = target;
           for (let i = 0; i < parts.length; i++) {
-            if (curr == null) return undefined;
+            if (curr == null || bv.isBlockedProp(parts[i])) return undefined;
             curr = curr[parts[i]];
           }
           return curr;
         }
+        if (bv.isBlockedProp(path)) return undefined;
         return target[path];
       };
     }
@@ -205,6 +246,7 @@ initialization
             if (left.isIdentifier) {
               let idName = left.idName;
               return function(scope, ev) {
+                if (bv.isBlockedProp(idName)) return undefined;
                 let rVal = right ? right(scope, ev) : undefined;
                 let target = (scope && scope.FData) ? scope.FData : scope;
                 if (op.value === '=') target[idName] = rVal;
@@ -218,6 +260,7 @@ initialization
               return function(scope, ev) {
                 let obj = objFn(scope, ev);
                 let prop = propFn(scope, ev);
+                if (bv.isBlockedProp(prop)) return undefined;
                 let rVal = right ? right(scope, ev) : undefined;
                 if (obj != null) {
                   if (op.value === '=') obj[prop] = rVal;
@@ -360,6 +403,7 @@ initialization
               let propName = (propTok && (propTok.type === 'id' || propTok.type === 'lit')) ? propTok.value : '';
               let prevBase = base;
               base = function(scope, ev) {
+                if (bv.isBlockedProp(propName)) return undefined;
                 let obj = prevBase(scope, ev);
                 return (obj != null) ? obj[propName] : undefined;
               };
@@ -373,6 +417,7 @@ initialization
               base = function(scope, ev) {
                 let obj = prevBase(scope, ev);
                 let idx = indexExpr ? indexExpr(scope, ev) : undefined;
+                if (bv.isBlockedProp(idx)) return undefined;
                 return (obj != null) ? obj[idx] : undefined;
               };
               base.isMember = true;
@@ -431,6 +476,7 @@ initialization
             next();
             let name = t.value;
             let fn = function(scope, ev) {
+              if (bv.isBlockedGlobal(name)) return undefined;
               let d = (scope && scope.FData) ? scope.FData : scope;
               if (name === '$event') return ev;
               if (name === 'this') return d;
@@ -487,7 +533,9 @@ initialization
             return function(scope, ev) {
               let res = {};
               for (let i = 0; i < props.length; i++) {
-                res[props[i].key] = props[i].fn ? props[i].fn(scope, ev) : undefined;
+                let kName = props[i].key;
+                if (bv.isBlockedProp(kName)) continue;
+                res[kName] = props[i].fn ? props[i].fn(scope, ev) : undefined;
               }
               return res;
             };
@@ -517,6 +565,7 @@ initialization
 
         // Single root identifier: count, user, $t
         if (/^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(trimmed)) {
+          if (bv.isBlockedGlobal(trimmed)) return undefined;
           if (d != null && (trimmed in d)) return d[trimmed];
           if (typeof window !== 'undefined' && (trimmed in window)) return window[trimmed];
           if (typeof globalThis !== 'undefined' && (trimmed in globalThis)) return globalThis[trimmed];
@@ -847,7 +896,7 @@ initialization
                 if (v === null || v === undefined || v === false) {
                    targetEl.removeAttribute(k);
                 } else if (typeof v !== 'object' && typeof v !== 'function') {
-                   targetEl.setAttribute(k, v);
+                   targetEl.setAttribute(k, bv.sanitizeAttrValue(k, v));
                 }
              }
           });
@@ -1305,8 +1354,7 @@ initialization
                 let res = String(Node['b-orig-tpl']).replace(/\{\{([\s\S]+?)\}\}/g, function(m, e) {
                    try {
                      let expr = e.trim();
-                     let f = new Function('data', '$event', 'with(data) { try { return ' + expr + '; } catch(ex) { return undefined; } }');
-                     let v = f(d);
+                     let v = bv.fastEval(d, expr, undefined);
                      return (v === undefined || v === null) ? '' : v;
                    } catch(ex) { return m; }
                 });
@@ -1895,7 +1943,7 @@ initialization
                          if (v === null || v === undefined || v === false) {
                             el.removeAttribute(b.name);
                          } else if (typeof v !== 'object') {
-                            el.setAttribute(b.name, v);
+                            el.setAttribute(b.name, bv.sanitizeAttrValue(b.name, v));
                          }
                       }
                    }

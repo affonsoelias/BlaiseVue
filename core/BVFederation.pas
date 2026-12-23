@@ -430,13 +430,13 @@ initialization
               comp.name = tagName;
               window.__BV_CORE__.components[tagName] = comp;
             }
-            if (!tagName || !window.__BV_CORE__.components[tagName]) {
+            if (!tagName || !/^[a-zA-Z][a-zA-Z0-9-]*$/.test(tagName) || !window.__BV_CORE__.components[tagName]) {
               throw new Error('Remote component "' + compName + '" missing in "' + modName + '"');
             }
             hostEl.innerHTML = '';
             var mountBox = document.createElement('div');
             mountBox.className = 'bv-remote-content';
-            mountBox.innerHTML = '<' + tagName + '></' + tagName + '>';
+            mountBox.appendChild(document.createElement(tagName));
             hostEl.appendChild(mountBox);
             if (window.__BV_CORE__.compile) {
               var compileData = { FData: self, Evaluate: function(e) { return window.__BV_CORE__.fastEval(self, e); }, SetValue: function() {} };
@@ -444,7 +444,11 @@ initialization
             }
           }).catch(function(err) {
             var msg = (err && err.message) ? String(err.message) : String(err || 'Remote load failed');
-            hostEl.innerHTML = fallbackMsg || ('<div class="alert alert-danger bv-remote-fallback">' + msg + '</div>');
+            hostEl.innerHTML = '';
+            var fbBox = document.createElement('div');
+            fbBox.className = 'alert alert-danger bv-remote-fallback';
+            fbBox.textContent = fallbackMsg || msg;
+            hostEl.appendChild(fbBox);
           });
         },
         unmounted: function(ctx) {

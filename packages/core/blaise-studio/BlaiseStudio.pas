@@ -79,8 +79,17 @@ begin
   asm
     if (!window.__BV_CORE__) window.__BV_CORE__ = {};
     if (!window.__BV_CORE__.studio) {
+      const isLoopbackEnv = function() {
+        try {
+          const h = (typeof window !== 'undefined' && window.location && window.location.hostname)
+            ? String(window.location.hostname).toLowerCase() : '';
+          return h === '' || h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '[::1]';
+        } catch(e) { return false; }
+      };
+
       const studioBridge = {
         connected: false,
+        allowEval: false,
         socket: null,
         url: 'ws://localhost:9000/ws',
         metrics: {
@@ -135,7 +144,11 @@ begin
               try {
                 const data = JSON.parse(msg.data);
                 if (data.type === 'studio:eval') {
-                  console.log('[BlaiseStudio Eval]', eval(data.code));
+                  if (this.allowEval === true && isLoopbackEnv()) {
+                    console.log('[BlaiseStudio Eval]', eval(data.code));
+                  } else {
+                    console.warn('[BlaiseStudio] Blocked remote studio:eval (allowEval=false or non-loopback origin)');
+                  }
                 } else if (data.type === 'studio:time-travel' && data.payload) {
                   const ok = this.jumpToSnapshot(data.payload.slice || 'default', Number(data.payload.index));
                   this.send('studio:time-travel-ack', {

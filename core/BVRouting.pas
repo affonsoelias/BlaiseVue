@@ -679,7 +679,12 @@ begin
       }).catch(function(err) {
         if (self.FRouterViewEl) {
           let msg = (err && err.message) ? String(err.message) : String(err || 'Failed to load remote module');
-          self.FRouterViewEl.innerHTML = '<div class="alert alert-danger m-3" role="alert">Remote module unavailable: ' + msg + '</div>';
+          self.FRouterViewEl.innerHTML = '';
+          let errBox = document.createElement('div');
+          errBox.className = 'alert alert-danger m-3';
+          errBox.setAttribute('role', 'alert');
+          errBox.textContent = 'Remote module unavailable: ' + msg;
+          self.FRouterViewEl.appendChild(errBox);
         }
       });
     end;

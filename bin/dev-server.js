@@ -157,12 +157,38 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  let safePath = reqPath;
-  if (safePath === '/' || safePath === '') safePath = '/index.html';
-  let filePath = path.join(DIST_DIR, safePath);
+  let decodedPath = reqPath;
+  try {
+    decodedPath = decodeURIComponent(reqPath);
+  } catch {
+    res.writeHead(400);
+    res.end('Bad Request');
+    return;
+  }
 
-  // Security check
-  if (!filePath.startsWith(DIST_DIR)) {
+  const lowerRaw = reqPath.toLowerCase();
+  if (
+    decodedPath.includes('\0') ||
+    decodedPath.includes('\\') ||
+    lowerRaw.includes('%2e%2e') ||
+    lowerRaw.includes('%2e.') ||
+    lowerRaw.includes('.%2e') ||
+    lowerRaw.includes('%5c') ||
+    lowerRaw.includes('%00')
+  ) {
+    res.writeHead(403);
+    res.end('Forbidden');
+    return;
+  }
+
+  let safePath = decodedPath;
+  if (safePath === '/' || safePath === '') safePath = '/index.html';
+  const resolvedDist = path.resolve(DIST_DIR);
+  const relPath = safePath.replace(/^\/+/, '');
+  let filePath = path.resolve(resolvedDist, relPath);
+
+  // Security check: enforce directory boundary with separator to prevent sibling-prefix bypasses
+  if (filePath !== resolvedDist && !filePath.startsWith(resolvedDist + path.sep)) {
     res.writeHead(403);
     res.end('Forbidden');
     return;
@@ -174,11 +200,24 @@ const server = http.createServer((req, res) => {
   }
 
   // Fallback for SPA routing (only for path requests without file extensions)
-  if (!fs.existsSync(filePath) && !path.extname(reqPath)) {
-    filePath = path.join(DIST_DIR, 'index.html');
+  if (!fs.existsSync(filePath) && !path.extname(decodedPath)) {
+    filePath = path.join(resolvedDist, 'index.html');
   }
 
   if (fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
+    try {
+      const realDist = fs.realpathSync(resolvedDist);
+      const realFile = fs.realpathSync(filePath);
+      if (realFile !== realDist && !realFile.startsWith(realDist + path.sep)) {
+        res.writeHead(403);
+        res.end('Forbidden');
+        return;
+      }
+    } catch {
+      res.writeHead(403);
+      res.end('Forbidden');
+      return;
+    }
     const ext = path.extname(filePath).toLowerCase();
     const contentType = MIME_TYPES[ext] || 'application/octet-stream';
     let content = fs.readFileSync(filePath);

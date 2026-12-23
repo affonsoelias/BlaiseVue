@@ -169,6 +169,13 @@ initialization
     bv.proxyCache = new WeakMap();
     if (!bv.components) bv.components = {}; // Safe Component registry
     
+    if (!bv.isBlockedProp) {
+      bv.isBlockedProp = function(name) {
+        let s = String(name || '');
+        return s === '__proto__' || s === 'constructor' || s === 'prototype';
+      };
+    }
+
     // Helper for deep property assignment (e.g. 'form.name')
     bv.setDeepValue = function(target, path, val) {
       if (!target || !path) return;
@@ -177,13 +184,17 @@ initialization
         let curr = target;
         for (let i = 0; i < parts.length - 1; i++) {
           let part = parts[i];
+          if (bv.isBlockedProp(part)) return;
           if (!curr[part] || typeof curr[part] !== 'object') {
             curr[part] = {};
           }
           curr = curr[part];
         }
-        curr[parts[parts.length - 1]] = val;
+        let leaf = parts[parts.length - 1];
+        if (bv.isBlockedProp(leaf)) return;
+        curr[leaf] = val;
       } else {
+        if (bv.isBlockedProp(path)) return;
         target[path] = val;
       }
     };

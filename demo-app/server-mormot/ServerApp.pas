@@ -414,7 +414,9 @@ end;
 
 function TBlaiseServerApp.DoRequest(Ctxt: THttpServerRequestAbstract): cardinal;
 var
-  LocalFile, DistIndex, Ext: string;
+  LocalFile, BaseDist, ResolvedFile, LowUrl: string;
+  DistIndex: string;
+  Ext: string;
   Doc: TDocVariantData;
   NewTitle, NewCat: RawUtf8;
   V: Variant;
@@ -624,10 +626,35 @@ begin
   begin
     if (CleanUrl <> '') and (CleanUrl <> '/') then
     begin
-      LocalFile := FDistPath + DirectorySeparator + StringReplace(Copy(CleanUrl, 2, MaxInt), '/', DirectorySeparator, [rfReplaceAll]);
-      if FileExists(LocalFile) and not DirectoryExists(LocalFile) then
+      LowUrl := LowerCase(string(CleanUrl));
+      if (CleanUrl[1] <> '/') or (Pos(#0, string(CleanUrl)) > 0) or
+         (Pos('\', string(CleanUrl)) > 0) or (Pos('..', LowUrl) > 0) or
+         (Pos('%2e%2e', LowUrl) > 0) or (Pos('%2e.', LowUrl) > 0) or
+         (Pos('.%2e', LowUrl) > 0) or (Pos('%5c', LowUrl) > 0) or
+         (Pos('%00', LowUrl) > 0) or (Pos('%2f', LowUrl) > 0) or
+         (Pos('%25', LowUrl) > 0) then
       begin
-        Exit(Ctxt.SetOutFile(LocalFile, False));
+        Ctxt.OutContentType := TEXT_CONTENT_TYPE;
+        Ctxt.OutContent := '403 Forbidden';
+        Result := HTTP_FORBIDDEN;
+        Exit;
+      end;
+
+      BaseDist := IncludeTrailingPathDelimiter(ExpandFileName(FDistPath));
+      LocalFile := BaseDist + StringReplace(Copy(string(CleanUrl), 2, MaxInt), '/', DirectorySeparator, [rfReplaceAll]);
+      ResolvedFile := ExpandFileName(LocalFile);
+      if (ResolvedFile <> ExcludeTrailingPathDelimiter(BaseDist)) and
+         (Pos(BaseDist, ResolvedFile) <> 1) then
+      begin
+        Ctxt.OutContentType := TEXT_CONTENT_TYPE;
+        Ctxt.OutContent := '403 Forbidden';
+        Result := HTTP_FORBIDDEN;
+        Exit;
+      end;
+
+      if FileExists(ResolvedFile) and not DirectoryExists(ResolvedFile) then
+      begin
+        Exit(Ctxt.SetOutFile(ResolvedFile, False));
       end;
 
       // If a specific file asset (.js, .css, .png, etc.) was requested but not found on disk,

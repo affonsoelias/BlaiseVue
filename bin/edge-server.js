@@ -101,13 +101,43 @@ function runNativeFallback(reqJson) {
   };
 }
 
+const MAX_EDGE_BODY_BYTES = 2 * 1024 * 1024;
+
 function readRequestBody(req) {
   return new Promise((resolve, reject) => {
     const chunks = [];
-    req.on('data', (c) => chunks.push(c));
-    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
-    req.on('error', reject);
+    let totalBytes = 0;
+    let settled = false;
+    req.on('data', (c) => {
+      if (settled) return;
+      totalBytes += c.length;
+      if (totalBytes > MAX_EDGE_BODY_BYTES) {
+        settled = true;
+        const err = new Error('Payload too large');
+        err.statusCode = 413;
+        req.destroy();
+        reject(err);
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on('end', () => {
+      if (!settled) {
+        settled = true;
+        resolve(Buffer.concat(chunks).toString('utf8'));
+      }
+    });
+    req.on('error', (err) => {
+      if (!settled) {
+        settled = true;
+        reject(err);
+      }
+    });
   });
+}
+
+function sanitizeHttpHeaderToken(v) {
+  return String(v || '').replace(/[\r\n\0]/g, '').trim();
 }
 
 const server = http.createServer(async (req, res) => {
@@ -178,9 +208,9 @@ const server = http.createServer(async (req, res) => {
     }
 
     const status = parseInt(parsed.status || 200, 10) || 200;
-    const outHeaders = Object.assign(
+    const rawOutHeaders = Object.assign(
       { 'Content-Type': 'application/json; charset=utf-8' },
-      parsed.headers || {},
+      (parsed.headers && typeof parsed.headers === 'object') ? parsed.headers : {},
       {
         'X-Powered-By': 'BlaiseEdge',
         'X-BlaiseEdge-Runtime': execRes.runtime,
@@ -188,6 +218,13 @@ const server = http.createServer(async (req, res) => {
         'Access-Control-Allow-Origin': '*'
       }
     );
+    const outHeaders = {};
+    for (const [hk, hv] of Object.entries(rawOutHeaders)) {
+      const cleanK = sanitizeHttpHeaderToken(hk);
+      if (cleanK && /^[A-Za-z0-9-]+$/.test(cleanK)) {
+        outHeaders[cleanK] = sanitizeHttpHeaderToken(hv);
+      }
+    }
     const outBody = typeof parsed.body === 'string'
       ? parsed.body
       : JSON.stringify(parsed.body !== undefined ? parsed.body : {});
@@ -196,7 +233,8 @@ const server = http.createServer(async (req, res) => {
     res.end(outBody);
   } catch (err) {
     const elapsedMs = (Number(process.hrtime.bigint() - startedAt) / 1e6).toFixed(3);
-    res.writeHead(500, {
+    const statusCode = (err && err.statusCode === 413) ? 413 : 500;
+    res.writeHead(statusCode, {
       'Content-Type': 'application/json; charset=utf-8',
       'X-Powered-By': 'BlaiseEdge',
       'X-BlaiseEdge-Time-Ms': elapsedMs,
