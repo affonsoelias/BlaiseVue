@@ -17,9 +17,9 @@ If BlaiseVue is the **dining room** where your users see buttons, forms, charts,
 
 ---
 
-## 🗺️ The Learning Roadmap (12 Practical Modules)
+## 🗺️ The Learning Roadmap (15 Practical Modules)
 
-The course is organized into **4 progressive tracks** covering everything delivered through **`Zephyr v0.6.0`**:
+The course is organized into **5 progressive tracks** covering the complete **`Zephyr v1.0.0 LTS`** platform (`v0.1.0` – `v1.0.0`):
 
 ### 🏛️ Track 1: Core HTTP, Routing & Middleware (`v0.1.0` – `v0.2.0`)
 | Module | Title | Core Competencies |
@@ -47,7 +47,14 @@ The course is organized into **4 progressive tracks** covering everything delive
 | :--- | :--- | :--- |
 | **10** | [Audited Cryptography with OpenSSL 4.1 (`ZephyrCrypto`)](10-audited-cryptography.md) | *"Don't Roll Your Own Crypto"*, `RAND_bytes`, `CRYPTO_memcmp`, `Argon2id` & `PBKDF2`, `HMAC`, `AES-256-GCM`, `ChaCha20-Poly1305`, `Ed25519`/`RSA`/`ECDSA`. |
 | **11** | [Enterprise JWT, JWKS/OIDC, RBAC, CSRF & Audit Chain](11-enterprise-auth-rbac-and-audit.md) | `HS256`/`RS256`/`ES256`/`EdDSA`, refresh rotation & reuse revocation, `JwksCache` (`libssl`), OIDC PKCE, API Keys, granular RBAC, CSRF, lockout & HMAC audit chain. |
-| **12** | [Zero-Socket Testing, Parity Diffing & Full-Stack Capstone](12-testing-and-production-capstone.md) | `ZephyrTestClient`, `delsafec test --target=all` & `--diff`, `--release` builds (`-O3`), and a complete BlaiseVue + Zephyr Capstone project. |
+| **12** | [Zero-Socket Testing, Parity Diffing & Full-Stack Capstone](12-testing-and-production-capstone.md) | `ZephyrTestClient`, `delsafec test --target=all` & `--diff`, `--release` builds (`-O3`), benchmarks (`C99` vs. `FPC`), and a complete BlaiseVue + Zephyr Capstone project. |
+
+### 🛰️ Track 5: Enterprise Scale, Observability, Clustering & LTS (`v0.7.0` – `v1.0.0 LTS`)
+| Module | Title | Core Competencies |
+| :--- | :--- | :--- |
+| **13** | [Caching, Background Jobs, DDD/CQRS, Webhooks & PDF Reports](13-caching-jobs-ddd-and-reporting.md) | `ZephyrCache` (LRU+TTL+Tags) & Redis RESP2, wildcard `EventBus`, persistent `JobQueue` + DLQ + `CronRunner`, `AggregateRoot` + `UnitOfWork` + `CqrsBus`, `ZephyrClient` + HMAC webhooks, Mustache & `PdfDocument` (`OkPdf`). |
+| **14** | [High-Speed Logging, Observability & Benchmarks](14-observability-logging-metrics-and-tracing.md) | `ZephyrLog` ring buffer + `.log.gz` rotation, correlation IDs, Prometheus `/metrics` histograms & gauges, `/health/live` & `/health/ready`, W3C `traceparent` + OTLP/HTTP export, and official benchmarks. |
+| **15** | [Clustering, Reverse Proxy, TLS 1.3 & Production LTS Deploy](15-clustering-tls-and-production-deploy.md) | `ServiceRegistry`, `CircuitBreaker`, `LoadBalancer`, `ProxyForwardRequest`, cluster cache/WS sync, `DbClusterRouter` R/W split, OpenSSL TLS 1.3 + HTTP/2 codec, `bv zephyr deploy` templates & migration guides. |
 
 ---
 

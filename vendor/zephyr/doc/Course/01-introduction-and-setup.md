@@ -56,6 +56,9 @@ cd my-shop
 
 # Build frontend + start native Zephyr server on port 8091:
 bv zephyr run
+
+# Or run frontend HMR (:8080) + Zephyr (:8091) in two terminals (`bv dev` auto-proxies /api/* & /ws -> :8091):
+bv dev
 ```
 
 Or add Zephyr later to an existing BlaiseVue project:

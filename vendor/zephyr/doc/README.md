@@ -4,7 +4,7 @@ Welcome to the **Zephyr** (`vendor/zephyr`) documentation! Zephyr is a security-
 
 | If you are... | Start here | What you will find |
 | :--- | :--- | :--- |
-| **New to Zephyr or Backend Dev** | 👉 **[Zephyr Complete Course (Zero to Production)](Course/README.md)** | 12 step-by-step modules with everyday analogies, diagrams, runnable DelSafe code, and hands-on exercises. |
+| **New to Zephyr or Backend Dev** | 👉 **[Zephyr Complete Course (Zero to Production)](Course/README.md)** | 15 step-by-step modules with everyday analogies, diagrams, runnable DelSafe code, and hands-on exercises (`v0.1.0` -> `v1.0.0 LTS`). |
 | **Coming from Horse or mORMot 2** | 🐎 **[Zephyr for Horse](Guides/zephyr-for-horse-developers.md)** · 🏛️ **[Zephyr for mORMot 2](Guides/zephyr-for-mormot2-developers.md)** | Side-by-side Rosetta Stone migration guides and architectural patterns. |
 | **Production Security & API Contract** | 🔒 **[API Stability (v1.x)](../API_STABILITY.md)** · 🛡️ **[Security Audit](../SECURITY_AUDIT.md)** | SemVer `1.x` compatibility freeze across 25 modules and protocol fuzzing audit. |
 | **Planning architecture or checking milestones** | 🗺️ **[Zephyr Roadmap](../ROADMAP.md)** | Evolution plan from `v0.1.0` to `v1.0.0` (LTS delivered). |
@@ -39,6 +39,9 @@ flowchart LR
 - **SOA Contracts, JSON-RPC 2.0, Binary `ZRPC`, Swagger UI:** [08. SOA & RPC](Course/08-soa-contracts-and-rpc.md) · [09. Codegen & OpenAPI 3.1](Course/09-codegen-openapi-and-swagger.md)
 - **OpenSSL Crypto, JWT, JWKS, OIDC, RBAC & Audit Logs:** [10. Audited Cryptography](Course/10-audited-cryptography.md) · [11. Enterprise Auth & RBAC](Course/11-enterprise-auth-rbac-and-audit.md)
 - **Zero-socket testing & deployment:** [12. Testing & Full-Stack Capstone](Course/12-testing-and-production-capstone.md)
+- **Cache, Background Jobs, DDD/CQRS, Webhooks & PDF Reports:** [13. Caching, Jobs, DDD & Reporting](Course/13-caching-jobs-ddd-and-reporting.md)
+- **Ring-Buffered `.gz` Logging, Prometheus `/metrics`, Health Probes & OTLP Tracing:** [14. Observability & Benchmarks](Course/14-observability-logging-metrics-and-tracing.md)
+- **Clustering, Reverse Proxy, TLS 1.3 / HTTP/2 & `bv zephyr deploy`:** [15. Clustering, TLS & Production Deploy](Course/15-clustering-tls-and-production-deploy.md)
 
 ---
 

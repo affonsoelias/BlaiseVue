@@ -48060,6 +48060,8 @@ Var
   IsRelease, ForceFlag, HasZip, DeletedAny: Boolean;
   i, RC: Integer;
   ParamsList: TStringList;
+  DllSR: TSearchRec;
+  DllLow: string;
 Begin
   ZephyrDir := IncludeTrailingPathDelimiter(GetSDKPath) + 'vendor' +
                DirectorySeparator + 'zephyr';
@@ -48215,7 +48217,7 @@ Begin
           'delsafe.json',
           '{' + #10 +
           '  "name": "zephyr_server",' + #10 +
-          '  "version": "0.1.0",' + #10 +
+          '  "version": "1.0.0",' + #10 +
           '  "backend": "c",' + #10 +
           '  "entry": "zephyr_server.dels",' + #10 +
           '  "output": "' + OutRelFwd + '",' + #10 +
@@ -48266,63 +48268,86 @@ Begin
           WriteStringToFile(SrcFile,
                             'module zephyr_server;' + #10#10 +
                             'import Zephyr;' + #10 +
+                            'import ZephyrTelemetry;' + #10 +
                             'import models;' + #10#10 +
-
-                        'function HandleHealth(req: Request) return Response is'
-                            + #10 +
+                            'var' + #10 +
+                            '    g_metrics: MetricsRegistry;' + #10 +
+                            '    g_probe: HealthProbeState;' + #10#10 +
+                            'function HandleHealth(req: Request) return Response is' + #10 +
                             'begin' + #10 +
-
-               '    return OkJson("{\"engine\":\"Zephyr\",\"status\":\"ok\"}");'
-                            + #10 +
+                            '    RecordHttpMetric(mut borrow g_metrics, borrow req.method, 200, 0.2);' + #10 +
+                            '    return OkJson("{\"engine\":\"Zephyr\",\"version\":\"1.0.0\",\"status\":\"ok\"}");' + #10 +
                             'end HandleHealth;' + #10#10 +
-
-                    'function HandleCreateItem(req: Request) return Response is'
-                            + #10 +
+                            'function HandleLive(req: Request) return Response is' + #10 +
+                            'begin' + #10 +
+                            '    return HandleHealthLive(borrow g_probe, g_probe.started_epoch + 1);' + #10 +
+                            'end HandleLive;' + #10#10 +
+                            'function HandleReady(req: Request) return Response is' + #10 +
+                            'begin' + #10 +
+                            '    return HandleHealthReady(borrow g_probe);' + #10 +
+                            'end HandleReady;' + #10#10 +
+                            'function HandleMetrics(req: Request) return Response is' + #10 +
+                            'begin' + #10 +
+                            '    return Status(200).Send("text/plain; version=0.0.4; charset=utf-8", borrow RenderPrometheusMetrics(mut borrow g_metrics));' + #10 +
+                            'end HandleMetrics;' + #10#10 +
+                            'function HandleCreateItem(req: Request) return Response is' + #10 +
                             'var' + #10 +
                             '    item: ItemPayload;' + #10 +
                             'begin' + #10 +
-                            '    item := ItemPayload.FromJSON(borrow req.body);'
-                            + #10 +
-
-                 '    if (Length(borrow item.name) = 0) or (item.qty <= 0) then'
-                            + #10 +
-
-                       '        return BadRequest("name required and qty > 0");'
-                            + #10 +
+                            '    item := ItemPayload.FromJSON(borrow req.body);' + #10 +
+                            '    if (Length(borrow item.name) = 0) or (item.qty <= 0) then' + #10 +
+                            '        RecordHttpMetric(mut borrow g_metrics, borrow req.method, 400, 0.4);' + #10 +
+                            '        return BadRequest("name required and qty > 0");' + #10 +
                             '    end if;' + #10 +
                             '    if ValidateItem(item.name, item.qty) then' + #10 +
+                            '        RecordHttpMetric(mut borrow g_metrics, borrow req.method, 201, 0.5);' + #10 +
                             '        return CreatedJson(item.ToJSON());' + #10 +
                             '    end if;' + #10 +
-                            '    return BadRequest("Validation failed");' + #10
-                            +
+                            '    return BadRequest("Validation failed");' + #10 +
                             'end HandleCreateItem;' + #10#10 +
-
-                           'function HandleWsEcho(msg: String) return String is'
-                            + #10 +
+                            'function HandleWsEcho(msg: String) return String is' + #10 +
                             'begin' + #10 +
                             '    return "echo: " + msg;' + #10 +
                             'end HandleWsEcho;' + #10#10 +
+                            'procedure RunSelfTest(borrow srv: ZephyrServer) is' + #10 +
+                            'var' + #10 +
+                            '    cli: ZephyrTestClient;' + #10 +
+                            '    r1, r2, r3, r4, r5: Response;' + #10 +
+                            'begin' + #10 +
+                            '    cli := NewTestClient(borrow srv);' + #10 +
+                            '    r1 := cli.Get("/api/health");' + #10 +
+                            '    Assert((r1.status = 200) and Contains(r1.body, "Zephyr"));' + #10 +
+                            '    r2 := cli.Get("/health/live");' + #10 +
+                            '    Assert((r2.status = 200) and Contains(r2.body, "alive"));' + #10 +
+                            '    r3 := cli.Get("/health/ready");' + #10 +
+                            '    Assert((r3.status = 200) and Contains(r3.body, "ready"));' + #10 +
+                            '    r4 := cli.Post("/api/items", "{\"name\":\"Widget\",\"qty\":3}");' + #10 +
+                            '    Assert((r4.status = 201) and Contains(r4.body, "Widget"));' + #10 +
+                            '    r5 := cli.Get("/metrics");' + #10 +
+                            '    Assert((r5.status = 200) and Contains(r5.body, "zephyr_http_requests_total"));' + #10 +
+                            '    PrintLn("ZEPHYR_SERVER_SELF_TEST_OK");' + #10 +
+                            'end RunSelfTest;' + #10#10 +
                             'program Main;' + #10 +
                             'var' + #10 +
                             '    port: UInt32;' + #10 +
                             '    dist_dir: String;' + #10 +
+                            '    self_test: Bool;' + #10 +
                             '    i: Int32;' + #10 +
                             '    srv: ZephyrServer;' + #10 +
+                            '    ctrl: ShutdownController;' + #10 +
                             'begin' + #10 +
                             '    port := 8091;' + #10 +
                             '    dist_dir := "";' + #10 +
+                            '    self_test := false;' + #10 +
                             '    i := 1;' + #10 +
                             '    while i <= ParamCount() do' + #10 +
-
-        '        if (ParamStr(i) = "--port") and ((i + 1) <= ParamCount()) then'
-                            + #10 +
-
-                        '            port := UInt32(StrToInt(ParamStr(i + 1)));'
-                            + #10 +
+                            '        if ParamStr(i) = "--self-test" then' + #10 +
+                            '            self_test := true;' + #10 +
                             '        end if;' + #10 +
-
-        '        if (ParamStr(i) = "--dist") and ((i + 1) <= ParamCount()) then'
-                            + #10 +
+                            '        if (ParamStr(i) = "--port") and ((i + 1) <= ParamCount()) then' + #10 +
+                            '            port := UInt32(StrToInt(ParamStr(i + 1)));' + #10 +
+                            '        end if;' + #10 +
+                            '        if (ParamStr(i) = "--dist") and ((i + 1) <= ParamCount()) then' + #10 +
                             '            dist_dir := ParamStr(i + 1);' + #10 +
                             '        end if;' + #10 +
                             '        i := i + 1;' + #10 +
@@ -48332,34 +48357,49 @@ Begin
                             '            dist_dir := "./dist";' + #10 +
                             '        else if DirExists("../dist") then' + #10 +
                             '            dist_dir := "../dist";' + #10 +
-                            '        else if DirExists("../../dist") then' + #10
-                            +
+                            '        else if DirExists("../../dist") then' + #10 +
                             '            dist_dir := "../../dist";' + #10 +
                             '        end if;' + #10 +
                             '    end if;' + #10 +
+                            '    g_metrics := NewMetricsRegistry("zephyr-app");' + #10 +
+                            '    g_probe := NewHealthProbeState("zephyr-app", "1.0.0", 1798000000);' + #10 +
                             '    srv := NewServer(port);' + #10 +
+                            '    srv.Use(MiddlewareRequestId);' + #10 +
+                            '    srv.Use(MiddlewareCompression);' + #10 +
+                            '    srv.Use(MiddlewareCors("*", "GET,POST,PUT,DELETE,OPTIONS", "Content-Type,Authorization,X-Request-Id"));' + #10 +
                             '    if Length(borrow dist_dir) > 0 then' + #10 +
                             '        srv.ServeStatic(borrow dist_dir);' + #10 +
                             '    end if;' + #10 +
                             '    srv.Get("/api/health", HandleHealth);' + #10 +
+                            '    srv.Get("/health/live", HandleLive);' + #10 +
+                            '    srv.Get("/health/ready", HandleReady);' + #10 +
+                            '    srv.Get("/metrics", HandleMetrics);' + #10 +
                             '    srv.Post("/api/items", HandleCreateItem);' + #10 +
                             '    srv.Ws("/ws", HandleWsEcho);' + #10 +
-                            '    PrintLn("======================================================");' + #10 +
-                            '    PrintLn("   BlaiseVue Full-Stack - Zephyr (DelSafe) Server");' + #10 +
-                            '    PrintLn("======================================================");' + #10 +
-                            '    PrintLn("[+] Engine:    Zephyr Native HTTP/1.1 + WebSocket (DelSafe)");' + #10 +
-                            '    PrintLn("[+] Frontend:  http://localhost:%d/", Int32(port));' + #10 +
-                            '    if Length(borrow dist_dir) > 0 then' + #10 +
-                            '        PrintLn("[+] Static:    %s (SPA History fallback active)", dist_dir);' + #10 +
+                            '    if self_test then' + #10 +
+                            '        RunSelfTest(borrow srv);' + #10 +
                             '    else' + #10 +
-                            '        PrintLn("[!] Static:    dist/ not found yet (run: bv build)");' + #10 +
+                            '        PrintLn("======================================================");' + #10 +
+                            '        PrintLn("   BlaiseVue Full-Stack - Zephyr v1.0.0 LTS Server");' + #10 +
+                            '        PrintLn("======================================================");' + #10 +
+                            '        PrintLn("[+] Engine:    Zephyr Native HTTP/1.1 + WebSocket (DelSafe)");' + #10 +
+                            '        PrintLn("[+] Frontend:  http://localhost:%d/", Int32(port));' + #10 +
+                            '        if Length(borrow dist_dir) > 0 then' + #10 +
+                            '            PrintLn("[+] Static:    %s (SPA History fallback active)", dist_dir);' + #10 +
+                            '        else' + #10 +
+                            '            PrintLn("[!] Static:    dist/ not found yet (run: bv build)");' + #10 +
+                            '        end if;' + #10 +
+                            '        PrintLn("[+] REST API:  http://localhost:%d/api/health", Int32(port));' + #10 +
+                            '        PrintLn("               http://localhost:%d/api/items", Int32(port));' + #10 +
+                            '        PrintLn("[+] Ops:       http://localhost:%d/health/live | /health/ready | /metrics", Int32(port));' + #10 +
+                            '        PrintLn("[+] WebSocket: ws://localhost:%d/ws", Int32(port));' + #10 +
+                            '        PrintLn("------------------------------------------------------");' + #10 +
+                            '        PrintLn("Press Ctrl+C to stop server...");' + #10 +
+                            '        ctrl := NewShutdownController();' + #10 +
+                            '        _ := ServePool(mut borrow srv, borrow ctrl);' + #10 +
+                            '        DestroyShutdownController(mut borrow ctrl);' + #10 +
                             '    end if;' + #10 +
-                            '    PrintLn("[+] REST API:  http://localhost:%d/api/health", Int32(port));' + #10 +
-                            '    PrintLn("               http://localhost:%d/api/items", Int32(port));' + #10 +
-                            '    PrintLn("[+] WebSocket: ws://localhost:%d/ws", Int32(port));' + #10 +
-                            '    PrintLn("------------------------------------------------------");' + #10 +
-                            '    PrintLn("Press Ctrl+C to stop server...");' + #10 +
-                            '    ListenAndServe(mut borrow srv);' + #10 +
+                            '    DestroyMetricsRegistry(mut borrow g_metrics);' + #10 +
                             'end zephyr_server.' + #10);
           WriteLn(
 
@@ -48598,6 +48638,23 @@ ForceDir(DeployDir + DirectorySeparator + 'dist');
 
 BinName := ExtractFileName(OutBin);
 CopyFile(OutBin, DeployDir + DirectorySeparator + BinName);
+If FindFirst(IncludeTrailingPathDelimiter(BinDir) + '*', faAnyFile, DllSR) = 0 Then
+  Begin
+    Try
+      Repeat
+        If (DllSR.Attr And faDirectory) = 0 Then
+          Begin
+            DllLow := LowerCase(DllSR.Name);
+            If (ExtractFileExt(DllLow) = '.dll') Or (Pos('.so', DllLow) > 0) Or
+               (ExtractFileExt(DllLow) = '.dylib') Then
+              CopyFile(IncludeTrailingPathDelimiter(BinDir) + DllSR.Name,
+                       DeployDir + DirectorySeparator + DllSR.Name);
+          End;
+      Until FindNext(DllSR) <> 0;
+    Finally
+      FindClose(DllSR);
+    End;
+  End;
 CopyDir(DistDir, DeployDir + DirectorySeparator + 'dist', []);
 EnvFile := IncludeTrailingPathDelimiter(ServerDir) + '.env';
 If FileExists(EnvFile) Then

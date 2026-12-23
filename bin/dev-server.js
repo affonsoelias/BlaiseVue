@@ -1,5 +1,6 @@
-// BlaiseVue HMR & Development Server (zero-dependency Node.js native WebSocket)
+// BlaiseVue HMR & Development Server (zero-dependency Node.js native WebSocket + Backend Dev Proxy)
 import http from 'http';
+import net from 'net';
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
@@ -23,6 +24,106 @@ if (!fs.existsSync(DIST_DIR) && fs.existsSync(path.resolve(ROOT_DIR, 'demo-app',
   SRC_DIR = path.resolve(ROOT_DIR, 'demo-app', 'src');
 }
 
+const APP_BASE_DIR = path.dirname(DIST_DIR);
+
+function readEnvPort(envPath, fallbackPort) {
+  try {
+    if (fs.existsSync(envPath)) {
+      const lines = fs.readFileSync(envPath, 'utf8').split(/\r?\n/);
+      for (const line of lines) {
+        const t = line.trim();
+        if (!t || t.startsWith('#')) continue;
+        const m = /^PORT\s*=\s*(\d+)/i.exec(t);
+        if (m) return parseInt(m[1], 10);
+      }
+    }
+  } catch { }
+  return fallbackPort;
+}
+
+function resolveBackendProxyTarget() {
+  const explicit = (process.env.BV_API_PROXY || '').trim();
+  if (explicit) {
+    try {
+      const u = new URL(explicit);
+      return {
+        label: 'BV_API_PROXY',
+        host: u.hostname || '127.0.0.1',
+        port: parseInt(u.port || (u.protocol === 'https:' ? '443' : '80'), 10)
+      };
+    } catch { }
+  }
+  const zephyrDir = path.join(APP_BASE_DIR, 'server-zephyr');
+  if (fs.existsSync(zephyrDir)) {
+    return {
+      label: 'Zephyr',
+      host: '127.0.0.1',
+      port: readEnvPort(path.join(zephyrDir, '.env'), 8091)
+    };
+  }
+  const mormotDir = fs.existsSync(path.join(APP_BASE_DIR, 'server-mormot'))
+    ? path.join(APP_BASE_DIR, 'server-mormot')
+    : path.join(APP_BASE_DIR, 'server');
+  if (fs.existsSync(mormotDir)) {
+    return {
+      label: 'mORMot',
+      host: '127.0.0.1',
+      port: readEnvPort(path.join(mormotDir, '.env'), 8090)
+    };
+  }
+  return null;
+}
+
+const BACKEND_PROXY = resolveBackendProxyTarget();
+
+function shouldProxyHttpPath(reqPath) {
+  if (!BACKEND_PROXY) return false;
+  if (
+    reqPath === '/api' || reqPath.startsWith('/api/') ||
+    reqPath === '/health' || reqPath.startsWith('/health/') ||
+    reqPath === '/metrics' || reqPath === '/rpc' || reqPath.startsWith('/rpc/') ||
+    reqPath === '/openapi.json' || reqPath === '/swagger' || reqPath.startsWith('/swagger/')
+  ) {
+    return true;
+  }
+  if ((reqPath === '/docs' || reqPath.startsWith('/docs/')) && !fs.existsSync(path.join(DIST_DIR, 'docs', 'index.html'))) {
+    return true;
+  }
+  return false;
+}
+
+function forwardHttpToBackend(req, res) {
+  const fwdHeaders = { ...req.headers };
+  fwdHeaders['x-forwarded-host'] = req.headers.host || `127.0.0.1:${currentHttpPort}`;
+  fwdHeaders['x-forwarded-proto'] = 'http';
+  fwdHeaders['x-forwarded-for'] = req.socket?.remoteAddress || '127.0.0.1';
+
+  const proxyReq = http.request({
+    hostname: BACKEND_PROXY.host,
+    port: BACKEND_PROXY.port,
+    path: req.url,
+    method: req.method,
+    headers: fwdHeaders
+  }, (proxyRes) => {
+    res.writeHead(proxyRes.statusCode || 502, proxyRes.headers);
+    proxyRes.pipe(res, { end: true });
+  });
+
+  proxyReq.on('error', (err) => {
+    if (!res.headersSent) {
+      res.writeHead(502, { 'Content-Type': 'application/json' });
+    }
+    res.end(JSON.stringify({
+      error: `${BACKEND_PROXY.label} dev backend unreachable`,
+      target: `http://${BACKEND_PROXY.host}:${BACKEND_PROXY.port}`,
+      detail: err.message,
+      hint: BACKEND_PROXY.label === 'Zephyr' ? 'Start backend in another terminal: bv zephyr run' : 'Start backend server'
+    }));
+  });
+
+  req.pipe(proxyReq, { end: true });
+}
+
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8',
@@ -38,8 +139,14 @@ const MIME_TYPES = {
   '.wasm': 'application/wasm'
 };
 
-// 1. Static HTTP Server
+// 1. Static HTTP Server (+ Transparent Backend Dev Proxy for Zephyr / mORMot)
 const server = http.createServer((req, res) => {
+  const reqPath = (req.url || '/').split('?')[0];
+  if (shouldProxyHttpPath(reqPath)) {
+    forwardHttpToBackend(req, res);
+    return;
+  }
+
   if (req.method === 'OPTIONS') {
     res.writeHead(204, {
       'Access-Control-Allow-Origin': '*',
@@ -50,9 +157,9 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  let reqPath = req.url.split('?')[0];
-  if (reqPath === '/' || reqPath === '') reqPath = '/index.html';
-  let filePath = path.join(DIST_DIR, reqPath);
+  let safePath = reqPath;
+  if (safePath === '/' || safePath === '') safePath = '/index.html';
+  let filePath = path.join(DIST_DIR, safePath);
 
   // Security check
   if (!filePath.startsWith(DIST_DIR)) {
@@ -122,6 +229,26 @@ const server = http.createServer((req, res) => {
   }
 });
 
+server.on('upgrade', (req, clientSocket, head) => {
+  if (!BACKEND_PROXY) {
+    clientSocket.destroy();
+    return;
+  }
+  const upSocket = net.connect(BACKEND_PROXY.port, BACKEND_PROXY.host, () => {
+    let rawHdrs = `${req.method || 'GET'} ${req.url || '/'} HTTP/${req.httpVersion || '1.1'}\r\n`;
+    for (let i = 0; i < req.rawHeaders.length; i += 2) {
+      rawHdrs += `${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}\r\n`;
+    }
+    rawHdrs += '\r\n';
+    upSocket.write(rawHdrs);
+    if (head && head.length > 0) upSocket.write(head);
+    clientSocket.pipe(upSocket);
+    upSocket.pipe(clientSocket);
+  });
+  upSocket.on('error', () => { try { clientSocket.destroy(); } catch { } });
+  clientSocket.on('error', () => { try { upSocket.destroy(); } catch { } });
+});
+
 let currentHttpPort = PORT;
 let currentWsPort = WS_PORT;
 let wss = null;
@@ -141,6 +268,9 @@ function startHttp(port) {
   server.listen(port, () => {
     currentHttpPort = port;
     console.log(`\x1b[32m🛡️  BlaiseVue Dev Server running at http://localhost:${port}/\x1b[0m`);
+    if (BACKEND_PROXY) {
+      console.log(`\x1b[35m🔗 ${BACKEND_PROXY.label} Dev Proxy active: /api/*, /health/*, /metrics, /ws -> http://${BACKEND_PROXY.host}:${BACKEND_PROXY.port}\x1b[0m`);
+    }
     const nextWsPort = (port === PORT) ? WS_PORT : port + 1;
     startWs(nextWsPort);
   });

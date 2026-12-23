@@ -84,7 +84,7 @@ vendor/zephyr/
 
 ## Documentation
 - **[📚 Zephyr Documentation Hub](doc/README.md)** — Central entry point for learning Zephyr and finding module guides.
-- **[🎓 Zephyr Complete Course (Zero to Production)](doc/Course/README.md)** — 12 beginner-friendly, hands-on modules covering routing, WebSockets, SQLite3/PostgreSQL ORM, SOA/RPC + Swagger UI, OpenSSL cryptography, and Enterprise RBAC.
+- **[🎓 Zephyr Complete Course (Zero to Production)](doc/Course/README.md)** — 15 beginner-friendly, hands-on modules covering routing, WebSockets, SQLite3/PostgreSQL ORM, SOA/RPC + Swagger UI, OpenSSL crypto & RBAC, caching/jobs/PDF, Prometheus/OTLP observability, clustering, TLS 1.3, and production deploy.
 - **[🐎 Zephyr for Horse Developers](doc/Guides/zephyr-for-horse-developers.md)** · **[🏛️ Zephyr for mORMot 2 Developers](doc/Guides/zephyr-for-mormot2-developers.md)** — Migration & Rosetta Stone quickstart guides.
 - **[🔒 API_STABILITY.md](API_STABILITY.md)** · **[🛡️ SECURITY_AUDIT.md](SECURITY_AUDIT.md)** — SemVer `1.x` compatibility contract and protocol fuzzing audit.
 - **[ROADMAP.md](ROADMAP.md)** — Detailed milestone plan from `v0.1.0` to `v1.0.0` (delivered).

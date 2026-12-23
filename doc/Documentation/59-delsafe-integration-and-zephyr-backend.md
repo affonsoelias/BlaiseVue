@@ -189,18 +189,67 @@ Generated layout inside `server-zephyr/`:
 
 ```text
 server-zephyr/
-├── delsafe.json            # Zephyr build config (vendor/zephyr/src + local dir)
-├── .env                   # PORT=8091
-├── models.dels            # Domain records with [derive(JSON, Equals)] & contracts
-├── zephyr_server.dels     # HTTP/WS router, dist/ SPA serving & startup banner
+├── delsafe.json            # Zephyr build config ("version": "1.0.0", "backend": "c")
+├── .env                    # PORT=8091
+├── models.dels             # Domain records with [derive(JSON, Equals)] & contracts
+├── zephyr_server.dels      # HTTP/WS router, /health/* probes, /metrics, dist/ SPA hosting & ServePool
 └── bin/
-    └── zephyr_server.exe  # Native compiled binary
+    └── zephyr_server.exe   # Native compiled binary (+ auto-bundled runtime DLLs on Windows)
 ```
+
+### Full-Stack Dev Loop (`bv dev` + `bv zephyr run`) & Connecting `.bv` Components
+When developing locally with **HMR on port `8080`** alongside **Zephyr on port `8091`**, `bv dev` (`bin/dev-server.js`) automatically detects `server-zephyr/.env` (`PORT=8091`) and proxies `/api/*`, `/health/*`, `/metrics`, `/rpc`, `/openapi.json`, and WebSocket `/ws` upgrades straight to Zephyr (`http://127.0.0.1:8091`). That means your `.bv` components use **identical relative URLs** in both `bv dev` (`:8080`) and production (`bv zephyr run` / `bv zephyr deploy`):
+
+```bash
+# Terminal 1 — Start native Zephyr backend (port 8091):
+bv zephyr run
+
+# Terminal 2 — Start BlaiseVue frontend HMR dev server (port 8080 -> auto-proxies /api/* & /ws to 8091):
+bv dev
+```
+
+Inside any `.bv` view or component (Object Pascal or `<script lang="delsafe">`):
+```html
+<script>
+Type
+  THealthState = Class
+  Public
+    statusMsg: String;
+    procedure CheckApi;
+    procedure SendItem(itemName: String);
+  End;
+
+Procedure THealthState.CheckApi;
+Begin
+  statusMsg := 'Checking...';
+  // Works on BOTH http://localhost:8080 (bv dev proxy) AND http://localhost:8091 (bv zephyr run)!
+  asm
+    fetch('/api/health')
+      .then(r => r.json())
+      .then(d => { self.statusMsg = d.engine + ' ' + (d.version || '1.0.0') + ' (' + d.status + ')'; })
+      .catch(e => { self.statusMsg = 'Offline: ' + e.message; });
+  end;
+End;
+
+Procedure THealthState.SendItem(itemName: String);
+Begin
+  asm
+    fetch('/api/items', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: itemName, qty: 1 })
+    }).then(r => r.json()).then(d => console.log('Created via Zephyr:', d));
+  end;
+End;
+</script>
+```
+*(You can override the dev proxy target anytime with `BV_API_PROXY=http://127.0.0.1:9000 bv dev`.)*
 
 ### Static SPA Hosting & SPA-Compatible OWASP Security Headers
 - When `zephyr_server` starts, it automatically locates `dist/` (`--dist <dir>`, `./dist`, `../dist`, or `../../dist`), serves static assets with MIME detection (`.html`, `.js`, `.css`, `.json`, `.svg`, `.wasm`, images), and falls back to `index.html` for client-side SPA routes (while skipping `/api` and `/api/`).
 - Security headers in `vendor/zephyr/src/zephyr_security.dels` include an SPA-compatible `Content-Security-Policy` allowing `script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval'`, `style-src 'self' 'unsafe-inline'`, `connect-src 'self' ws: wss:`, and `frame-ancestors 'none'`.
-- Launching `bv zephyr run` auto-builds `dist/` first if `dist/index.html` is missing and prints a clickable startup summary (`http://localhost:8091/`, `/api/health`, `/api/items`, `ws://localhost:8091/ws`).
+- Launching `bv zephyr run` auto-builds `dist/` first if `dist/index.html` is missing and prints a clickable startup summary (`http://localhost:8091/`, `/api/health`, `/api/items`, `/health/live`, `/health/ready`, `/metrics`, `ws://localhost:8091/ws`).
+- Running `bv zephyr deploy --zip` packages `dist/`, the stripped `-O3 -flto` executable, bundled runtime DLLs (`libsqlite3-0.dll`, `libcrypto-*.dll`, `libssl-*.dll`), `start.bat`/`start.sh`, plus `Caddyfile`, `nginx.conf`, `zephyr.service`, `install-windows-service.ps1`, and `Dockerfile` inside `deploy/server-zephyr/` (`deploy-zephyr.zip`).
 
 ### Zephyr CLI Reference
 
@@ -227,9 +276,9 @@ Although `bv zephyr` defaults to **`--target=c --release`** (`GCC -O3 -flto -s`)
 
 ## 6. Zephyr Complete Course & Module Guides (`vendor/zephyr/doc/`)
 
-Zephyr ships with its own dedicated documentation hub and **12-module Zero-to-Production course** written in the exact same step-by-step style as the BlaiseVue Course:
+Zephyr ships with its own dedicated documentation hub and **15-module Zero-to-Production course** written in the exact same step-by-step style as the BlaiseVue Course:
 
 - 👉 **[Zephyr Documentation Hub](../../vendor/zephyr/doc/README.md)**
-- 🎓 **[Zephyr Complete Course (12 Modules)](../../vendor/zephyr/doc/Course/README.md)** — Covers HTTP/1.1 routing & groups, onion middleware, WebSockets & SSE, worker pools & reverse-proxy hardening, SQLite3 & PostgreSQL (`libpq`) Query Builder, fluent ORM & 1-line Auto-REST, interface-based SOA + JSON-RPC 2.0 / binary `ZRPC` + OpenAPI 3.1 / Swagger UI, audited OpenSSL 4.1 cryptography (`ZephyrCrypto`), enterprise JWT/JWKS/OIDC/RBAC/CSRF/audit chains (`ZephyrAuth`), and zero-socket testing (`ZephyrTestClient` + `--diff`).
+- 🎓 **[Zephyr Complete Course (15 Modules)](../../vendor/zephyr/doc/Course/README.md)** — Covers HTTP/1.1 routing & groups, onion middleware, WebSockets & SSE, worker pools & reverse-proxy hardening, SQLite3 & PostgreSQL (`libpq`) Query Builder, fluent ORM & 1-line Auto-REST, interface-based SOA + JSON-RPC 2.0 / binary `ZRPC` + OpenAPI 3.1 / Swagger UI, audited OpenSSL 4.1 cryptography (`ZephyrCrypto`), enterprise JWT/JWKS/OIDC/RBAC/CSRF/audit chains (`ZephyrAuth`), cache/Redis/jobs/DDD/PDF (`v0.7.0`), ring logs/Prometheus/OTLP (`v0.8.0`), and clustering/TLS 1.3/deploy (`v0.9.0–v1.0.0 LTS`).
 - 🐎 **[Zephyr for Horse Developers](../../vendor/zephyr/doc/Guides/zephyr-for-horse-developers.md)** · 🏛️ **[Zephyr for mORMot 2 Developers](../../vendor/zephyr/doc/Guides/zephyr-for-mormot2-developers.md)** — Side-by-side migration guides.
 - 🔒 **[API Stability (v1.0.0 LTS)](../../vendor/zephyr/API_STABILITY.md)** · 🛡️ **[Security Audit](../../vendor/zephyr/SECURITY_AUDIT.md)** · 🗺️ **[Zephyr Roadmap](../../vendor/zephyr/ROADMAP.md)** · **[Zephyr Changelog](../../vendor/zephyr/CHANGELOG.md)**

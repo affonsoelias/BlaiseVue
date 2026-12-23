@@ -109,8 +109,8 @@ Combine **all 12 Modules** to build a complete **Full-Stack Inventory & Order Hu
 
 ## 🌟 Where to Go Next?
 
-- **[Zephyr Documentation Hub](../README.md)**
-- **[Zephyr Roadmap](../../ROADMAP.md)** — Preview upcoming phases (`v0.7.0` Caching/Jobs/DDD/PDF, `v0.8.0` Observability & Benchmarks, `v0.9.0` Clustering, `v1.0.0` LTS)
+- **Continue to Track 5 (`v0.7.0 – v1.0.0 LTS`):** [Next → Module 13: Caching, Background Jobs, DDD/CQRS, Webhooks & PDF Reports](13-caching-jobs-ddd-and-reporting.md)
+- **[Zephyr Documentation Hub](../README.md)** · **[Horse Guide](../Guides/zephyr-for-horse-developers.md)** · **[mORMot 2 Guide](../Guides/zephyr-for-mormot2-developers.md)**
 - **[BlaiseVue Complete Course](../../../../doc/Course/README.md)** — Connect `.bv` components and `BVRpc` proxies to your Zephyr backend!
 
-Congratulations on completing the **Zephyr Zero-to-Production Course**! 🛡️⚡🚀
+**Course Navigation:** [← Module 11](11-enterprise-auth-rbac-and-audit.md) | [Course Hub](README.md) | **Next →** [Module 13: Caching, Jobs, DDD & Reporting](13-caching-jobs-ddd-and-reporting.md)
