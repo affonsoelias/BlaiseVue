@@ -4062,10 +4062,25 @@ Function GenerateComponentUnit(Const UnitName, TagName, BVFileName: String;
                                Const Parsed: TBVParsed): string;
 
 Var 
-  UsesLine, TypedThisCode, TplOut, ScopedCssOut: string;
+  UsesLine, TypedThisCode, TplOut, ScopedCssOut, BodyCode: string;
 Begin
+  BodyCode :=
+    '  m := TJSObject.new;' + #10 +
+    GenerateMethodsCodeTyped(Parsed.MethodsCode, Parsed.DataFields) +
+    '  comp[''methods''] := m;' + #10 +
+    #10 +
+    GenerateLifecycleCodeTyped('created', Parsed.CreatedCode, Parsed.DataFields) +
+    GenerateLifecycleCodeTyped('mounted', Parsed.MountedCode, Parsed.DataFields) +
+    GenerateLifecycleCodeTyped('updated', Parsed.UpdatedCode, Parsed.DataFields) +
+    GenerateWatchCode(Parsed.WatchCode) +
+    GenerateComputedCodeTyped(Parsed.ComputedCode, Parsed.DataFields) +
+    GenerateProvideCode(Parsed.ProvideCode) +
+    GenerateInjectCode(Parsed.InjectCode);
+
   UsesLine := 'JS, Web, SysUtils, BVComponents, BVReactivity';
   AppendRequiredCoreUnits(UsesLine, Parsed);
+  If Pos('CallMethod(', BodyCode) > 0 Then
+    AppendUniqueUnit(UsesLine, 'BVPascalDX');
 
   If Parsed.DelSafeLogicUnit <> '' Then
     Begin
@@ -4137,30 +4152,7 @@ Begin
 
             GeneratePropsCode(Parsed.DataFields) + #10 +
 
-            '  m := TJSObject.new;' + #10 +
-
-            GenerateMethodsCodeTyped(Parsed.MethodsCode, Parsed.DataFields) +
-
-            '  comp[''methods''] := m;' + #10 +
-
-            #10 +
-
-            GenerateLifecycleCodeTyped('created', Parsed.CreatedCode, Parsed.
-            DataFields) +
-
-            GenerateLifecycleCodeTyped('mounted', Parsed.MountedCode, Parsed.
-            DataFields) +
-
-            GenerateLifecycleCodeTyped('updated', Parsed.UpdatedCode, Parsed.
-            DataFields) +
-
-            GenerateWatchCode(Parsed.WatchCode) +
-
-            GenerateComputedCodeTyped(Parsed.ComputedCode, Parsed.DataFields) +
-
-            GenerateProvideCode(Parsed.ProvideCode) +
-
-            GenerateInjectCode(Parsed.InjectCode) +
+            BodyCode +
 
             '  RegisterComponent(''' + TagName + ''', comp);' + #10;
 
@@ -4203,15 +4195,33 @@ Function GenerateAppUnit(Const Parsed: TBVParsed; Const AllUnits: TStringList):
 
 Var 
   UsesLine, RouteCode, DataCode, Val, TypedThisCode, TplOut,
-  ScopedCssOut: string;
+  ScopedCssOut, AppMethodsOut, AppHooksOut: string;
   UniqueUnits: TStringList;
   i: Integer;
 Begin
   UniqueUnits := TStringList.Create;
   Try
 
+    AppMethodsOut :=
+      '  methods := TJSObject.new;' + #10 +
+      '  m := methods;' + #10 +
+      GenerateMethodsCodeTyped(Parsed.MethodsCode, Parsed.DataFields) + #10;
+    AppHooksOut :=
+      '  opts := TJSObject.new;' + #10 +
+      '  comp := opts;' + #10 +
+      GenerateLifecycleCodeTyped('created', Parsed.CreatedCode, Parsed.DataFields) +
+      GenerateLifecycleCodeTyped('mounted', Parsed.MountedCode, Parsed.DataFields) +
+      GenerateLifecycleCodeTyped('updated', Parsed.UpdatedCode, Parsed.DataFields) +
+      GenerateWatchCode(Parsed.WatchCode) +
+      GenerateComputedCodeTyped(Parsed.ComputedCode, Parsed.DataFields) +
+      GenerateProvideCode(Parsed.ProvideCode) +
+      GenerateInjectCode(Parsed.InjectCode);
+
     UsesLine := 'JS, Web, SysUtils, BlaiseVue, BVComponents, BVCompiler';
     AppendRequiredCoreUnits(UsesLine, Parsed);
+    If (Pos('CallMethod(', AppMethodsOut) > 0) Or
+       (Pos('CallMethod(', AppHooksOut) > 0) Then
+      AppendUniqueUnit(UsesLine, 'BVPascalDX');
 
     If Parsed.DelSafeLogicUnit <> '' Then
       Begin
@@ -4423,36 +4433,11 @@ Begin
 
     // Methods
 
-    Result := Result + '  methods := TJSObject.new;' + #10 +
-
-              '  m := methods;' + #10 +
-
-              GenerateMethodsCodeTyped(Parsed.MethodsCode, Parsed.DataFields) + #10;
+    Result := Result + AppMethodsOut;
 
     // Options (Lifecycle, Watch & Computed)
 
-    Result := Result + '  opts := TJSObject.new;' + #10 +
-
-              '  comp := opts;' + #10 +
-
-              GenerateLifecycleCodeTyped('created', Parsed.CreatedCode,
-              Parsed.DataFields) +
-
-              GenerateLifecycleCodeTyped('mounted', Parsed.MountedCode,
-              Parsed.DataFields) +
-
-              GenerateLifecycleCodeTyped('updated', Parsed.UpdatedCode,
-              Parsed.DataFields);
-
-    Result := Result +
-
-              GenerateWatchCode(Parsed.WatchCode) +
-
-              GenerateComputedCodeTyped(Parsed.ComputedCode, Parsed.DataFields) +
-
-              GenerateProvideCode(Parsed.ProvideCode) +
-
-              GenerateInjectCode(Parsed.InjectCode);
+    Result := Result + AppHooksOut;
 
     // Router
 
@@ -7209,10 +7194,6 @@ Begin
            ((i <= Length(Tpl) - 7) And (Copy(Tpl, i, 7) = 'b-bind:')) Or
 
            ((i <= Length(Tpl) - 7) And (Copy(Tpl, i, 7) = 'v-bind:')) Or
-
-           ((i <= Length(Tpl) - 10) And (Copy(Tpl, i, 10) = 'b-validate')) Or
-
-           ((i <= Length(Tpl) - 10) And (Copy(Tpl, i, 10) = 'v-validate')) Or
 
            ((i <= Length(Tpl) - 7) And (Copy(Tpl, i, 7) = 'b-field'))) Then
           Begin
