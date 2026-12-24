@@ -1,7 +1,7 @@
 # Zephyr v1.0.0 Security Audit & Protocol Fuzzing Report
 
 **Status:** Passed on both **Free Pascal** and **GCC C99 (`-O3 -flto`)** with differential parity (`delsafec test --diff`).  
-**Automated Regression Harness:** [tests/zephyr_fuzz_audit_test.dels](tests/zephyr_fuzz_audit_test.dels) + [tests/zephyr_test.dels](tests/zephyr_test.dels).
+**Automated Regression Harness:** [tests/zephyr_fuzz_audit_test.dels](tests/zephyr_fuzz_audit_test.dels) + [tests/zephyr_security_offensive_test.dels](tests/zephyr_security_offensive_test.dels) + [tests/zephyr_test.dels](tests/zephyr_test.dels).
 
 ---
 
@@ -33,9 +33,14 @@
 
 ---
 
-## 3. Findings Fixed During `v1.0.0` Audit
+## 3. Findings Fixed During `v1.0.0` & Offensive Security Audits
 
-- **Finding 1 (Path Traversal / Null-Byte Truncation):** `IsSafePath` and `IsSafeFilePath` in [src/zephyr_security.dels](src/zephyr_security.dels) previously rejected traversal sequences (`..`, `%2e%2e`, `%5c`) and `\r`/`\n`, but did not explicitly check `%00` or raw NUL (`ByteAt == 0`), and `IsSafeFilePath` did not reject `%5c`.
-  - **Remediation:** Added `ZSecHasNullByte` + `%00` / `%5c` checks in [src/zephyr_security.dels](src/zephyr_security.dels) and locked regressions in [tests/zephyr_fuzz_audit_test.dels](tests/zephyr_fuzz_audit_test.dels).
+- **Finding 1 (Path Traversal / Null-Byte Truncation & Double Encoding):** `IsSafePath` and `IsSafeFilePath` in [src/zephyr_security.dels](src/zephyr_security.dels) previously allowed `%00`, raw NUL, `%5c` (in `IsSafeFilePath`), and double-encoded sequences (`%25`).
+  - **Remediation:** Added `ZSecHasNullByte` + `%00` / `%5c` / `%25` checks in [src/zephyr_security.dels](src/zephyr_security.dels) and locked regressions in [tests/zephyr_fuzz_audit_test.dels](tests/zephyr_fuzz_audit_test.dels) and [tests/zephyr_security_offensive_test.dels](tests/zephyr_security_offensive_test.dels).
 - **Finding 2 (RFC 6455 Fragmented / Oversized Control Frames):** `FeedWsFrame` in [src/zephyr_ws.dels](src/zephyr_ws.dels) previously accepted control frames (`opcode >= 8`, e.g. Ping/Pong/Close) with `fin = false` or payloads exceeding 125 bytes.
-  - **Remediation:** Rejected fragmented control frames (`not fin`) and control payloads `> 125` bytes per RFC 6455 §5.4/§5.5 in [src/zephyr_ws.dels](src/zephyr_ws.dels) and locked regressions in [tests/zephyr_fuzz_audit_test.dels](tests/zephyr_fuzz_audit_test.dels).
+  - **Remediation:** Rejected fragmented control frames (`not fin`) and control payloads `> 125` bytes per RFC 6455 §5.4/§5.5 in [src/zephyr_ws.dels](src/zephyr_ws.dels) and locked regressions in [tests/zephyr_fuzz_audit_test.dels](tests/zephyr_fuzz_audit_test.dels) and [tests/zephyr_security_offensive_test.dels](tests/zephyr_security_offensive_test.dels).
+- **Finding 3 (HTTP/1.1 Smuggling & Non-Numeric `Content-Length`):** `ParseContentLengthFromHeaders` in [src/zephyr_http.dels](src/zephyr_http.dels) previously read only the first `Content-Length`, used `StrToInt` (throwing on non-numeric tokens), and did not reject `Transfer-Encoding` + `Content-Length` ambiguity or conflicting duplicate `Content-Length` headers.
+  - **Remediation:** Hardened `ParseContentLengthFromHeaders` with `ParseStrictNonNegInt32`, `Transfer-Encoding` + `Content-Length` rejection, and conflicting duplicate `Content-Length` rejection, verified over live TCP loopback in [tests/zephyr_security_offensive_test.dels](tests/zephyr_security_offensive_test.dels).
+- **Finding 4 (Untrusted Peer Scheme/Host Header Spoofing):** `Request.Scheme()` and `Request.Host()` in [src/zephyr.dels](src/zephyr.dels) previously read raw `X-Forwarded-Proto` / `X-Forwarded-Host` and unstripped `X-Zephyr-Scheme` even from untrusted peers.
+  - **Remediation:** Stripped external `X-Zephyr-Scheme:` / `X-Zephyr-Host:` headers in `StripInternalRouteParamsHeader` ([src/zephyr_router.dels](src/zephyr_router.dels)) and restricted forwarded scheme/host resolution exclusively to trusted proxy IPs (`DispatchRequest` / `MiddlewareTrustedProxy`).
+- **Finding 5 (SQL Identifier Control-Char Stripping):** Hardened `QuoteSqlIdent` in [src/zephyr_db.dels](src/zephyr_db.dels) to strip ASCII control characters (`< 32`) alongside double-quote escaping, and added live SQLite3 + Auto-REST SQLi verification in [tests/zephyr_security_offensive_test.dels](tests/zephyr_security_offensive_test.dels).

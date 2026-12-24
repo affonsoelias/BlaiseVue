@@ -1205,10 +1205,6 @@ impl Request
         proto: String;
     begin
         proto := LowerCase(Trim(GetHeader(borrow self, "X-Zephyr-Scheme")));
-        if Length(borrow proto) > 0 then
-            return proto;
-        end if;
-        proto := LowerCase(Trim(GetHeader(borrow self, "X-Forwarded-Proto")));
         if (proto = "https") or (proto = "http") then
             return proto;
         end if;
@@ -1224,11 +1220,11 @@ impl Request
     var
         xfh: String;
     begin
-        xfh := Trim(GetHeader(borrow self, "X-Forwarded-Host"));
+        xfh := SanitizeHeaderValue(borrow GetHeader(borrow self, "X-Zephyr-Host"));
         if Length(borrow xfh) > 0 then
             return xfh;
         end if;
-        return Trim(GetHeader(borrow self, "Host"));
+        return SanitizeHeaderValue(borrow GetHeader(borrow self, "Host"));
     end Host;
 end impl;
 
@@ -1384,7 +1380,7 @@ end MiddlewareJsonDepthLimit;
 
 function ApplyTrustedProxyMiddleware(borrow trusted_proxies: String; borrow req: Request; next: NextFn) return Response is
 var
-    real_ip, xff, xri, xfp, next_hdrs: String;
+    real_ip, xff, xri, xfp, xfh, next_hdrs: String;
     fwd_req: Request;
 begin
     if not IsTrustedProxyIp(borrow req.client_ip, borrow trusted_proxies) then
@@ -1394,9 +1390,13 @@ begin
     xri := GetHeader(borrow req, "X-Real-IP");
     real_ip := ExtractForwardedClientIp(borrow req.client_ip, borrow xff, borrow xri, borrow trusted_proxies);
     xfp := LowerCase(SanitizeHeaderValue(borrow GetHeader(borrow req, "X-Forwarded-Proto")));
+    xfh := SanitizeHeaderValue(borrow GetHeader(borrow req, "X-Forwarded-Host"));
     next_hdrs := req.headers_raw;
     if ((xfp = "https") or (xfp = "http")) and (Length(borrow GetHeaderRaw(borrow next_hdrs, "X-Zephyr-Scheme")) = 0) then
         next_hdrs := next_hdrs + "X-Zephyr-Scheme: " + xfp + "\r\n";
+    end if;
+    if (Length(borrow xfh) > 0) and (Length(borrow GetHeaderRaw(borrow next_hdrs, "X-Zephyr-Host")) = 0) then
+        next_hdrs := next_hdrs + "X-Zephyr-Host: " + xfh + "\r\n";
     end if;
     fwd_req := req with (
         client_ip: real_ip,
@@ -1473,7 +1473,7 @@ end ExecutePipeline;
 
 function DispatchRequest(mut borrow srv: ZephyrServer; borrow req: Request) return Response is
 var
-    rate_key, effective_ip, cand_path, index_path, clean_headers, next_headers, norm_path, xff, xri, xfp: String;
+    rate_key, effective_ip, cand_path, index_path, clean_headers, next_headers, norm_path, xff, xri, xfp, xfh: String;
     i, n, best_idx, best_score: Int32;
     method_matched: Bool;
     m_res: RouteMatchResult;
@@ -1491,11 +1491,19 @@ begin
         xri := GetHeaderRaw(borrow clean_headers, "X-Real-IP");
         effective_ip := ExtractForwardedClientIp(borrow req.client_ip, borrow xff, borrow xri, borrow srv.config.trusted_proxies);
         xfp := LowerCase(SanitizeHeaderValue(borrow GetHeaderRaw(borrow clean_headers, "X-Forwarded-Proto")));
+        xfh := SanitizeHeaderValue(borrow GetHeaderRaw(borrow clean_headers, "X-Forwarded-Host"));
         if ((xfp = "https") or (xfp = "http")) and (Length(borrow GetHeaderRaw(borrow clean_headers, "X-Zephyr-Scheme")) = 0) then
             if (Length(borrow clean_headers) > 0) and (not EndsWith(clean_headers, "\n")) then
                 clean_headers := clean_headers + "\r\nX-Zephyr-Scheme: " + xfp + "\r\n";
             else
                 clean_headers := clean_headers + "X-Zephyr-Scheme: " + xfp + "\r\n";
+            end if;
+        end if;
+        if (Length(borrow xfh) > 0) and (Length(borrow GetHeaderRaw(borrow clean_headers, "X-Zephyr-Host")) = 0) then
+            if (Length(borrow clean_headers) > 0) and (not EndsWith(clean_headers, "\n")) then
+                clean_headers := clean_headers + "\r\nX-Zephyr-Host: " + xfh + "\r\n";
+            else
+                clean_headers := clean_headers + "X-Zephyr-Host: " + xfh + "\r\n";
             end if;
         end if;
     end if;

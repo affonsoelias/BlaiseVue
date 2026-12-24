@@ -100,20 +100,77 @@ begin
     return "";
 end GetHeaderRaw;
 
-function ParseContentLengthFromHeaders(borrow headers_raw: String) return Int32 is
+function ParseStrictNonNegInt32(borrow raw_v: String) return Int32 is
 var
-    v: String;
-    n: Int32;
+    s, ch: String;
+    i, n: Int32;
+    opt: Option<Int32>;
 begin
-    v := GetHeaderRaw(borrow headers_raw, "Content-Length");
-    if Length(borrow v) = 0 then
-        return 0;
-    end if;
-    n := StrToInt(v);
-    if n < 0 then
+    s := Trim(raw_v);
+    n := Int32(Length(borrow s));
+    if n = 0 then
         return -1;
     end if;
-    return n;
+    i := 0;
+    while i < n do
+        ch := Substring(borrow s, UInt32(i), 1);
+        if (ch < "0") or (ch > "9") then
+            return -1;
+        end if;
+        i := i + 1;
+    end while;
+    opt := TryStrToInt(s);
+    if opt.is_none or (opt.value < 0) then
+        return -1;
+    end if;
+    return opt.value;
+end ParseStrictNonNegInt32;
+
+function ParseContentLengthFromHeaders(borrow headers_raw: String) return Int32 is
+var
+    lines: array of String;
+    line, low_name, val_s: String;
+    i, n, colon, parsed_v, seen_cl: Int32;
+    has_te, has_cl: Bool;
+begin
+    lines := Split(headers_raw, "\n");
+    n := Int32(Length(lines));
+    seen_cl := 0;
+    has_cl := false;
+    has_te := false;
+    i := 0;
+    while i < n do
+        line := Trim(Replace(lines[i], "\r", ""));
+        colon := IndexOf(line, ":");
+        if colon > 0 then
+            low_name := LowerCase(Trim(Substring(borrow line, 0, UInt32(colon))));
+            val_s := Trim(Substring(borrow line, UInt32(colon + 1), UInt32(Int32(Length(borrow line)) - colon - 1)));
+            if low_name = "transfer-encoding" then
+                has_te := true;
+            else if low_name = "content-length" then
+                parsed_v := ParseStrictNonNegInt32(borrow val_s);
+                if parsed_v < 0 then
+                    return -1;
+                end if;
+                if has_cl and (parsed_v <> seen_cl) then
+                    // Reject conflicting duplicate Content-Length headers (RFC 9112 smuggling guard)
+                    return -1;
+                end if;
+                has_cl := true;
+                seen_cl := parsed_v;
+            end if;
+        end if;
+        i := i + 1;
+    end while;
+
+    if has_te and has_cl then
+        // Reject Transfer-Encoding + Content-Length ambiguity (CL.TE / TE.CL request smuggling)
+        return -1;
+    end if;
+    if not has_cl then
+        return 0;
+    end if;
+    return seen_cl;
 end ParseContentLengthFromHeaders;
 
 function ParseConnectionKeepAlive(borrow version: String; borrow headers_raw: String) return Bool is

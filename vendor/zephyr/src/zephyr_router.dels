@@ -282,20 +282,26 @@ end MatchRoutePattern;
 function StripInternalRouteParamsHeader(borrow headers_raw: String) return String is
 var
     lines: array of String;
-    out_h, line, low_prefix: String;
+    out_h, line, low_line, low_prefix: String;
     i, n: Int32;
 begin
-    if not Contains(LowerCase(headers_raw), LowerCase(INTERNAL_PARAM_PREFIX)) then
+    low_prefix := LowerCase(INTERNAL_PARAM_PREFIX);
+    low_line := LowerCase(headers_raw);
+    if (not Contains(low_line, low_prefix)) and
+       (not Contains(low_line, "x-zephyr-scheme:")) and
+       (not Contains(low_line, "x-zephyr-host:")) then
         return headers_raw;
     end if;
-    low_prefix := LowerCase(INTERNAL_PARAM_PREFIX);
     lines := Split(headers_raw, "\n");
     out_h := "";
     n := Int32(Length(lines));
     i := 0;
     while i < n do
         line := Replace(lines[i], "\r", "");
-        if not StartsWith(LowerCase(Trim(line)), low_prefix) then
+        low_line := LowerCase(Trim(line));
+        if (not StartsWith(low_line, low_prefix)) and
+           (not StartsWith(low_line, "x-zephyr-scheme:")) and
+           (not StartsWith(low_line, "x-zephyr-host:")) then
             if Length(borrow Trim(line)) > 0 then
                 out_h := out_h + line + "\r\n";
             end if;

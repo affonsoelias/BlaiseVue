@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- **Offensive Security Suite ([tests/zephyr_security_offensive_test.dels](tests/zephyr_security_offensive_test.dels)):** added live TCP HTTP/1.1 smuggling/DoS, double-encoded traversal, untrusted proxy scheme/host/param spoofing, live SQLite3 + Auto-REST SQLi, JWT/refresh-reuse/lockout/API-key/CSRF forgery, and 1100-IP rate-limiter flood tests across FPC and GCC C99.
+- **HTTP/1.1 Smuggling, Untrusted Proxy Header & SQL Ident Hardening:** hardened `ParseContentLengthFromHeaders` (`src/zephyr_http.dels`), `StripInternalRouteParamsHeader` + `Request.Scheme`/`Host` (`src/zephyr_router.dels`, `src/zephyr.dels`), double-encoded `%25` path checks (`src/zephyr_security.dels`), and control-byte stripping in `QuoteSqlIdent` (`src/zephyr_db.dels`).
+
 ## [1.0.0] - 2026-12-22
 
 ### Added

@@ -351,7 +351,18 @@ var
     out_s, clean: String;
     i, n: Int32;
 begin
+    // Strip control / NUL bytes to prevent C-FFI identifier truncation
     clean := Trim(ident);
+    i := 0;
+    n := Int32(Length(borrow clean));
+    out_s := "";
+    while i < n do
+        if ByteAt(clean, i) >= 32 then
+            out_s := out_s + Substring(borrow clean, UInt32(i), 1);
+        end if;
+        i := i + 1;
+    end while;
+    clean := Trim(out_s);
     if Length(borrow clean) = 0 then
         return "\"\"";
     end if;

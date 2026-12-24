@@ -1,0 +1,336 @@
+module zephyr_security_offensive_test;
+
+import Bytes;
+import FS;
+import Net;
+import Zephyr;
+import ZephyrHttp;
+import ZephyrSecurity;
+import ZephyrAuth;
+import ZephyrCrypto;
+import ZephyrDb;
+import ZephyrSqlite;
+import ZephyrOrm;
+import ZephyrWs;
+
+function SecEchoWhoami(req: Request) return Response is
+var
+    https_str: String;
+begin
+    if req.IsHttps() then
+        https_str := "true";
+    else
+        https_str := "false";
+    end if;
+    return OkJson(
+        "{\"ip\":\"" + req.ClientIP() +
+        "\",\"scheme\":\"" + req.Scheme() +
+        "\",\"https\":" + https_str +
+        ",\"host\":\"" + req.Host() +
+        "\",\"id\":\"" + req.Param("id") + "\"}"
+    );
+end SecEchoWhoami;
+
+function SecOkBody(req: Request) return Response is
+begin
+    return OkText("ok:" + req.body);
+end SecOkBody;
+
+function RunTcpServerWorker(port: Int32) return Int32 is
+var
+    cfg: ZephyrConfig;
+    srv: ZephyrServer;
+begin
+    cfg := DefaultConfig(port);
+    cfg.max_body_bytes := 64;
+    cfg.read_timeout_ms := 1500;
+    cfg.write_timeout_ms := 1500;
+    cfg.idle_timeout_ms := 1500;
+    srv := NewServerWithConfig(cfg);
+    srv.Post("/sec/echo", SecOkBody);
+    if ServeN(mut borrow srv, 3) then
+        return 1;
+    end if;
+    return 0;
+end RunTcpServerWorker;
+
+function SendRawTcpPayload(port: Int32; borrow raw_req: String) return String is
+var
+    fd, tries: Int32;
+    out_s, chunk: String;
+begin
+    fd := -1;
+    tries := 0;
+    while tries < 300 do
+        fd := SocketConnect("127.0.0.1", UInt32(port));
+        if fd >= 0 then
+            break;
+        end if;
+        tries := tries + 1;
+        yield;
+    end while;
+    if fd < 0 then
+        return "";
+    end if;
+    SocketSetTimeout(fd, 2000, 2000);
+    SocketSend(fd, raw_req);
+    out_s := "";
+    chunk := SocketRecv(fd, 4096);
+    while Length(borrow chunk) > 0 do
+        out_s := out_s + chunk;
+        chunk := SocketRecv(fd, 4096);
+    end while;
+    SocketClose(fd);
+    return out_s;
+end SendRawTcpPayload;
+
+program Main;
+var
+    tcp_t: Task<Int32>;
+    tcp_res, tcp_ok, db_path, sq_ident, raw_http: String;
+    sec_cfg: ZephyrConfig;
+    sec_srv: ZephyrServer;
+    sec_cli: ZephyrTestClient;
+    res: Response;
+    rl: RateLimiter;
+    ip_i: Int32;
+    open_r: Result<SqliteDb, String>;
+    db: SqliteDb;
+    schema: OrmSchema;
+    mig_r: Result<array of String, String>;
+    qb: QueryBuilder;
+    q_r: Result<array of DbRow, String>;
+    sqli_row: array of DbAssignment;
+    ins_r: Result<DbRow, String>;
+    fixed_now: Int64;
+    secret, csrf_sec: String;
+    claims_j: String;
+    jwt_hs, jwt_alg_none, jwt_bad_sig, csrf_tok: Result<String, String>;
+    u_alice, u_bob: AuthUser;
+    sess_mgr: SessionManager;
+    tp1, tp2, tp_reuse: Result<TokenPair, String>;
+    rbac: RbacPolicy;
+    ak_store: ApiKeyStore;
+    ak_created: Result<CreatedApiKey, String>;
+    ws_st: WsFragmentState;
+    ws_res: WsMessageResult;
+    big_ctrl: array of UInt8;
+    hdr_block: String;
+begin
+    // =========================================================================
+    // 1. HTTP/1.1 Smuggling, Malformed Content-Length & Live TCP Wire Rejection
+    // =========================================================================
+    Assert(ParseContentLengthFromHeaders("Content-Length: 12\r\n") = 12);
+    Assert(ParseContentLengthFromHeaders("Content-Length: 12\r\nContent-Length: 12\r\n") = 12);
+    Assert(ParseContentLengthFromHeaders("Content-Length: 12\r\nContent-Length: 99\r\n") = -1);
+    Assert(ParseContentLengthFromHeaders("Transfer-Encoding: chunked\r\nContent-Length: 5\r\n") = -1);
+    Assert(ParseContentLengthFromHeaders("Content-Length: -5\r\n") = -1);
+    Assert(ParseContentLengthFromHeaders("Content-Length: 12abc\r\n") = -1);
+    Assert(ParseContentLengthFromHeaders("Content-Length: \r\n") = -1);
+
+    tcp_t := spawn RunTcpServerWorker(18961);
+    // Allow brief bind window before raw TCP offensive connections
+    raw_http := SendRawTcpPayload(18961, "POST /sec/echo HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello");
+    Assert(Contains(raw_http, "400 Bad Request"));
+
+    raw_http := SendRawTcpPayload(18961, "POST /sec/echo HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 200\r\nConnection: close\r\n\r\nAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
+    Assert(Contains(raw_http, "413 Payload Too Large"));
+
+    raw_http := SendRawTcpPayload(18961, "POST /sec/echo HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 4\r\nConnection: close\r\n\r\nping");
+    Assert(Contains(raw_http, "200 OK") and Contains(raw_http, "ok:ping"));
+    _ := Await(tcp_t);
+
+    // =========================================================================
+    // 2. Extended Path Traversal (Double Encoding, Null Byte & Route Guards)
+    // =========================================================================
+    Assert(not IsSafePath("/static/%252e%252e/etc/passwd"));
+    Assert(not IsSafePath("/static/%2e%2e/secret"));
+    Assert(not IsSafePath("/static/%00secret"));
+    Assert(not IsSafeFilePath("uploads/%252e%252e/secret.txt"));
+    Assert(not IsSafeFilePath("uploads/%255c..%255cwin.ini"));
+    Assert(not IsSafeFilePath("uploads/%00payload.exe"));
+
+    // =========================================================================
+    // 3. Untrusted Proxy Header, Scheme/Host Spoofing & Internal Param Injection
+    // =========================================================================
+    sec_cfg := DefaultConfig(18962);
+    sec_cfg.trust_proxy := true;
+    sec_cfg.trusted_proxies := "127.0.0.1,10.0.0.0/8";
+    sec_cfg.rate_limit_max := 2;
+    sec_srv := NewServerWithConfig(sec_cfg);
+    sec_srv.Get("/items/:id", SecEchoWhoami);
+
+    // Untrusted peer attempting X-Forwarded-*, X-Zephyr-Scheme, X-Zephyr-Host & X-Zephyr-Param spoofing
+    sec_cli := NewTestClient(borrow sec_srv).WithIp("198.51.100.42");
+    res := sec_cli.RequestWithHeaders(
+        "GET",
+        "/items/42",
+        "",
+        "Host: app.safe.local\r\n" +
+        "X-Forwarded-For: 127.0.0.1\r\n" +
+        "X-Forwarded-Proto: https\r\n" +
+        "X-Forwarded-Host: evil.attacker.example\r\n" +
+        "X-Zephyr-Scheme: https\r\n" +
+        "X-Zephyr-Host: evil.attacker.example\r\n" +
+        "X-Zephyr-Param-id: 9999\r\n"
+    );
+    Assert(res.status = 200);
+    Assert(Contains(res.body, "\"ip\":\"198.51.100.42\""));
+    Assert(Contains(res.body, "\"scheme\":\"http\""));
+    Assert(Contains(res.body, "\"https\":false"));
+    Assert(Contains(res.body, "\"host\":\"app.safe.local\""));
+    Assert(Contains(res.body, "\"id\":\"42\""));
+
+    // Trusted proxy resolves real client IP, HTTPS scheme, and forwarded host
+    sec_cli := NewTestClient(borrow sec_srv).WithIp("127.0.0.1");
+    res := sec_cli.RequestWithHeaders(
+        "GET",
+        "/items/77",
+        "",
+        "Host: internal:8080\r\n" +
+        "X-Forwarded-For: 203.0.113.99, 10.1.0.2\r\n" +
+        "X-Forwarded-Proto: https\r\n" +
+        "X-Forwarded-Host: api.blaisevue.dev\r\n"
+    );
+    Assert(res.status = 200);
+    Assert(Contains(res.body, "\"ip\":\"203.0.113.99\""));
+    Assert(Contains(res.body, "\"scheme\":\"https\""));
+    Assert(Contains(res.body, "\"https\":true"));
+    Assert(Contains(res.body, "\"host\":\"api.blaisevue.dev\""));
+    Assert(Contains(res.body, "\"id\":\"77\""));
+
+    // Double-encoded path traversal blocked at DispatchRequest boundary
+    Assert(sec_cli.Get("/%252e%252e/etc/passwd").status = 400);
+
+    // =========================================================================
+    // 4. Live SQLite3 + ORM + Auto-REST SQL Injection & Identifier Guard
+    // =========================================================================
+    sq_ident := QuoteSqlIdent("col\";DROP TABLE users;--");
+    Assert(sq_ident = "\"col\"\";DROP TABLE users;--\"");
+    sq_ident := QuoteSqlIdent("safe\revil\ncol");
+    Assert((not Contains(sq_ident, "\r")) and (not Contains(sq_ident, "\n")) and (sq_ident = "\"safeevilcol\""));
+
+    if not DirExists("_zephyr_sec_tmp_db") then
+        CreateDir("_zephyr_sec_tmp_db");
+    end if;
+    db_path := "_zephyr_sec_tmp_db/sec_test.sqlite";
+    if FileExists(db_path) then
+        DeleteFile(db_path);
+    end if;
+
+    open_r := SqliteOpen(borrow db_path);
+    Assert(open_r.is_ok);
+    db := open_r.value;
+    schema := NewSchema("sec_items")
+        .Id("id")
+        .Text("title", false)
+        .Int("secret_rank", false);
+    mig_r := AutoMigrateSqlite(borrow db, borrow schema);
+    Assert(mig_r.is_ok);
+
+    SetLength(sqli_row, 2);
+    sqli_row[0] := DbAssignment(column: "title", val: ValText("Widget"));
+    sqli_row[1] := DbAssignment(column: "secret_rank", val: ValInt(10));
+    ins_r := OrmInsertSqlite(mut borrow db, borrow schema, borrow sqli_row);
+    Assert(ins_r.is_ok);
+
+    // Bound parameter SQL injection payload must NEVER match "Widget" or drop table
+    qb := NewQuery(DbDialect.Sqlite, "sec_items")
+        .WhereEq("title", borrow ValText("' OR '1'='1"));
+    q_r := OrmFindAllSqlite(borrow db, borrow schema, borrow qb, true);
+    Assert(q_r.is_ok and (Int32(Length(borrow q_r.value)) = 0));
+    SqliteClose(mut borrow db);
+
+    sec_srv := NewServer(18963);
+    AutoRestSqlite(mut borrow sec_srv, "/api/sec_items", borrow schema, db_path);
+    sec_cli := NewTestClient(borrow sec_srv);
+
+    // Offensive Auto-REST query string SQLi attempt in filter + sort + limit
+    res := sec_cli.Get("/api/sec_items?title=' OR 1=1 --&sort=title;DROP TABLE sec_items;--&limit=-5");
+    Assert((res.status = 200) and Contains(res.body, "\"total\":0"));
+    // Non-numeric ID SQLi payload rejected cleanly with 400
+    Assert(sec_cli.Get("/api/sec_items/1 OR 1=1").status = 400);
+    // Legitimate row still intact -> zero table drop
+    res := sec_cli.Get("/api/sec_items?title=Widget");
+    Assert((res.status = 200) and Contains(res.body, "\"total\":1") and Contains(res.body, "Widget"));
+
+    if FileExists(db_path) then
+        DeleteFile(db_path);
+    end if;
+    RemoveDir("_zephyr_sec_tmp_db");
+
+    // =========================================================================
+    // 5. JWT Forgery, Refresh Reuse Detection, Lockout, API Key, CSRF & Rate Flood
+    // =========================================================================
+    fixed_now := Int64(1798000000);
+    secret := "zephyr-offensive-security-secret-key-2026";
+    csrf_sec := "zephyr-offensive-csrf-secret-2026";
+
+    claims_j := ZephyrJwtBuildClaimsJson("u1", "https://sec.local", "api", "viewer", "items:read", "t1", "jti-sec-1", fixed_now, fixed_now + 300);
+    jwt_hs := ZephyrJwtSignHS256(borrow claims_j, borrow secret);
+    Assert(jwt_hs.is_ok);
+    Assert(ZephyrJwtVerifyHS256(borrow jwt_hs.value, borrow secret, fixed_now + 300).is_err); // exact expiry rejected
+    Assert(ZephyrJwtVerifyHS256(borrow (jwt_hs.value + "x"), borrow secret, fixed_now + 10).is_err);
+    Assert(ZephyrJwtVerifyHS256("eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJzdWIiOiJhZG1pbiIsImV4cCI6OTk5OTk5OTk5OX0.", borrow secret, fixed_now).is_err);
+
+    // Refresh token reuse revokes entire family
+    u_alice := NewAuthUser("u1", "alice", "t1", "viewer", "items:read", "id,title");
+    sess_mgr := NewSessionManager();
+    tp1 := IssueTokenPair(mut borrow sess_mgr, borrow u_alice, borrow secret, "https://sec.local", "api", 300, 3600, fixed_now);
+    Assert(tp1.is_ok);
+    tp2 := RotateRefreshToken(mut borrow sess_mgr, borrow tp1.value.refresh_token, borrow secret, "https://sec.local", "api", 300, 3600, fixed_now + 10);
+    Assert(tp2.is_ok);
+    Assert(RotateRefreshToken(mut borrow sess_mgr, borrow tp1.value.refresh_token, borrow secret, "https://sec.local", "api", 300, 3600, fixed_now + 20).is_err);
+    Assert(RotateRefreshToken(mut borrow sess_mgr, borrow tp2.value.refresh_token, borrow secret, "https://sec.local", "api", 300, 3600, fixed_now + 30).is_err);
+
+    // Lockout + Scoped API key rejection
+    rbac := NewRbacPolicy(2, 120);
+    RecordFailedLogin(mut borrow rbac, "alice", fixed_now);
+    Assert(not IsAccountLocked(borrow rbac, "alice", fixed_now + 1));
+    RecordFailedLogin(mut borrow rbac, "alice", fixed_now + 2);
+    Assert(IsAccountLocked(borrow rbac, "alice", fixed_now + 3));
+
+    ak_store := NewApiKeyStore();
+    ak_created := CreateApiKey(mut borrow ak_store, "u1", "sec-key", "items:read", "t1", fixed_now + 60);
+    Assert(ak_created.is_ok);
+    Assert(AuthenticateApiKey(borrow ak_store, borrow ak_created.value.plaintext_key, "items:write", fixed_now + 5).is_err);
+    Assert(AuthenticateApiKey(borrow ak_store, borrow ak_created.value.plaintext_key, "items:read", fixed_now + 120).is_err);
+
+    // CSRF double-submit & forgery rejection
+    sec_srv := NewServer(18964);
+    sec_srv.Use(MiddlewareCsrfGuard(borrow csrf_sec, "bv_sid"));
+    sec_srv.Post("/sec/transfer", fn(r: Request) return Response => OkText("transferred"));
+    sec_cli := NewTestClient(borrow sec_srv);
+    csrf_tok := GenerateCsrfToken("sid-100", borrow csrf_sec);
+    Assert(csrf_tok.is_ok);
+    // Forged/missing/mismatched double-submit cookie rejected
+    Assert(sec_cli.RequestWithHeaders("POST", "/sec/transfer", "{}", "Cookie: bv_sid=sid-100\r\n").status = 403);
+    Assert(sec_cli.RequestWithHeaders("POST", "/sec/transfer", "{}", "Cookie: bv_sid=sid-100\r\nX-CSRF-Token: forged:mac\r\n").status = 403);
+    Assert(sec_cli.RequestWithHeaders("POST", "/sec/transfer", "{}", "Cookie: bv_sid=sid-100; XSRF-TOKEN=other\r\nX-CSRF-Token: " + csrf_tok.value + "\r\n").status = 403);
+    Assert(sec_cli.RequestWithHeaders("POST", "/sec/transfer", "{}", "Cookie: bv_sid=sid-100; XSRF-TOKEN=" + csrf_tok.value + "\r\nX-CSRF-Token: " + csrf_tok.value + "\r\n").status = 200);
+
+    // Rate limiter flood test (1100 unique attacker IPs -> bounded 1024 eviction)
+    rl := NewRateLimiter(2, 60000);
+    ip_i := 0;
+    while ip_i < 1100 do
+        Assert(CheckRateLimitAt(mut borrow rl, "192.0.2." + IntToStr(ip_i), UInt64(10000 + ip_i)));
+        ip_i := ip_i + 1;
+    end while;
+    Assert(Int32(Length(rl.buckets)) <= 1024);
+    Assert(CheckRateLimitAt(mut borrow rl, "198.51.100.1", UInt64(20000)));
+    Assert(CheckRateLimitAt(mut borrow rl, "198.51.100.1", UInt64(20001)));
+    Assert(not CheckRateLimitAt(mut borrow rl, "198.51.100.1", UInt64(20002)));
+
+    // RFC 6455 oversized control frame (> 125 bytes) rejection
+    SetLength(big_ctrl, 130);
+    ip_i := 0;
+    while ip_i < 130 do
+        big_ctrl[ip_i] := UInt8(65);
+        ip_i := ip_i + 1;
+    end while;
+    ws_st := NewWsFragmentState();
+    ws_res := FeedWsFrame(mut borrow ws_st, 9, true, borrow big_ctrl);
+    Assert(ws_res.has_error);
+
+    PrintLn("ZEPHYR_SECURITY_OFFENSIVE_PASSED");
+end zephyr_security_offensive_test.
