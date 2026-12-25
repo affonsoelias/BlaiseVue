@@ -7,12 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-24
+
 ### Added
 - Node-Free Dynamic Server-Side Rendering (`bv mormot ssr`): `SsrRenderer.pas` (`TBlaiseSsrEngine`), dynamic `:param` / `*wildcard` routing, SEO/OpenGraph meta tags, `<base href="/">` root asset resolution for nested SSR paths, XSS-safe JSON/HTML escaping, `GET /api/ssr/status`, `dist/ssr-manifest.json` emission, `TBlaiseVue.GetSsrData`, and zero-flicker Pas2JS hydration (`tests/core/ssr_hydration.test.pas`).
 - BlaiseVue Studio Cockpit & Database Modeler (`bv studio`): visual SVG ER schema designer (`.blaise-schema.json`, `ServerModels.pas` auto-discovery, Pascal/SQL DDL preview, topological one-click `bv mormot crud` generation), BlaiseX reactive time-travel snapshot timeline with remote WebSocket jump restoration, and live RPC / WebSocket / DB / SSR telemetry (`BlaiseStudio.pas`, `BVStore`, `BVRpc`, `BVClient`, `GET /api/telemetry`, `tests/fullstack/studio_telemetry.test.pas`).
 - Real-browser headless Chromium/Edge CDP E2E suite (`tests/e2e/browser_e2e.mjs`) wired into `bv test e2e` and multiplatform GitHub Actions CI (`.github/workflows/ci.yml`), covering clean starter boot, live mORMot SSR + Pas2JS hydration, Studio Cockpit ER/Time-Travel interactions, and clean mORMot/Zephyr builds.
+- Per-project & SDK Security Auditor (`bv test security [--init] [--strict]`, `bin/security-audit.js`, `bv test --sdk security`, `tests/security/`), plus [64. Security & Production Hardening](doc/Documentation/64-security-and-production-hardening.md) and `npm audit --omit=dev --audit-level=high` in CI.
+- Protected mORMot CRUD scaffolding (`bv mormot crud <Entity> ... --protected`) enforcing JWT authentication on generated endpoints.
+- External host toolchain path management (`bv path <toolchains|set|unset|get> [--global]` for `fpc`, `lazarus`, `delsafec`, `wasm32`) and recommended side-by-side FPCUPdeluxe `wasm32-wasip1` (`ppcrosswasm32`) installation guides across docs.
+
+### Security
+- Frontend & compiler XSS/prototype-pollution hardening (`BVReactivity.pas`, `BVCompiler.pas`): blocked `__proto__`, `constructor`, `prototype`, `eval`, and `Function` in template expressions, blocked dynamic inline `on*` and `srcdoc` attributes via `bv.isBlockedAttr`, eliminated `new Function` in interpolation, and sanitized dangerous URL schemes (`javascript:`, `vbscript:`, `data:text/html`, `data:image/svg+xml`).
+- Static file traversal & symlink-escape defenses (`403 Forbidden`) across `bin/dev-server.js` and `mORMot ServerApp.pas` (demo + fullstack template), configurable `BLAISE_CORS_ORIGIN` (`Vary: Origin`), OWASP security headers, and `.dockerignore` secret/DB/deploy exclusions.
+- mORMot `AuthService.pas` & `RpcService.pas` hardening: 16-byte random salt (`TAesPrng.Fill(16)`) + 10,000-iteration PBKDF2-HMAC-SHA256 password hashing (`VerifyPassword`), `'user'` role enforcement on self-registration, constant-time HS256 JWT validation, `[SECURITY WARNING]` when `BLAISE_JWT_SECRET` is unset, and `RequireAuth` guards.
+- CLI & tooling defenses: Zip Slip archive entry validation (`ExtractZipSmart`/`InstallDirectArchive`), `bv npm` shell-argument validation (`IsSafeNpmArg`) and `node_modules/<pkg>/` confinement (`resolveSafeInside`), `IsSafePackageSegment` in `bv lib remove` / `bv tool install`, loopback Origin/CSRF + `2 MiB` WebSocket/body limits in `bin/studio-server.js` and `bin/edge-server.js`, and opt-in loopback lockdown of `studio:eval` in `BlaiseStudio.pas`.
+- Zephyr `v1.0.0` offensive security hardening (`vendor/zephyr/`): HTTP/1.1 request smuggling rejection (`400`), trusted-proxy header isolation, `%25` double-encoding traversal & multipart filename sanitization (`SanitizeUploadFilename`), `IsSafeRedirectUrl` / `SafeRedirect`, SSRF private-IP blocking (`ClientSafe*`), Slowloris header-completion deadline (`408`), `4 MiB` WebSocket frame cap (`Close 1009`), control-byte stripping in `QuoteSqlIdent`, and C99 ASan/UBSan CI checks (`.github/workflows/zephyr-ci.yml`).
+
+### Changed
+- Synchronized monorepo package versions to `0.3.0` (`package.json`, `core/uAppVersion.pas`, `demo-app`, `packages/core/*`, `packages/tools/*`).
+- Updated DelSafe SFC & Zephyr templates for DelSafe `0.7.0+` (`public`/`private` visibility, `,` and `;` parameter separators, `BLAISE_CORS_ORIGIN`, invalid-JSON `400` handling).
 
 ### Fixed
+- Auto-detected `-Twasip1` vs `-Twasi` in `bv edge build` (`ppcrosswasm32` FPC `3.3.1+`) without linker crash flags, plus `try..except` protection in `ProbeDelsafecVersion`.
+- Fixed `bv npm dts <pkg>` respecting `--eject`, JS reserved-keyword alias exports (`yield`, etc.) in `bv npm build`, and duplicate file output in `bv create --lib`.
 - CLI & DelSafe compiler cache invalidation (`GetCompilerCacheSalt` in `bin/bv.pas`) so `bv` or `delsafec` updates automatically invalidate stale `.bvhash` / `generated/*.pas` / `.blaisevue/` caches without `--no-cache`.
 - Tree-shaking for `this.method()` (`CallMethod` -> `BVPascalDX`), nested/comment edge cases in `CleanPascalPropsTyped`, `b-validate` exclusion from Template AST expression warnings, and partial SDK summary reporting in `bv test --sdk all`.
 - Skipped optional `delsafe*` SDK test files in `CmdTestSdk` when `delsafec` is not installed so pure-Pascal CI suites pass across Linux, macOS, and Windows.
@@ -72,7 +90,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - On-demand downloads for `demo-app` (`bv create --demo`) and Synopse mORMot 2 integration.
 - Greek (`el`) i18n locale showcase and Zero-ASM demo view refinements.
 
-[Unreleased]: https://github.com/affonsoelias/BlaiseVue/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/affonsoelias/BlaiseVue/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/affonsoelias/BlaiseVue/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/affonsoelias/BlaiseVue/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/affonsoelias/BlaiseVue/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/affonsoelias/BlaiseVue/releases/tag/v0.1.0

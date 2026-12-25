@@ -626,7 +626,7 @@ const server = http.createServer(async (req, res) => {
     return sendJson(res, 200, {
       name: path.basename(ROOT_DIR),
       root: ROOT_DIR,
-      bvVersion: BV_VERSION || '0.2.0',
+      bvVersion: BV_VERSION || '0.3.0',
       mormotPort: MORMOT_PORT,
       componentsCount: bvFiles.length,
       routesCount: routes.length,

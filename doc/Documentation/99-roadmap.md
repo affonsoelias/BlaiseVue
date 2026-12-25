@@ -20,7 +20,7 @@
 | **Zephyr Native Backend (`v1.0.0 LTS`)** | ✅ Delivered | Full DelSafe server (`vendor/zephyr/`): dynamic router, middlewares, WS/SSE, SQLite3/PostgreSQL ORM & Auto-REST, SOA/ZRPC/OpenAPI, OpenSSL 4 crypto/JWT/RBAC, cache/jobs/DDD/PDF, ring logger, Prometheus/OTLP, clustering/proxy/TLS, SemVer `1.x` freeze & fuzz audit |
 | **Dynamic Server-Side Rendering (mORMot SSR)** | ✅ Delivered | On-demand native Pascal HTML rendering (`SsrRenderer.pas`, `bv mormot ssr`), dynamic `:param` / `*wildcard` routes, SEO/OpenGraph tags, `GET /api/ssr/status`, and zero-flicker Pas2JS hydration (`data-bv-ssr` / `$ssr`) |
 | **BlaiseVue Studio Cockpit & DB Modeler** | ✅ Delivered | Visual SVG ER database designer (`.blaise-schema.json`), Pascal/SQL DDL preview, one-click ORM/CRUD/`.bv` codegen, BlaiseX time-travel timeline inspector, and live JSON-RPC / WS / DB / SSR telemetry |
-| **Stabilization, Bug-Hunting & Security Audit (`v0.3.0` Gate)** | 🚧 In Progress | Feature freeze for `v0.3.0` hardening: CLI cache salt, `.bv` transpiler edge-case audit, chromium CDP E2E & CI, **BlaiseVue + Zephyr Security Audit & Suites**, and unified release alignment |
+| **Stabilization, Bug-Hunting & Security Audit (`v0.3.0` Gate)** | ✅ Delivered | Hardening for `v0.3.0`: CLI cache salt, `.bv` transpiler edge-case audit, Chromium CDP E2E & CI, **BlaiseVue + Zephyr Security Audit & Suites** (`bv test security`), `bv path toolchains`, and unified `0.3.0` monorepo alignment |
 | **Native Mobile Plugins (`bv capacitor plugin`)** | 💡 Future Horizon | Idiomatic Kotlin (Android) & Swift (iOS) Capacitor plugin scaffolding with typed Object Pascal wrappers (after stabilization) |
 
 ---
@@ -112,9 +112,9 @@ With all major architectural pillars delivered, the active priority shifts from 
   - **Zephyr Slowloris & Sanitizer Checks:** Added header-completion deadline (`408 Request Timeout`) inside `ReadOneHttpRequestFromFd`, live TCP Slowloris timeout/recovery tests, and GCC C99 `-fsanitize=address,undefined` CI verification in `.github/workflows/zephyr-ci.yml`.
   - **mORMot `AuthService.pas` & `RpcService.pas` Hardening (`demo-app` + `bv mormot auth`):** Replaced static single-round SHA-256 salt with cryptographic 16-byte random salt (`TAesPrng.Fill(16)`) + 10,000-iteration PBKDF2-HMAC-SHA256 (`VerifyPassword`), added `[SECURITY WARNING]` banner when `BLAISE_JWT_SECRET` is unset, `TAuthService.RequireAuth`, and `TRpcDispatcher.RequireAuth` + JSON error escaping.
   - **mORMot Protected CRUD Scaffolding, Zip Slip, JSON & CI Audit:** Added `bv mormot crud ... --protected` JWT enforcement, Zip Slip archive entry validation (`ExtractZipSmart`/`InstallDirectArchive`), CRUD newline/tab JSON escaping, `bv test security [--init] [--strict]` per-app security auditor (`bin/security-audit.js`), [64-security-and-production-hardening.md](64-security-and-production-hardening.md), and `npm audit --omit=dev --audit-level=high` in `.github/workflows/ci.yml`.
-- **Security Phase 3 — `v0.3.0` Release Alignment & GitHub Push:**
-  - Synchronize monorepo versions (`0.3.0`) across root `package.json`, `core/uAppVersion.pas`, `demo-app`, `packages/core/*`, and `packages/tools/blaise-vscode`.
-  - Finalize `CHANGELOG.md`, run full security + E2E + SDK + Zephyr suites, push to GitHub, and tag `v0.3.0`.
+- **Security Phase 3 — `v0.3.0` Release Alignment & GitHub Push (✅ Aligned Locally):**
+  - Synchronized monorepo versions (`0.3.0`) across root `package.json`, `core/uAppVersion.pas`, `demo-app`, `packages/core/*`, `packages/tools/*`, build script fallbacks, and `bin/studio-server.js`.
+  - Finalized `CHANGELOG.md`, `README.md`, and verified full local security + E2E + SDK + CLI smoke suites under `v0.3.0` (ready for `git push` and `v0.3.0` tag when publishing).
 
 ---
 
