@@ -108,7 +108,7 @@ jobs:
           if [ "$(uname -s)" = "Linux" ]; then
             echo "Running C99 AddressSanitizer + UBSan pass on Zephyr security suites..."
             "${DELSAFEC_BIN}" emit c tests/zephyr_security_offensive_test.dels --out-dir=build
-            gcc -std=c99 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -pthread -I build -I src -I ../../_delsafe/std build/zephyr_security_offensive_test.c -lsqlite3 -lssl -lcrypto -lm -o build/sec_off_asan
+            gcc -std=c99 -D_DEFAULT_SOURCE -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -pthread -I build -I src -I ../../_delsafe/std build/zephyr_security_offensive_test.c -lsqlite3 -lssl -lcrypto -lm -o build/sec_off_asan
             ASAN_OPTIONS=detect_leaks=0 ./build/sec_off_asan
           fi
           "${DELSAFEC_BIN}" build --backend=pascal -o bin/zephyr_demo_pas
@@ -116,7 +116,7 @@ jobs:
           "${DELSAFEC_BIN}" build --release -o bin/zephyr_demo_rel
           ./bin/zephyr_demo_rel --self-test
           chmod +x benchmarks/run_benchmarks.sh
-          ./benchmarks/run_benchmarks.sh --self-test-only
+          DELSAFEC_BIN="${DELSAFEC_BIN}" ./benchmarks/run_benchmarks.sh --self-test-only
 
       - name: Run Zephyr tests, fuzz audit & parity (Windows)
         if: runner.os == 'Windows'

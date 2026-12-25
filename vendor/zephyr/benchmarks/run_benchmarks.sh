@@ -11,9 +11,18 @@ ZEPHYR_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 cd "${ZEPHYR_ROOT}"
 mkdir -p bin
 
+DELSAFEC_BIN="${DELSAFEC_BIN:-delsafec}"
+EXTRA_INC=()
+if [[ "${DELSAFEC_BIN}" == */* ]]; then
+  DELSAFE_STD="$(cd "$(dirname "${DELSAFEC_BIN}")/.." && pwd)/std"
+  if [[ -d "${DELSAFE_STD}" ]]; then
+    EXTRA_INC=(-I "${DELSAFE_STD}")
+  fi
+fi
+
 echo "=== [1/3] Building Zephyr Benchmark Server (C99 Release vs FPC) ==="
-delsafec benchmarks/zephyr_bench_server.dels -I src --target=c --release -o bin/zephyr_bench_c
-delsafec benchmarks/zephyr_bench_server.dels -I src --target=pascal -o bin/zephyr_bench_pas
+"${DELSAFEC_BIN}" benchmarks/zephyr_bench_server.dels -I src ${EXTRA_INC[@]+"${EXTRA_INC[@]}"} --target=c --release -o bin/zephyr_bench_c
+"${DELSAFEC_BIN}" benchmarks/zephyr_bench_server.dels -I src ${EXTRA_INC[@]+"${EXTRA_INC[@]}"} --target=pascal -o bin/zephyr_bench_pas
 
 echo "=== [2/3] Running Parity Self-Test ==="
 ./bin/zephyr_bench_c --self-test
