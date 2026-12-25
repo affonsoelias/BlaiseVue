@@ -173,7 +173,7 @@ function hasCommand(cmd) {
 }
 
 async function main() {
-  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'blaisevue-sec-'));
+  const tmpRoot = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'blaisevue-sec-'));
   const children = [];
 
   try {

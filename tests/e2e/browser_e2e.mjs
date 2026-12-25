@@ -414,7 +414,7 @@ async function launchHeadlessBrowser(userDataDir) {
 }
 
 async function main() {
-  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'bv-e2e-'));
+  const tmpBase = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'bv-e2e-'));
   const profileDir = path.join(tmpBase, 'chrome-profile');
   fs.mkdirSync(profileDir, { recursive: true });
 

@@ -1813,6 +1813,9 @@ begin
     Assert(ComputeBackoffSecs(2, 5, 60) = 10);
     Assert(ComputeBackoffSecs(5, 5, 60) = 60);
 
+    if not DirExists("bin") then
+        CreateDir("bin");
+    end if;
     job_db_path := "bin/zephyr_v070_jobs_test.db";
     _ := FS.RemoveFile(borrow job_db_path);
     jq_r := NewJobQueue(borrow job_db_path, 5, 60);

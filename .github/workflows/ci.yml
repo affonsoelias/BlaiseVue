@@ -89,7 +89,8 @@ jobs:
       - name: Run npm production dependency security audit
         run: |
           npm audit --omit=dev --audit-level=high
-          cd demo-app && npm audit --omit=dev --audit-level=high
+          npm --prefix demo-app install --package-lock-only --ignore-scripts
+          npm --prefix demo-app audit --omit=dev --audit-level=high
 
       - name: Run SDK test suites (Windows)
         if: runner.os == 'Windows'

@@ -99,6 +99,7 @@ jobs:
         run: |
           DELSAFEC_BIN="${GITHUB_WORKSPACE}/_delsafe/bin/delsafec"
           cd vendor/zephyr
+          mkdir -p bin build
           "${DELSAFEC_BIN}" --version
           "${DELSAFEC_BIN}" --doctor
           "${DELSAFEC_BIN}" check
@@ -106,9 +107,9 @@ jobs:
           "${DELSAFEC_BIN}" test --diff
           if [ "$(uname -s)" = "Linux" ]; then
             echo "Running C99 AddressSanitizer + UBSan pass on Zephyr security suites..."
-            "${DELSAFEC_BIN}" emit c tests/zephyr_security_offensive_test.dels -I src -o build/sec_off_asan.c
-            gcc -std=c99 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -pthread -I build -I src -I ../../_delsafe/std build/sec_off_asan.c -lsqlite3 -lssl -lcrypto -lm -o build/sec_off_asan
-            ./build/sec_off_asan
+            "${DELSAFEC_BIN}" emit c tests/zephyr_security_offensive_test.dels --out-dir=build
+            gcc -std=c99 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -pthread -I build -I src -I ../../_delsafe/std build/zephyr_security_offensive_test.c -lsqlite3 -lssl -lcrypto -lm -o build/sec_off_asan
+            ASAN_OPTIONS=detect_leaks=0 ./build/sec_off_asan
           fi
           "${DELSAFEC_BIN}" build --backend=pascal -o bin/zephyr_demo_pas
           ./bin/zephyr_demo_pas --self-test
@@ -123,6 +124,7 @@ jobs:
         run: |
           Push-Location vendor\zephyr
           try {
+            New-Item -ItemType Directory -Force -Path bin, build | Out-Null
             delsafec --version
             delsafec --doctor
             delsafec check

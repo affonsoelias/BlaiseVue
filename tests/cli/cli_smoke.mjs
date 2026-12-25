@@ -197,7 +197,7 @@ async function stopChild(child) {
 }
 
 async function main() {
-  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'bv-cli-smoke-'));
+  const tmpBase = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'bv-cli-smoke-'));
   const appDir = path.join(tmpBase, 'smoke_app');
   const children = [];
 
