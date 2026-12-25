@@ -1,6 +1,9 @@
 # Zephyr Public API Stability & Semantic Versioning Guarantee (`v1.x`)
 
-Starting with **`Zephyr v1.0.0`**, Zephyr (`vendor/zephyr`) adopts strict **Semantic Versioning 2.0.0** compatibility guarantees across all **25 stable public modules**.
+> [!WARNING]
+> **Active Testing Notice:** This `1.x` contract freezes the **API design** across the 25 modules to prevent unnecessary breaking changes while testing continues. It does **not** yet mean Zephyr is production-hardened LTS — **both Zephyr and the DelSafe compiler (`v0.7.x`) remain experimental and under active testing.** Use **Synopse mORMot 2** (`bv mormot`) for critical production backends today.
+
+Starting with **`Zephyr v1.0.0`**, Zephyr (`vendor/zephyr`) adopts strict **Semantic Versioning 2.0.0** compatibility guarantees across all **25 public modules**.
 
 ## SemVer `1.x` Contract
 

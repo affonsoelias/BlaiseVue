@@ -1,5 +1,8 @@
 # Zephyr — Native HTTP/1.1 & WebSocket Engine for BlaiseVue (DelSafe)
 
+> [!WARNING]
+> **Experimental / Active Testing Notice:** Although Zephyr has reached **`v1.0.x`** in feature scope across its 25 public modules, **both Zephyr and the DelSafe compiler (`v0.7.x`) are still in active testing and are NOT yet recommended for critical production workloads.** For production-ready Object Pascal backends today, use **Synopse mORMot 2** (`bv mormot`).
+
 Zephyr is a security-first, zero-GC backend engine written natively in **DelSafe** (`vendor/zephyr/`) for BlaiseVue full-stack applications.
 
 ## Project Structure (Standard DelSafe Layout)
@@ -87,5 +90,5 @@ vendor/zephyr/
 - **[🎓 Zephyr Complete Course (Zero to Production)](doc/Course/README.md)** — 15 beginner-friendly, hands-on modules covering routing, WebSockets, SQLite3/PostgreSQL ORM, SOA/RPC + Swagger UI, OpenSSL crypto & RBAC, caching/jobs/PDF, Prometheus/OTLP observability, clustering, TLS 1.3, and production deploy.
 - **[🐎 Zephyr for Horse Developers](doc/Guides/zephyr-for-horse-developers.md)** · **[🏛️ Zephyr for mORMot 2 Developers](doc/Guides/zephyr-for-mormot2-developers.md)** — Migration & Rosetta Stone quickstart guides.
 - **[🔒 API_STABILITY.md](API_STABILITY.md)** · **[🛡️ SECURITY_AUDIT.md](SECURITY_AUDIT.md)** — SemVer `1.x` compatibility contract and protocol fuzzing audit.
-- **[ROADMAP.md](ROADMAP.md)** — Detailed milestone plan from `v0.1.0` to `v1.0.0` (delivered).
+- **[ROADMAP.md](ROADMAP.md)** — Detailed milestone plan from `v0.1.0` to `v1.0.1` (feature scope delivered; active testing).
 - **[CHANGELOG.md](CHANGELOG.md)** — Version history and release notes for Zephyr.

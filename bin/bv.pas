@@ -1256,7 +1256,7 @@ End;
 Procedure PrintNodeRequiredError(Const ActionDesc: String);
 Begin
   WriteLn('  [ERROR] Node.js is required to ' + ActionDesc + '.');
-  WriteLn('          Please install Node.js (v18+ LTS) from: https://nodejs.org'
+  WriteLn('          Please install Node.js (v22+ LTS) from: https://nodejs.org'
   );
   WriteLn(
 
@@ -7068,6 +7068,10 @@ Begin
                    rfReplaceAll]);
         Content := StringReplace(Content, '"version": "1.0.0"',
                                  '"version": "0.1.0"', [rfReplaceAll]);
+        If Pos('"engines"', Content) = 0 Then
+          Content := StringReplace(Content, '"scripts":',
+                                   '"engines": {' + #10 + '    "node": ">=22.0.0"' + #10 + '  },' + #10 + '  "scripts":',
+                                   []);
         WriteStringToFile(Base + 'package.json', Content);
       End;
 
@@ -47290,7 +47294,8 @@ Var
                                                                          Integer
   ;
   HasWasm32Cross: Boolean;
-  Wasm32CrossExe, Wasm32CrossSrc, LazDir, LazBuildExe, LazSource: string;
+  Wasm32CrossExe, Wasm32CrossSrc, LazDir, LazBuildExe, LazSource, NodeMajorStr: string;
+  NodeMajor, NodeDot: Integer;
 Begin
   SDKDir := ExcludeTrailingPathDelimiter(GetSDKPath);
   AllHealthy := True;
@@ -47542,15 +47547,25 @@ Begin
     If HasNode Then
       Begin
         ExecCmdCapture('npm -v', NpmVer);
-        WriteLn('  [v] Node.js & npm:        Node ', NodeVer, ' and npm v',
-                NpmVer, ' detected in PATH');
+        NodeMajorStr := Copy(NodeVer, 2, MaxInt);
+        NodeDot := Pos('.', NodeMajorStr);
+        If NodeDot > 0 Then
+          NodeMajorStr := Copy(NodeMajorStr, 1, NodeDot - 1);
+        NodeMajor := StrToIntDef(NodeMajorStr, 0);
+        If (NodeMajor > 0) And (NodeMajor < 22) Then
+          Begin
+            WriteLn('  [!] Node.js & npm:        Node ', NodeVer, ' and npm v',
+                    NpmVer, ' (Node.js 22+ LTS recommended for Capacitor 8 & security support)');
+            WriteLn('      -> Upgrade at:      https://nodejs.org');
+          End
+        Else
+          WriteLn('  [v] Node.js & npm:        Node ', NodeVer, ' (LTS compatible) and npm v',
+                  NpmVer, ' detected in PATH');
       End
     Else
       Begin
         WriteLn(
-
-
-'  [!] Node.js:              Not detected in PATH (Optional, needed for "npm test" and HMR)'
+'  [!] Node.js:              Not detected in PATH (Required for bv npm, Vitest, HMR and Capacitor; Node.js 22+ LTS)'
         );
         WriteLn('      -> Download: https://nodejs.org');
       End;

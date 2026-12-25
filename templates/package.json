@@ -5,6 +5,9 @@
   "scripts": {
     "test": "vitest"
   },
+  "engines": {
+    "node": ">=22.0.0"
+  },
   "devDependencies": {
     "vitest": "^3.0.0",
     "jsdom": "^26.0.0"

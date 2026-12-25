@@ -1,5 +1,8 @@
 # 59. DelSafe Language Integration & Zephyr Native Backend (`--delsafe`, `bv zephyr`)
 
+> [!WARNING]
+> **Experimental / Active Testing Notice:** Both the **DelSafe language (`v0.7.x`)** and the **Zephyr native backend (`v1.0.x`)** are currently **experimental and under active testing**. Although Zephyr's initial 25-module API scope is complete (`v1.0.1`), it is **not yet recommended for critical production workloads** — use **Synopse mORMot 2** (`bv mormot`) for stable production Object Pascal backends today.
+
 BlaiseVue integrates **DelSafe** cleanly into both the reactive frontend workflow and native full-stack backend development, while keeping **Object Pascal** and **DelSafe** 100% interoperable in the same project.
 
 ---

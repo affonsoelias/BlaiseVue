@@ -17,13 +17,13 @@ Before installing BlaiseVue, ensure the following core tools are installed on yo
    - Required to compile native **mORMot 2** backend servers (`server-mormot/`), native desktop applications (`desktop/`), or the BlaiseVue CLI from source (`build.ps1` / `build.sh`). Standard SPAs can use the 1-line binary installer without installing FPC.
    - Download: [https://www.lazarus-ide.org](https://www.lazarus-ide.org) or [https://www.freepascal.org](https://www.freepascal.org).
 
-3. **Node.js (v18+ LTS) & npm** *(Required — Core Integration)*:
+3. **Node.js (v22+ LTS) & npm** *(Required — Core Integration)*:
    - Required by BlaiseVue's bidirectional **npm integration** (`bv npm install`, `bv npm build`, `bv install`) to install JS/TS and hybrid Pascal/DelSafe packages into `node_modules/` and generate `.d.ts` bindings.
    - Powers the development server with live Hot Module Replacement (HMR) on port `8080` & WebSocket `8081` (`bv dev`).
    - Serves local production previews (`bv preview`) and interactive component documentation (`bv doc --serve`).
-   - Runs the automated test suite (`bv test` via Vitest).
-   - Manages mobile dependencies and synchronization (`bv capacitor init`, `bv capacitor sync`, alias `bv mobile`).
-   - Download: [https://nodejs.org](https://nodejs.org) (LTS version recommended; both `node` and `npm` must be on your system `PATH`).
+   - Runs the automated test suite (`bv test` via Vitest 3).
+   - Manages mobile dependencies and synchronization (`bv capacitor init`, `bv capacitor sync`, alias `bv mobile`). *Note on Capacitor support:* Ionic does not publish a separate LTS channel — it supports the current major (**Capacitor 8**, requiring **Node.js 22+**) and critical fixes on the previous major (**Capacitor 7**). Use `--version=` on `bv capacitor init` or `bv capacitor upgrade` if you need to pin a specific release.
+   - Download: [https://nodejs.org](https://nodejs.org) (active LTS **`v22 LTS`** or **`v24 LTS`** recommended; both `node` and `npm` must be on your system `PATH`).
 
 4. **Python (v3.8+)** *(Recommended for Developer Tool Packages)*:
    - Recommended for executing cross-platform lifecycle scripts (`install.py`, `remove.py`, `status.py`, `pack.py`) for built-in and user-created development tools (`bv tool`).

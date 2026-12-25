@@ -1,4 +1,7 @@
-# Zephyr Backend Roadmap (`v0.1.0` -> `v1.0.0`)
+# Zephyr Backend Roadmap (`v0.1.0` -> `v1.0.1`)
+
+> [!WARNING]
+> **Experimental / Active Testing Notice:** Reaching `v1.0.x` completes the planned 25-module feature scope, but **Zephyr and the DelSafe compiler (`v0.7.x`) are still in active testing and are NOT yet recommended for critical production workloads.** For production Object Pascal backends today, use **Synopse mORMot 2** (`bv mormot`).
 
 > **Simple & Expressive like Horse. Enterprise-Complete & Fast like mORMot 2.**  
 > Written natively in **DelSafe** with zero-GC safety, compile-time ownership/contracts, and dual native compilation to **GCC C99** and **Free Pascal**.
@@ -120,7 +123,10 @@ srv.ListenAndServe();
 - **Optional Standalone TLS 1.2 / 1.3 & HTTP/2 Codec (`src/zephyr_tls.dels`):** OpenSSL 4.1 (`libssl`/`libcrypto`) server context (`NewTlsServerContext`, `ServeSingleTlsConnection`, `TlsLoopbackClientExchange`, `GenerateSelfSignedCertPem`) plus RFC 9113 HTTP/2 preface & binary frame encoder/decoder (`SETTINGS`, `HEADERS`, `DATA`, `PING`, `GOAWAY`).
 - **Reverse-Proxy First Production Templates & `bv zephyr deploy` (`src/zephyr_deploy.dels`, `deploy/`):** `Caddyfile`, `nginx.conf`, hardened `zephyr.service` (`systemd`), `install-windows-service.ps1`, and distroless `Dockerfile`, generated automatically inside `deploy/server-zephyr/` by `bv zephyr deploy`.
 
-### `v1.0.0` — Production LTS & Ecosystem Stability *(Delivered)*
+### `v1.0.0` — API Freeze & Ecosystem Milestone *(Delivered — Active Testing)*
 - **Public API Freeze & SemVer `1.x` Guarantee ([API_STABILITY.md](API_STABILITY.md)):** froze all **25** `Zephyr*` public modules (`Zephyr`, `ZephyrHttp`, `ZephyrRouter`, `ZephyrCompress`, `ZephyrSecurity`, `ZephyrWs`, `ZephyrDb`, `ZephyrSqlite`, `ZephyrPg`, `ZephyrOrm`, `ZephyrPgOrm`, `ZephyrSoa`, `ZephyrOpenApi`, `ZephyrCrypto`, `ZephyrAuth`, `ZephyrCache`, `ZephyrJobs`, `ZephyrDdd`, `ZephyrClient`, `ZephyrReport`, `ZephyrLog`, `ZephyrTelemetry`, `ZephyrCluster`, `ZephyrTls`, `ZephyrDeploy`) under strict SemVer `1.x` compatibility.
 - **Cross-Platform CI E2E Matrix & Protocol Fuzzing / Security Audit ([.github/workflows/zephyr-ci.yml](../../.github/workflows/zephyr-ci.yml), [SECURITY_AUDIT.md](SECURITY_AUDIT.md), [tests/zephyr_fuzz_audit_test.dels](tests/zephyr_fuzz_audit_test.dels)):** upgraded Linux (`ubuntu-latest`), macOS (`macos-latest`), and Windows (`windows-latest`) CI to run `delsafec check`, dual-backend `test --target=all --no-cache`, differential `test --diff`, both `zephyr_demo` builds, benchmark `--self-test-only`, and 480+ deterministic protocol fuzzing & security audit checks (including hardened `%00` / `%5c` null-byte traversal checks in `src/zephyr_security.dels`).
 - **Dedicated Migration Guides:** added **[Zephyr for Horse Developers](doc/Guides/zephyr-for-horse-developers.md)** and **[Zephyr for mORMot 2 Developers](doc/Guides/zephyr-for-mormot2-developers.md)**.
+
+### `v1.0.1` — Security Hardening & CI Fixes *(Delivered — Active Testing)*
+- Added offensive security tests (`tests/zephyr_security_offensive_test.dels`), HTTP/1.1 smuggling/header-spoofing/double-encoding/SQL-ident hardening, SSRF/open-redirect/Slowloris guards, automatic `bin/` creation in `tests/zephyr_test.dels`, and Linux C99 ASan/UBSan + cross-OS benchmark CI fixes.
