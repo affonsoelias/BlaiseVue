@@ -69,6 +69,17 @@ begin
 end;
 ```
 
+### 4. Loading Any External `.wasm` File in Pure Object Pascal (`TBVWasm.LoadFromUrl`)
+If you already compiled a `.wasm` binary outside DelSafe (for example from C, Rust, Zig, or FPC `wasm32`) and placed it under `public/wasm/custom.wasm` (or `dist/wasm/custom.wasm`), pure Object Pascal components can load and invoke it directly without DelSafe or Clang:
+
+```pascal
+// Inside component `mounted:` (Object Pascal)
+TBVWasm.LoadFromUrl('custom', '/wasm/custom.wasm');
+
+// Later inside template or Pascal methods
+Answer := Integer(TBVWasm.Call('custom', 'computeHash', TJSArray.new(42)));
+```
+
 ---
 
 ## 🗺️ Execution Architecture Matrix (Web, Mobile, Desktop & Server)
@@ -149,11 +160,14 @@ When a component uses `<script lang="delsafe" target="wasm">`:
 
 ### 2. Edge / WASI Microservices via FPC (`bv edge build`)
 For serverless backends in `server-edge/server.pas` (Object Pascal targeting `wasm32-wasi`):
-- `bv edge build` locates **`ppcrosswasm32`** (via `PATH`, FPC install dir, or `fpcupdeluxe`) and compiles directly with:
+- `bv edge build` locates **`ppcrosswasm32`** (`BLAISE_WASM32_COMPILER`, `PATH`, beside FPC, or FPCUPdeluxe directories such as `C:\fpcupdeluxe` / `C:\FPC_Trunk_wasm32`) and compiles directly with:
   ```bash
-  ppcrosswasm32 -Twasi -O1|-O3 -XX -CX -Xs -o dist/edge/server.wasm server.pas
+  ppcrosswasm32 -Twasip1 -O2 -o dist/edge/server.wasm server.pas
   ```
 - If `ppcrosswasm32` is not installed (and `--strict-wasm` is not passed), `bv edge build` falls back cleanly to standard `fpc` native compilation so you can test routes immediately. See **[62. Serverless Edge Computing](62-serverless-edge-blaiseedge.md)**.
+
+> [!TIP]
+> **Recommended Setup While `ppcrosswasm32` Is Not Yet in FPC `stable` or Bundled:** Install **`Only FPC` (`trunk`)** with **`Cross: wasm32` + `wasip1`** via **[FPCUPdeluxe](https://github.com/LongDirtyAnimAlf/fpcupdeluxe/releases)** into a dedicated side-by-side folder (e.g. `C:\FPC_Trunk_wasm32`) so your main Lazarus `stable` (`3.2.2`) remains untouched. Windows auto-detects `C:\FPC_Trunk_wasm32`, `C:\FPC_wasm32`, and `C:\fpcupdeluxe`; for custom folders (or Linux/macOS), run `bv path set wasm32 <path> --global`. See **[02. Installation](02-installation.md)** and **[62. Serverless Edge Computing](62-serverless-edge-blaiseedge.md)**.
 
 ---
 

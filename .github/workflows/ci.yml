@@ -86,6 +86,11 @@ jobs:
       - name: Install Vitest for SDK unit suites
         run: npm install --no-package-lock
 
+      - name: Run npm production dependency security audit
+        run: |
+          npm audit --omit=dev --audit-level=high
+          cd demo-app && npm audit --omit=dev --audit-level=high
+
       - name: Run SDK test suites (Windows)
         if: runner.os == 'Windows'
         shell: pwsh

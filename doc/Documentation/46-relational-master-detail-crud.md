@@ -132,6 +132,8 @@ You can declare foreign keys and child detail collections directly in the `bv mo
 
 ```bash
 bv mormot crud Order "customer:FK(Customer)" "orderDate:date" "total:currency" "items:Detail(OrderItem)"
+# Protect endpoints with Bearer JWT authentication:
+bv mormot crud Order "customer:FK(Customer)" "total:currency" --protected
 ```
 
 > [!TIP]

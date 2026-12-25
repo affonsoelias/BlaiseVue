@@ -53,9 +53,17 @@ initialization
       };
     }
 
+    if (!bv.isBlockedAttr) {
+      bv.isBlockedAttr = function(attrName) {
+        let low = String(attrName || '').toLowerCase().trim();
+        return low === 'srcdoc' || /^on[a-z]/.test(low) || bv.isBlockedProp(low);
+      };
+    }
+
     if (!bv.sanitizeAttrValue) {
       bv.sanitizeAttrValue = function(attrName, val) {
         if (val === null || val === undefined || val === false) return val;
+        if (bv.isBlockedAttr(attrName)) return '';
         let attrLow = String(attrName || '').toLowerCase();
         if (attrLow === 'href' || attrLow === 'src' || attrLow === 'xlink:href' ||
             attrLow === 'action' || attrLow === 'formaction' || attrLow === 'poster' || attrLow === 'data') {
@@ -871,6 +879,10 @@ initialization
 
           currentKeys.forEach(function(k) {
              if (k === 'class' || k === 'style') return;
+             if (bv.isBlockedAttr(k)) {
+                targetEl.removeAttribute(k);
+                return;
+             }
              let v = attrs[k];
              if (k === 'id') {
                 if (isExplicitBind || !ownId) {
@@ -1940,7 +1952,7 @@ initialization
                       } else if (b.name === 'value' && (el.tagName === 'INPUT' || el.tagName === 'SELECT' || el.tagName === 'TEXTAREA')) {
                          bv.writeFieldValue(el, v);
                       } else {
-                         if (v === null || v === undefined || v === false) {
+                         if (bv.isBlockedAttr(b.name) || v === null || v === undefined || v === false) {
                             el.removeAttribute(b.name);
                          } else if (typeof v !== 'object') {
                             el.setAttribute(b.name, bv.sanitizeAttrValue(b.name, v));

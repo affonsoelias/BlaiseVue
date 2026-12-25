@@ -1,6 +1,7 @@
 <template>
   <div class="delsafe-counter">
     <span class="delsafe-val">{{ stepValue(base) }}</span>
+    <span class="delsafe-pair">{{ addPair(base, 7) }}</span>
   </div>
 </template>
 
@@ -9,8 +10,18 @@
     base: integer = 5;
 
   methods:
+    private function doublePlusOne(x: Int32) return Int32 is
+    begin
+      return x * 2 + 1;
+    end doublePlusOne;
+
     function stepValue(n: Int32) return Int32 is
     begin
-      return n * 2 + 1;
+      return doublePlusOne(n);
     end stepValue;
+
+    public function addPair(a: Int32, b: Int32) return Int32 is
+    begin
+      return a + b;
+    end addPair;
 </script>

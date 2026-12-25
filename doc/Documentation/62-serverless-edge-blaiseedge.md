@@ -31,9 +31,28 @@ bv edge remove [-y]
 ## ⚡ 2. `wasm32-wasi` Compilation & Native Fallback
 
 When running `bv edge build`:
-- If `ppcrosswasm32` (`FindFPCWasm32Cross`) is available (next to FPC, in `PATH`, or via `fpcupdeluxe`), BlaiseVue compiles with `-Twasi -O3 -XX -CX -Xs` to **`dist/edge/server.wasm`**.
+- If `ppcrosswasm32` (`FindFPCWasm32Cross`) is available (`BLAISE_WASM32_COMPILER`, `blaisevue.json` / `~/.blaisevue/toolchains.json` via `bv path set wasm32`, `PATH`, beside FPC, or in `C:\fpcupdeluxe` / `C:\FPC_Trunk_wasm32` / `C:\FPC_wasm32`), BlaiseVue auto-detects `-Twasip1` (FPC 3.3.1+) or `-Twasi` and compiles **`dist/edge/server.wasm`**.
 - If `ppcrosswasm32` is not installed (unless `--strict-wasm` is passed), BlaiseVue compiles `server-edge/server.pas` via standard Free Pascal into **`dist/edge/server-native[.exe]`** so developers can test routes, JSON-RPC handlers, and gateway telemetry immediately.
-- Run `bv doctor` to check whether `FPC wasm32-wasi` (`ppcrosswasm32`) is active on your workstation.
+
+### Recommended: Installing `ppcrosswasm32` Side-by-Side (While Not Yet in FPC Stable)
+
+Because `wasm32-wasip1` is **not yet part of Free Pascal `stable` (`3.2.2`)** or bundled with BlaiseVue, we recommend installing it in an isolated folder alongside your existing Lazarus installation using **[FPCUPdeluxe](https://github.com/LongDirtyAnimAlf/fpcupdeluxe/releases)**:
+
+1. Open **FPCUPdeluxe**, set a dedicated install path such as **`C:\FPC_Trunk_wasm32`** (or `~/FPC_Trunk_wasm32` on Linux/macOS), and click **`Set install path`**.
+2. On the **`Basic`** tab, choose **`FPC version: trunk`** (`3.3.1+`) and click **`Only FPC`** (no need to install a second Lazarus IDE).
+3. On the **`Cross`** tab, select **`CPU: wasm32`** + **`OS: wasip1`**, then click **`Install compiler`**.
+4. Verify detection and build a strict WASI binary:
+   ```bash
+   bv path toolchains            # Confirms wasm32 (auto-detected on C:\FPC_Trunk_wasm32 / C:\FPC_wasm32 / C:\fpcupdeluxe)
+   # If installed in another directory (or on Linux/macOS):
+   bv path set wasm32 <path-to-FPC_Trunk_wasm32> --global
+   # (Or set the BLAISE_WASM32_COMPILER environment variable)
+
+   bv doctor                     # Shows [v] FPC wasm32-wasi: ...
+   bv edge build --strict-wasm   # Produces dist/edge/server.wasm (X-BlaiseEdge-Runtime: wasm32-wasi)
+   ```
+
+Your daily Lazarus `stable` IDE, packages, layouts, `bv mormot`, and `bv desktop` stay completely isolated and unchanged. See also **[02. Installation & Environment Setup](02-installation.md)**.
 
 ---
 

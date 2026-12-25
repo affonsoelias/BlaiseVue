@@ -101,19 +101,28 @@ begin
       Exit(i);
 end;
 
+function CrudCustEscapeJsonStr(const S: RawUtf8): RawUtf8;
+begin
+  Result := StringReplace(S, '\', '\\', [rfReplaceAll]);
+  Result := StringReplace(Result, '"', '\"', [rfReplaceAll]);
+  Result := StringReplace(Result, #13, '\r', [rfReplaceAll]);
+  Result := StringReplace(Result, #10, '\n', [rfReplaceAll]);
+  Result := StringReplace(Result, #9, '\t', [rfReplaceAll]);
+end;
+
 function TCrudCustomerService.ItemToJson(const AItem: TCustomer): RawUtf8;
 var
   SNum: string;
 begin
   Result := '{"id":' + IntToStr(AItem.ID);
-  Result := Result + ',"name":"' + StringReplace(StringReplace(AItem.Name, '\', '\\', [rfReplaceAll]), '"', '\"', [rfReplaceAll]) + '"';
-  Result := Result + ',"email":"' + StringReplace(StringReplace(AItem.Email, '\', '\\', [rfReplaceAll]), '"', '\"', [rfReplaceAll]) + '"';
-  Result := Result + ',"phone":"' + StringReplace(StringReplace(AItem.Phone, '\', '\\', [rfReplaceAll]), '"', '\"', [rfReplaceAll]) + '"';
+  Result := Result + ',"name":"' + CrudCustEscapeJsonStr(AItem.Name) + '"';
+  Result := Result + ',"email":"' + CrudCustEscapeJsonStr(AItem.Email) + '"';
+  Result := Result + ',"phone":"' + CrudCustEscapeJsonStr(AItem.Phone) + '"';
   if AItem.Active then
     Result := Result + ',"active":true'
   else
     Result := Result + ',"active":false';
-  Result := Result + ',"createdAt":"' + AItem.CreatedAt + '"}';
+  Result := Result + ',"createdAt":"' + CrudCustEscapeJsonStr(AItem.CreatedAt) + '"}';
 end;
 
 function TCrudCustomerService.GetAllJson: RawUtf8;

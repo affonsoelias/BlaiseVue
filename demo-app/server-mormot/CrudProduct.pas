@@ -101,17 +101,26 @@ begin
       Exit(i);
 end;
 
+function CrudEscapeJsonStr(const S: RawUtf8): RawUtf8;
+begin
+  Result := StringReplace(S, '\', '\\', [rfReplaceAll]);
+  Result := StringReplace(Result, '"', '\"', [rfReplaceAll]);
+  Result := StringReplace(Result, #13, '\r', [rfReplaceAll]);
+  Result := StringReplace(Result, #10, '\n', [rfReplaceAll]);
+  Result := StringReplace(Result, #9, '\t', [rfReplaceAll]);
+end;
+
 function TCrudProductService.ItemToJson(const AItem: TProduct): RawUtf8;
 var
   SNum: string;
 begin
   Result := '{"id":' + IntToStr(AItem.ID);
-  Result := Result + ',"name":"' + StringReplace(StringReplace(AItem.Name, '\', '\\', [rfReplaceAll]), '"', '\"', [rfReplaceAll]) + '"';
+  Result := Result + ',"name":"' + CrudEscapeJsonStr(AItem.Name) + '"';
   Str(AItem.Price:0:2, SNum);
   Result := Result + ',"price":' + RawUtf8(Trim(SNum));
   Result := Result + ',"stock":' + IntToStr(AItem.Stock);
-  Result := Result + ',"category":"' + StringReplace(StringReplace(AItem.Category, '\', '\\', [rfReplaceAll]), '"', '\"', [rfReplaceAll]) + '"';
-  Result := Result + ',"createdAt":"' + AItem.CreatedAt + '"}';
+  Result := Result + ',"category":"' + CrudEscapeJsonStr(AItem.Category) + '"';
+  Result := Result + ',"createdAt":"' + CrudEscapeJsonStr(AItem.CreatedAt) + '"}';
 end;
 
 function TCrudProductService.GetAllJson: RawUtf8;

@@ -97,18 +97,24 @@ With all major architectural pillars delivered, the active priority shifts from 
 - **DX Polish & Log Hygiene:** Silenced offline JSDOM fetch noise in tests, added actionable CLI fix hints, and completed fresh-user onboarding verification.
 
 ### Security Hardening & Adversarial Testing (`v0.3.0` Gate)
-- **Security Phase 1 — BlaiseVue Framework Security Audit & Automated Suite (`tests/security/`):**
-  - Harden static path traversal checks in `bin/dev-server.js` and `mORMot ServerApp.pas` (demo + fullstack template), preventing sibling-directory prefix bypasses (`dist-secret`), backslash/`..`, null-byte, and URL-encoded escapes.
-  - Harden `BVCompiler.pas` template expression sandbox (`bv.fastEval` blocking `__proto__`, `constructor`, `prototype`, `eval`, `Function`) and sanitize dangerous URL schemes (`javascript:`, `vbscript:`, `data:text/html`) on bound attributes (`href`, `src`, `action`, `formaction`).
-  - Eliminate public registration privilege escalation in `AuthService.pas` (demo + `bv mormot auth` generator) by enforcing `'user'` role on self-registration, validating JWT `alg: HS256` explicitly, and constant-time signature checks.
-  - Lock down `BlaiseStudio.pas` WebSocket `studio:eval` to explicit loopback dev opt-in, enforce request body size limits + header sanitization in `bin/edge-server.js`, and add loopback Origin/CSRF & identifier guards to `bin/studio-server.js`.
-  - Integrate `tests/security/` (`bv test --sdk security` + Vitest + HTTP/CLI exploit suite) into `bv test --sdk all` and CI.
-- **Security Phase 2 — Zephyr Offensive Security Expansion (`vendor/zephyr/tests/`):**
-  - Expand `IsSafeFilePath` / static serving guards against literal `\`, double URL encoding (`%252e%252e`), and unapproved absolute paths.
-  - Add live end-to-end exploit suites (TCP HTTP/1.1 smuggling/malformed headers, SQLite QueryBuilder/ORM SQLi & `QuoteSqlIdent`, Auth/JWT/RBAC/CSRF/RateLimit/trusted-proxy bypass) verified across both FPC and GCC C99 backends.
+- **Security Phase 1 — BlaiseVue Framework Security Audit & Automated Suite (`tests/security/`, ✅ Completed Locally):**
+  - Hardened static path traversal checks in `bin/dev-server.js` and `mORMot ServerApp.pas` (demo + fullstack template), preventing sibling-directory prefix bypasses (`dist-secret`), backslash/`..`, null-byte, symlink escape, and URL-encoded attacks (`403 Forbidden`).
+  - Hardened `BVReactivity.pas` + `BVCompiler.pas` template expression sandbox (`bv.fastEval`, `getDeepValue`, `setDeepValue` blocking `__proto__`, `constructor`, `prototype`, `eval`, `Function`), eliminated `new Function` in interpolation, and sanitized dangerous URL schemes (`javascript:`, `vbscript:`, `data:text/html`, `data:image/svg+xml`).
+  - Eliminated public registration privilege escalation in `AuthService.pas` (demo + `bv mormot auth` generator) by enforcing `'user'` role on self-registration, validating JWT `alg: HS256`, and constant-time signature checks.
+  - Locked down `BlaiseStudio.pas` WebSocket `studio:eval` to explicit loopback opt-in, enforced `2 MiB` body limit (`413`) + header sanitization in `bin/edge-server.js`, and added loopback Origin/CSRF + CRUD identifier guards in `bin/studio-server.js`.
+  - Integrated `tests/security/` (`bv test --sdk security`, `bv test --sdk all`, and `.github/workflows/ci.yml`).
+- **Security Phase 2 — Zephyr Offensive Security Expansion (`vendor/zephyr/`, ✅ Completed Locally):**
+  - Hardened `ParseContentLengthFromHeaders` against HTTP/1.1 request smuggling (`Transfer-Encoding` + `Content-Length`, conflicting duplicates, non-numeric lengths -> `400`).
+  - Stripped external `X-Zephyr-Scheme:` / `X-Zephyr-Host:` headers and isolated `X-Forwarded-Proto` / `X-Forwarded-Host` strictly to trusted proxy IPs.
+  - Expanded `IsSafePath` / `IsSafeFilePath` (`%25` double-encoding), stripped control bytes in `QuoteSqlIdent`, and verified live TCP smuggling, SQLi, JWT/refresh-reuse, CSRF, and 1100-IP flood tests (`FPC 3/3 | C99 3/3`, `3/3 identical`).
+- **Security Phase 2B — Deep Security Hardening & Bug-Hunting (`v0.3.0` Pre-Release Gate, ✅ Completed Locally):**
+  - **Zephyr SSRF & Open Redirect Protection:** Added `IsSafeRedirectUrl` / `SafeRedirect` (blocking `//evil.com`, off-site schemes, CRLF, `\`) and SSRF guards (`IsSafeOutboundUrl`, `IsPrivateOrInternalIpv4`, `IsSafeOutboundHost`, `ClientSafeGet`, `ClientSafeRequestRaw`), plus `WithHeader` CRLF sanitization and automatic cross-origin redirect `Authorization`/`Cookie` stripping in `ZephyrClient`.
+  - **Zephyr Slowloris & Sanitizer Checks:** Added header-completion deadline (`408 Request Timeout`) inside `ReadOneHttpRequestFromFd`, live TCP Slowloris timeout/recovery tests, and GCC C99 `-fsanitize=address,undefined` CI verification in `.github/workflows/zephyr-ci.yml`.
+  - **mORMot `AuthService.pas` & `RpcService.pas` Hardening (`demo-app` + `bv mormot auth`):** Replaced static single-round SHA-256 salt with cryptographic 16-byte random salt (`TAesPrng.Fill(16)`) + 10,000-iteration PBKDF2-HMAC-SHA256 (`VerifyPassword`), added `[SECURITY WARNING]` banner when `BLAISE_JWT_SECRET` is unset, `TAuthService.RequireAuth`, and `TRpcDispatcher.RequireAuth` + JSON error escaping.
+  - **mORMot Protected CRUD Scaffolding, Zip Slip, JSON & CI Audit:** Added `bv mormot crud ... --protected` JWT enforcement, Zip Slip archive entry validation (`ExtractZipSmart`/`InstallDirectArchive`), CRUD newline/tab JSON escaping, `bv test security [--init] [--strict]` per-app security auditor (`bin/security-audit.js`), [64-security-and-production-hardening.md](64-security-and-production-hardening.md), and `npm audit --omit=dev --audit-level=high` in `.github/workflows/ci.yml`.
 - **Security Phase 3 — `v0.3.0` Release Alignment & GitHub Push:**
   - Synchronize monorepo versions (`0.3.0`) across root `package.json`, `core/uAppVersion.pas`, `demo-app`, `packages/core/*`, and `packages/tools/blaise-vscode`.
-  - Finalize `CHANGELOG.md`, run full security + E2E + SDK suites, push to GitHub, and tag `v0.3.0`.
+  - Finalize `CHANGELOG.md`, run full security + E2E + SDK + Zephyr suites, push to GitHub, and tag `v0.3.0`.
 
 ---
 

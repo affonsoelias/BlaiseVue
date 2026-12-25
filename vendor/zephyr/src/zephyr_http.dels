@@ -56,6 +56,7 @@ borrow same_site: String
 ) return String;
 function NegotiateAccept(borrow accept_hdr: String; borrow supported: array of String) return String;
 function ParseByteRangeHeader(borrow range_hdr: String; total_len: Int64) return Result<ByteRange, String>;
+function SanitizeUploadFilename(borrow raw_name: String) return String;
 function ParseMultipartForm(borrow content_type, body: String) return Result<array of MultipartPart, String>;
 function FormatSseEvent(borrow ev: SseEvent) return String;
 function FormatSseBatch(borrow events: array of SseEvent) return String;
@@ -209,6 +210,7 @@ begin
         404: return "Not Found";
         405: return "Method Not Allowed";
         406: return "Not Acceptable";
+        408: return "Request Timeout";
         409: return "Conflict";
         413: return "Payload Too Large";
         415: return "Unsupported Media Type";
@@ -571,6 +573,35 @@ begin
     return "";
 end ExtractDispositionAttr;
 
+function SanitizeUploadFilename(borrow raw_name: String) return String is
+var
+    clean, ch: String;
+    i, n, code: Int32;
+begin
+    n := Int32(Length(borrow raw_name));
+    if n = 0 then
+        return "";
+    end if;
+    clean := "";
+    i := 0;
+    while i < n do
+        code := ByteAt(raw_name, i);
+        if (code = 47) or (code = 92) then
+            // Strip directory prefix: keep only characters after last '/' or '\'
+            clean := "";
+        else if code >= 32 then
+            ch := CharFromByte(code);
+            clean := clean + ch;
+        end if;
+        i := i + 1;
+    end while;
+    clean := Trim(clean);
+    if (Length(borrow clean) = 0) or (clean = ".") or (clean = "..") or Contains(clean, "..") then
+        return "upload.bin";
+    end if;
+    return clean;
+end SanitizeUploadFilename;
+
 function ParseMultipartForm(borrow content_type, body: String) return Result<array of MultipartPart, String> is
 var
     boundary, delim, section, part_hdrs, part_body, disp, part_name, file_name, part_ct: String;
@@ -624,6 +655,7 @@ begin
         disp := GetHeaderRaw(borrow part_hdrs, "Content-Disposition");
         part_name := ExtractDispositionAttr(borrow disp, "name");
         file_name := ExtractDispositionAttr(borrow disp, "filename");
+        file_name := SanitizeUploadFilename(borrow file_name);
         part_ct := GetHeaderRaw(borrow part_hdrs, "Content-Type");
         if Length(borrow part_ct) = 0 then
             part_ct := "text/plain";

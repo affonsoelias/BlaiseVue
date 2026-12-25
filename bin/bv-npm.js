@@ -71,6 +71,31 @@ function toSafeDirSlug(rawName) {
     .replace(/[^a-zA-Z0-9._-]+/g, '-');
 }
 
+function resolveSafeInside(baseDir, relPath) {
+  const rel = String(relPath || '').trim();
+  if (!rel || rel.includes('\0') || path.isAbsolute(rel)) return null;
+  const resolvedBase = path.resolve(baseDir);
+  const abs = path.resolve(resolvedBase, rel);
+  const prefix = resolvedBase.endsWith(path.sep) ? resolvedBase : resolvedBase + path.sep;
+  if (process.platform === 'win32') {
+    const lowAbs = abs.toLowerCase();
+    const lowPrefix = prefix.toLowerCase();
+    if (lowAbs !== resolvedBase.toLowerCase() && !lowAbs.startsWith(lowPrefix)) return null;
+  } else {
+    if (abs !== resolvedBase && !abs.startsWith(prefix)) return null;
+  }
+  return abs;
+}
+
+const JS_RESERVED_EXPORTS = new Set([
+  'await', 'break', 'case', 'catch', 'class', 'const', 'continue', 'debugger',
+  'default', 'delete', 'do', 'else', 'enum', 'export', 'extends', 'false',
+  'finally', 'for', 'function', 'if', 'implements', 'import', 'in', 'instanceof',
+  'interface', 'let', 'new', 'null', 'package', 'private', 'protected', 'public',
+  'return', 'static', 'super', 'switch', 'this', 'throw', 'true', 'try', 'typeof',
+  'var', 'void', 'while', 'with', 'yield'
+]);
+
 function toPascalSafeName(name) {
   const reserved = new Set([
     'and', 'array', 'as', 'asm', 'begin', 'case', 'class', 'const', 'constructor',
@@ -163,8 +188,8 @@ function resolveBrowserEntry(pkgDir, pkgJson, npmMeta = {}) {
 
   for (const rel of candidates) {
     if (!rel || typeof rel !== 'string') continue;
-    const abs = path.resolve(pkgDir, rel);
-    if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
+    const abs = resolveSafeInside(pkgDir, rel);
+    if (abs && fs.existsSync(abs) && fs.statSync(abs).isFile()) {
       return abs;
     }
   }
@@ -196,8 +221,8 @@ function detectJsModuleFormat(entryPath, pkgJson, npmMeta = {}) {
 function resolveCssFiles(pkgDir, pkgJson, npmMeta = {}) {
   const out = [];
   const addIfExists = (rel) => {
-    const abs = path.resolve(pkgDir, rel);
-    if (fs.existsSync(abs) && fs.statSync(abs).isFile() && !out.includes(abs)) {
+    const abs = resolveSafeInside(pkgDir, rel);
+    if (abs && fs.existsSync(abs) && fs.statSync(abs).isFile() && !out.includes(abs)) {
       out.push(abs);
     }
   };
@@ -231,14 +256,17 @@ function resolveDtsEntry(pkgDir, pkgJson, entryPath) {
   if (typeof pkgJson.types === 'string') candidates.push(pkgJson.types);
   if (typeof pkgJson.typings === 'string') candidates.push(pkgJson.typings);
   if (entryPath) {
-    const baseNoExt = entryPath.replace(/\.(m|c)?js$/i, '');
-    candidates.push(baseNoExt + '.d.ts');
+    const relEntry = path.relative(pkgDir, entryPath);
+    if (!relEntry.startsWith('..') && !path.isAbsolute(relEntry)) {
+      const baseNoExt = relEntry.replace(/\.(m|c)?js$/i, '');
+      candidates.push(baseNoExt + '.d.ts');
+    }
   }
   candidates.push('index.d.ts', 'dist/index.d.ts', 'types/index.d.ts');
   for (const rel of candidates) {
     if (!rel) continue;
-    const abs = path.isAbsolute(rel) ? rel : path.resolve(pkgDir, rel);
-    if (fs.existsSync(abs) && fs.statSync(abs).isFile()) return abs;
+    const abs = resolveSafeInside(pkgDir, rel);
+    if (abs && fs.existsSync(abs) && fs.statSync(abs).isFile()) return abs;
   }
   return null;
 }
@@ -634,10 +662,10 @@ function cmdSync(projectDir, flags) {
       const bv = pkgJson.blaisevue;
       const defaultSrc = fs.existsSync(path.join(pkgDir, 'src')) ? [path.join(pkgDir, 'src')] : [];
       const rawPas = (bv.paths && Array.isArray(bv.paths.pascal))
-        ? bv.paths.pascal.map((p) => path.resolve(pkgDir, p)).filter((p) => fs.existsSync(p))
+        ? bv.paths.pascal.map((p) => resolveSafeInside(pkgDir, p)).filter((p) => p && fs.existsSync(p))
         : defaultSrc;
       const rawDels = (bv.paths && Array.isArray(bv.paths.delsafe))
-        ? bv.paths.delsafe.map((p) => path.resolve(pkgDir, p)).filter((p) => fs.existsSync(p))
+        ? bv.paths.delsafe.map((p) => resolveSafeInside(pkgDir, p)).filter((p) => p && fs.existsSync(p))
         : (defaultSrc.length && fs.readdirSync(defaultSrc[0]).some((f) => f.endsWith('.dels')) ? defaultSrc : []);
       const bvDir = fs.existsSync(path.join(pkgDir, 'src')) ? path.join(pkgDir, 'src') : pkgDir;
       const cssList = resolveCssFiles(pkgDir, pkgJson, meta);
@@ -659,8 +687,9 @@ function cmdSync(projectDir, flags) {
     const dtsAbs = resolveDtsEntry(pkgDir, pkgJson, entryAbs);
     const cssList = resolveCssFiles(pkgDir, pkgJson, meta);
     const slug = toSafeDirSlug(pkgName);
-    const pasUnit = typeof meta.binding === 'string' && meta.binding.trim()
-      ? meta.binding.trim()
+    const rawMetaBinding = typeof meta.binding === 'string' ? meta.binding.trim() : '';
+    const pasUnit = /^[A-Za-z_][A-Za-z0-9_]*$/.test(rawMetaBinding)
+      ? rawMetaBinding
       : 'uNpm_' + toPascalIdent(pkgName);
 
     let format = 'classic';
@@ -958,7 +987,12 @@ function cmdBuildNpm(projectDir, flags) {
     for (const c of u.consts) {
       if (seenExportNames.has(c.name)) continue;
       seenExportNames.add(c.name);
-      dtsLines.push(`export declare const ${c.name}: ${c.tsType};`);
+      if (JS_RESERVED_EXPORTS.has(c.name)) {
+        const aliasId = `_bv_dts_${c.name}`;
+        dtsLines.push(`declare const ${aliasId}: ${c.tsType};`, `export { ${aliasId} as ${c.name} };`);
+      } else {
+        dtsLines.push(`export declare const ${c.name}: ${c.tsType};`);
+      }
       exportEntries.push({ unit: u.unitName, name: c.name, kind: 'const' });
     }
     for (const fn of u.funcs) {
@@ -967,7 +1001,12 @@ function cmdBuildNpm(projectDir, flags) {
       const pList = fn.params
         .map((p) => `${p.name}${p.optional ? '?' : ''}: ${p.tsType}`)
         .join(', ');
-      dtsLines.push(`export declare function ${fn.name}(${pList}): ${fn.retTs};`);
+      if (JS_RESERVED_EXPORTS.has(fn.name)) {
+        const aliasId = `_bv_dts_${fn.name}`;
+        dtsLines.push(`declare function ${aliasId}(${pList}): ${fn.retTs};`, `export { ${aliasId} as ${fn.name} };`);
+      } else {
+        dtsLines.push(`export declare function ${fn.name}(${pList}): ${fn.retTs};`);
+      }
       exportEntries.push({ unit: u.unitName, name: fn.name, kind: fn.kind });
     }
   }
@@ -1064,7 +1103,13 @@ function cmdBuildNpm(projectDir, flags) {
     `const __bvPkgExports = __createBlaiseVueNpmPackage();\n`;
 
   const namedExportDecls = exportEntries
-    .map((e) => `export const ${e.name} = __bvPkgExports["${e.name}"];`)
+    .map((e) => {
+      if (JS_RESERVED_EXPORTS.has(e.name)) {
+        const localAlias = `_bv_exp_${e.name}`;
+        return `const ${localAlias} = __bvPkgExports["${e.name}"];\nexport { ${localAlias} as ${e.name} };`;
+      }
+      return `export const ${e.name} = __bvPkgExports["${e.name}"];`;
+    })
     .join('\n');
 
   const mjsContent =

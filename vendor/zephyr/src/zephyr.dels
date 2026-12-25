@@ -164,6 +164,7 @@ function OkHtml(borrow html_body: String) return Response;
 function CreatedJson(borrow json_body: String) return Response;
 function NoContent() return Response;
 function Redirect(borrow location: String; status_code: Int32) return Response;
+function SafeRedirect(borrow location, fallback: String; status_code: Int32) return Response;
 function SseEventMsg(borrow event_name, data, id: String) return SseEvent;
 function Sse(borrow events_body: String) return Response;
 function SseEvents(borrow events: array of SseEvent) return Response;
@@ -706,6 +707,20 @@ begin
     loc_hdr := "Location: " + SanitizeHeaderValue(borrow location) + "\r\n";
     return Response(status: code, content_type: "text/plain; charset=utf-8", body: "", extra_headers: loc_hdr, close_connection: false, file_path: "");
 end Redirect;
+
+function SafeRedirect(borrow location, fallback: String; status_code: Int32) return Response is
+var
+    target_loc: String;
+begin
+    if IsSafeRedirectUrl(borrow location) then
+        target_loc := Trim(location);
+    else if IsSafeRedirectUrl(borrow fallback) then
+        target_loc := Trim(fallback);
+    else
+        target_loc := "/";
+    end if;
+    return Redirect(borrow target_loc, status_code);
+end SafeRedirect;
 
 function SseEventMsg(borrow event_name, data, id: String) return SseEvent is
 begin
@@ -1838,10 +1853,16 @@ function ReadOneHttpRequestFromFd(
 var
     chunk, hdr_text, rest_buf, body_part, raw_resp: String;
     hdr_end, need_bytes, want_chunk: Int32;
+    header_start_ms, now_ms: UInt64;
     resp: Response;
 begin
     if keep_count > 0 then
         SocketSetTimeout(client_fd, cfg.idle_timeout_ms, cfg.write_timeout_ms);
+    end if;
+
+    header_start_ms := UInt64(0);
+    if (keep_count = 0) or (Length(borrow buf) > 0) then
+        header_start_ms := GetNanoseconds() / 1000000;
     end if;
 
     hdr_end := FindHeaderEnd(borrow buf);
@@ -1852,9 +1873,24 @@ begin
             SocketSend(client_fd, raw_resp);
             return -1;
         end if;
+        if (header_start_ms > UInt64(0)) and (cfg.read_timeout_ms > 0) then
+            now_ms := GetNanoseconds() / 1000000;
+            if (now_ms > header_start_ms) and ((now_ms - header_start_ms) > UInt64(cfg.read_timeout_ms)) then
+                resp := ErrorJson(408, "Request header timeout (Slowloris guard)");
+                raw_resp := FormatHttpResponse(resp.status, borrow resp.content_type, resp.body, resp.extra_headers, borrow sec_cors, false);
+                SocketSend(client_fd, raw_resp);
+                return -1;
+            end if;
+        end if;
         chunk := SocketRecv(client_fd, 4096);
         if Length(borrow chunk) = 0 then
             return 0;
+        end if;
+        if header_start_ms = UInt64(0) then
+            header_start_ms := GetNanoseconds() / 1000000;
+            if cfg.read_timeout_ms > 0 then
+                SocketSetTimeout(client_fd, cfg.read_timeout_ms, cfg.write_timeout_ms);
+            end if;
         end if;
         buf := buf + chunk;
         hdr_end := FindHeaderEnd(borrow buf);
@@ -1986,7 +2022,19 @@ begin
             break;
         end if;
         hex_buf := hex_buf + chunk_hex;
+        if Int32(Length(borrow hex_buf)) > 8388608 then
+            frame_hex := EncodeCloseFrameHex(1009);
+            SocketSendHex(client_fd, frame_hex);
+            active := false;
+            break;
+        end if;
         while active do
+            if IsOversizedClientFrame(borrow hex_buf) then
+                frame_hex := EncodeCloseFrameHex(1009);
+                SocketSendHex(client_fd, frame_hex);
+                active := false;
+                break;
+            end if;
             consumed := DecodeClientFrameConsumedBytes(borrow hex_buf);
             if consumed <= 0 then
                 break;
@@ -2209,7 +2257,19 @@ begin
             break;
         end if;
         hex_buf := hex_buf + chunk_hex;
+        if Int32(Length(borrow hex_buf)) > 8388608 then
+            frame_hex := EncodeCloseFrameHex(1009);
+            SocketSendHex(client_fd, frame_hex);
+            active := false;
+            break;
+        end if;
         while active do
+            if IsOversizedClientFrame(borrow hex_buf) then
+                frame_hex := EncodeCloseFrameHex(1009);
+                SocketSendHex(client_fd, frame_hex);
+                active := false;
+                break;
+            end if;
             consumed := DecodeClientFrameConsumedBytes(borrow hex_buf);
             if consumed <= 0 then
                 break;

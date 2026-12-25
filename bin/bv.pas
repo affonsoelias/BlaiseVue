@@ -99,6 +99,8 @@ Function IsDirectBlaiseVueProjectDir(Const ADir: String): Boolean;
 forward;
 Function FindBlaiseVueProjectRoot(Const StartDir: String = ''): string;
 forward;
+Function ResolveExecutableInPath(Const BaseName: String): string;
+forward;
 Function IsValidBlaiseVueProject(Const ADir: String = ''): Boolean;
 forward;
 Function RequireBlaiseVueProject(Const CmdContext: String = ''): string;
@@ -273,6 +275,484 @@ Begin
   If HomeDir = '' Then HomeDir := GetCurrentDir;
   Result := IncludeTrailingPathDelimiter(HomeDir) + '.blaisevue';
   ForceDirectories(Result);
+End;
+
+{ Returns the path to the global toolchain configuration file (~/.blaisevue/toolchains.json). }
+Function GetGlobalToolchainsFile: string;
+Begin
+  Result := IncludeTrailingPathDelimiter(GetUserBlaiseVueDir) + 'toolchains.json';
+End;
+
+{ Normalizes user-supplied toolchain key aliases to canonical keys. }
+Function NormalizeToolchainKey(Const RawKey: String): string;
+Var
+  K: string;
+Begin
+  K := LowerCase(Trim(RawKey));
+  If (K = 'fpc') Or (K = 'freepascal') Or (K = 'ppc') Or (K = 'ppcx64') Then
+    Result := 'fpc'
+  Else If (K = 'lazarus') Or (K = 'laz') Or (K = 'lazbuild') Or (K = 'ide') Then
+    Result := 'lazarus'
+  Else If (K = 'delsafec') Or (K = 'delsafe') Or (K = 'dels') Then
+    Result := 'delsafec'
+  Else If (K = 'wasm32') Or (K = 'ppcrosswasm32') Or (K = 'wasi') Or
+          (K = 'wasm32-wasi') Or (K = 'wasm32-wasip1') Or (K = 'fpc-wasm32') Then
+    Result := 'wasm32'
+  Else
+    Result := '';
+End;
+
+{ Scans BaseDir/*/bin/*/<ExeName> and BaseDir/bin/*/<ExeName> for a matching compiler binary. }
+Function ScanToolchainBinary(Const BaseDir, ExeName: String; out FoundPath: String): Boolean;
+Var
+  Base, Sub, ArchDir, Cand: string;
+  SR1, SR2: TSearchRec;
+Begin
+  FoundPath := '';
+  Result := False;
+  Base := IncludeTrailingPathDelimiter(BaseDir);
+  If Not DirectoryExists(Base) Then Exit;
+
+  Cand := Base + ExeName;
+  If FileExists(Cand) Then Begin FoundPath := Cand; Exit(True); End;
+  Cand := Base + 'bin' + DirectorySeparator + ExeName;
+  If FileExists(Cand) Then Begin FoundPath := Cand; Exit(True); End;
+
+  If DirectoryExists(Base + 'bin') Then
+    Begin
+      If FindFirst(Base + 'bin' + DirectorySeparator + '*', faDirectory, SR1) = 0 Then
+        Begin
+          Try
+            Repeat
+              If (SR1.Name <> '.') And (SR1.Name <> '..') And
+                 ((SR1.Attr And faDirectory) <> 0) Then
+                Begin
+                  Cand := Base + 'bin' + DirectorySeparator + SR1.Name +
+                          DirectorySeparator + ExeName;
+                  If FileExists(Cand) Then
+                    Begin
+                      FoundPath := Cand;
+                      Exit(True);
+                    End;
+                End;
+            Until FindNext(SR1) <> 0;
+          Finally
+            FindClose(SR1);
+          End;
+        End;
+    End;
+
+  If FindFirst(Base + '*', faDirectory, SR1) = 0 Then
+    Begin
+      Try
+        Repeat
+          If (SR1.Name <> '.') And (SR1.Name <> '..') And
+             ((SR1.Attr And faDirectory) <> 0) Then
+            Begin
+              Sub := Base + SR1.Name + DirectorySeparator;
+              Cand := Sub + ExeName;
+              If FileExists(Cand) Then
+                Begin
+                  FoundPath := Cand;
+                  Exit(True);
+                End;
+              ArchDir := Sub + 'bin' + DirectorySeparator;
+              If DirectoryExists(ArchDir) Then
+                Begin
+                  Cand := ArchDir + ExeName;
+                  If FileExists(Cand) Then
+                    Begin
+                      FoundPath := Cand;
+                      Exit(True);
+                    End;
+                  If FindFirst(ArchDir + '*', faDirectory, SR2) = 0 Then
+                    Begin
+                      Try
+                        Repeat
+                          If (SR2.Name <> '.') And (SR2.Name <> '..') And
+                             ((SR2.Attr And faDirectory) <> 0) Then
+                            Begin
+                              Cand := ArchDir + SR2.Name + DirectorySeparator + ExeName;
+                              If FileExists(Cand) Then
+                                Begin
+                                  FoundPath := Cand;
+                                  Exit(True);
+                                End;
+                            End;
+                        Until FindNext(SR2) <> 0;
+                      Finally
+                        FindClose(SR2);
+                      End;
+                    End;
+                End;
+            End;
+        Until FindNext(SR1) <> 0;
+      Finally
+        FindClose(SR1);
+      End;
+    End;
+End;
+
+{ Validates and resolves a user-supplied file or root folder for a given toolchain key. }
+Function ResolveToolchainCandidate(Const ToolKey, RawPath: String;
+                                   out ResolvedPath: String): Boolean;
+Var
+  Key, Clean, FullP, ExeName, SubCand: string;
+Begin
+  ResolvedPath := '';
+  Result := False;
+  Key := NormalizeToolchainKey(ToolKey);
+  Clean := Trim(RawPath);
+  If (Length(Clean) >= 2) And
+     (((Clean[1] = '"') And (Clean[Length(Clean)] = '"')) Or
+      ((Clean[1] = '''') And (Clean[Length(Clean)] = ''''))) Then
+    Clean := Copy(Clean, 2, Length(Clean) - 2);
+  Clean := Trim(Clean);
+  If (Key = '') Or (Clean = '') Then Exit(False);
+
+  FullP := ExpandFileName(Clean);
+
+  If Key = 'fpc' Then
+    Begin
+      {$IFDEF WINDOWS} ExeName := 'fpc.exe'; {$ELSE} ExeName := 'fpc'; {$ENDIF}
+      If FileExists(FullP) Then
+        Begin ResolvedPath := FullP; Exit(True); End;
+      If DirectoryExists(FullP) Then
+        Begin
+          If ScanToolchainBinary(FullP, ExeName, SubCand) Then
+            Begin ResolvedPath := SubCand; Exit(True); End;
+          If ScanToolchainBinary(IncludeTrailingPathDelimiter(FullP) + 'fpc', ExeName, SubCand) Then
+            Begin ResolvedPath := SubCand; Exit(True); End;
+        End;
+      Exit(False);
+    End;
+
+  If Key = 'wasm32' Then
+    Begin
+      {$IFDEF WINDOWS} ExeName := 'ppcrosswasm32.exe'; {$ELSE} ExeName := 'ppcrosswasm32'; {$ENDIF}
+      If FileExists(FullP) Then
+        Begin ResolvedPath := FullP; Exit(True); End;
+      If DirectoryExists(FullP) Then
+        Begin
+          If ScanToolchainBinary(FullP, ExeName, SubCand) Then
+            Begin ResolvedPath := SubCand; Exit(True); End;
+          If ScanToolchainBinary(IncludeTrailingPathDelimiter(FullP) + 'fpc', ExeName, SubCand) Then
+            Begin ResolvedPath := SubCand; Exit(True); End;
+        End;
+      Exit(False);
+    End;
+
+  If Key = 'delsafec' Then
+    Begin
+      {$IFDEF WINDOWS} ExeName := 'delsafec.exe'; {$ELSE} ExeName := 'delsafec'; {$ENDIF}
+      If FileExists(FullP) Then
+        Begin ResolvedPath := FullP; Exit(True); End;
+      If DirectoryExists(FullP) Then
+        Begin
+          SubCand := IncludeTrailingPathDelimiter(FullP) + ExeName;
+          If FileExists(SubCand) Then Begin ResolvedPath := SubCand; Exit(True); End;
+          SubCand := IncludeTrailingPathDelimiter(FullP) + 'bin' + DirectorySeparator + ExeName;
+          If FileExists(SubCand) Then Begin ResolvedPath := SubCand; Exit(True); End;
+        End;
+      Exit(False);
+    End;
+
+  If Key = 'lazarus' Then
+    Begin
+      If FileExists(FullP) Then
+        Begin ResolvedPath := FullP; Exit(True); End;
+      If DirectoryExists(FullP) Then
+        Begin
+          {$IFDEF WINDOWS}
+          If FileExists(IncludeTrailingPathDelimiter(FullP) + 'lazarus.exe') Or
+             FileExists(IncludeTrailingPathDelimiter(FullP) + 'lazbuild.exe') Then
+            Begin ResolvedPath := ExcludeTrailingPathDelimiter(FullP); Exit(True); End;
+          SubCand := IncludeTrailingPathDelimiter(FullP) + 'lazarus';
+          If FileExists(IncludeTrailingPathDelimiter(SubCand) + 'lazarus.exe') Or
+             FileExists(IncludeTrailingPathDelimiter(SubCand) + 'lazbuild.exe') Then
+            Begin ResolvedPath := SubCand; Exit(True); End;
+          {$ELSE}
+          If FileExists(IncludeTrailingPathDelimiter(FullP) + 'lazarus-ide') Or
+             FileExists(IncludeTrailingPathDelimiter(FullP) + 'lazbuild') Or
+             FileExists(IncludeTrailingPathDelimiter(FullP) + 'lazarus') Or
+             FileExists(IncludeTrailingPathDelimiter(FullP) + 'Contents' + DirectorySeparator + 'MacOS' + DirectorySeparator + 'lazarus') Then
+            Begin ResolvedPath := ExcludeTrailingPathDelimiter(FullP); Exit(True); End;
+          SubCand := IncludeTrailingPathDelimiter(FullP) + 'lazarus';
+          If FileExists(IncludeTrailingPathDelimiter(SubCand) + 'lazarus-ide') Or
+             FileExists(IncludeTrailingPathDelimiter(SubCand) + 'lazbuild') Or
+             FileExists(IncludeTrailingPathDelimiter(SubCand) + 'lazarus') Then
+            Begin ResolvedPath := SubCand; Exit(True); End;
+          {$ENDIF}
+        End;
+      Exit(False);
+    End;
+End;
+
+{ Reads a toolchain string value from a JSON file under toolchains.<key> (or <NestedKey>.toolchains.<key>). }
+Function ReadToolchainJsonValue(Const FilePath, ToolKey: String;
+                                Const NestedKey: String = ''): string;
+Var
+  JData: TJSONData;
+  RootObj, CurObj, ToolsObj: TJSONObject;
+  ValData: TJSONData;
+Begin
+  Result := '';
+  If Not FileExists(FilePath) Then Exit;
+  Try
+    JData := GetJSON(ReadFileToString(FilePath));
+    Try
+      If (JData <> Nil) And (JData.JSONType = jtObject) Then
+        Begin
+          RootObj := TJSONObject(JData);
+          CurObj := RootObj;
+          If NestedKey <> '' Then
+            If Not RootObj.Find(NestedKey, CurObj) Then CurObj := Nil;
+          If (CurObj <> Nil) And CurObj.Find('toolchains', ToolsObj) Then
+            Begin
+              ValData := ToolsObj.Find(ToolKey);
+              If (ValData <> Nil) And (ValData.JSONType = jtString) Then
+                Result := Trim(ValData.AsString);
+            End;
+        End;
+    Finally
+      If JData <> Nil Then JData.Free;
+    End;
+  Except
+    Result := '';
+  End;
+End;
+
+{ Writes or deletes toolchains.<key> in a JSON file while preserving existing keys. }
+Function WriteToolchainJsonValue(Const FilePath, ToolKey, Value: String): Boolean;
+Var
+  JData: TJSONData;
+  RootObj, ToolsObj: TJSONObject;
+  SL: TStringList;
+  DirPath: string;
+Begin
+  Result := False;
+  JData := Nil;
+  RootObj := Nil;
+  Try
+    If FileExists(FilePath) Then
+      Begin
+        Try
+          JData := GetJSON(ReadFileToString(FilePath));
+        Except
+          WriteLn('ERROR: Could not parse JSON file: ' + FilePath);
+          Exit(False);
+        End;
+        If (JData = Nil) Or (JData.JSONType <> jtObject) Then
+          Begin
+            If JData <> Nil Then JData.Free;
+            WriteLn('ERROR: Expected JSON object at root of: ' + FilePath);
+            Exit(False);
+          End;
+        RootObj := TJSONObject(JData);
+      End
+    Else
+      RootObj := TJSONObject.Create;
+
+    Try
+      If Not RootObj.Find('toolchains', ToolsObj) Then
+        ToolsObj := Nil;
+
+      If Value <> '' Then
+        Begin
+          If ToolsObj = Nil Then
+            Begin
+              ToolsObj := TJSONObject.Create;
+              RootObj.Add('toolchains', ToolsObj);
+            End;
+          If ToolsObj.IndexOfName(ToolKey) >= 0 Then
+            ToolsObj.Delete(ToolKey);
+          ToolsObj.Add(ToolKey, Value);
+        End
+      Else If ToolsObj <> Nil Then
+        Begin
+          If ToolsObj.IndexOfName(ToolKey) >= 0 Then
+            ToolsObj.Delete(ToolKey);
+          If ToolsObj.Count = 0 Then
+            RootObj.Delete('toolchains');
+        End;
+
+      DirPath := ExtractFilePath(FilePath);
+      If (DirPath <> '') And Not DirectoryExists(DirPath) Then
+        ForceDirectories(DirPath);
+
+      SL := TStringList.Create;
+      Try
+        SL.Text := RootObj.FormatJSON;
+        SL.SaveToFile(FilePath);
+      Finally
+        SL.Free;
+      End;
+      Result := True;
+    Finally
+      RootObj.Free;
+    End;
+  Except
+    On E: Exception Do
+      Begin
+        WriteLn('ERROR: Failed to write JSON file "' + FilePath + '": ' + E.Message);
+        Result := False;
+      End;
+  End;
+End;
+
+{ Resolves configured toolchain override with precedence:
+  1. Environment variable
+  2. Project blaisevue.json ("toolchains")
+  3. Project package.json ("blaisevue.toolchains")
+  4. Global ~/.blaisevue/toolchains.json ("toolchains") }
+Function GetConfiguredToolchainPath(Const ToolKey: String;
+                                    out ConfigPath, SourceDesc: String): Boolean;
+Var
+  Key, EnvName1, EnvName2, Val, ProjRoot: string;
+Begin
+  ConfigPath := '';
+  SourceDesc := '';
+  Result := False;
+  Key := NormalizeToolchainKey(ToolKey);
+  If Key = '' Then Exit(False);
+
+  EnvName1 := '';
+  EnvName2 := '';
+  If Key = 'fpc' Then
+    Begin EnvName1 := 'BLAISE_FPC_PATH'; EnvName2 := 'FPC_PATH'; End
+  Else If Key = 'lazarus' Then
+    Begin EnvName1 := 'BLAISE_LAZARUS_PATH'; EnvName2 := 'LAZARUS_PATH'; End
+  Else If Key = 'delsafec' Then
+    Begin EnvName1 := 'DELSAFEC_PATH'; EnvName2 := 'BLAISE_DELSAFEC_PATH'; End
+  Else If Key = 'wasm32' Then
+    Begin EnvName1 := 'BLAISE_WASM32_COMPILER'; EnvName2 := 'FPC_WASM32_COMPILER'; End;
+
+  If EnvName1 <> '' Then
+    Begin
+      Val := Trim(GetEnvironmentVariable(EnvName1));
+      If Val <> '' Then
+        Begin ConfigPath := Val; SourceDesc := 'env ' + EnvName1; Exit(True); End;
+    End;
+  If EnvName2 <> '' Then
+    Begin
+      Val := Trim(GetEnvironmentVariable(EnvName2));
+      If Val <> '' Then
+        Begin ConfigPath := Val; SourceDesc := 'env ' + EnvName2; Exit(True); End;
+    End;
+
+  ProjRoot := FindBlaiseVueProjectRoot('');
+  If ProjRoot <> '' Then
+    Begin
+      Val := ReadToolchainJsonValue(IncludeTrailingPathDelimiter(ProjRoot) + 'blaisevue.json', Key, '');
+      If Val <> '' Then
+        Begin ConfigPath := Val; SourceDesc := 'blaisevue.json'; Exit(True); End;
+      Val := ReadToolchainJsonValue(IncludeTrailingPathDelimiter(ProjRoot) + 'package.json', Key, 'blaisevue');
+      If Val <> '' Then
+        Begin ConfigPath := Val; SourceDesc := 'package.json'; Exit(True); End;
+    End;
+
+  Val := ReadToolchainJsonValue(GetGlobalToolchainsFile, Key, '');
+  If Val <> '' Then
+    Begin ConfigPath := Val; SourceDesc := '~/.blaisevue/toolchains.json'; Exit(True); End;
+End;
+
+{ Resolves the Lazarus IDE directory and optional lazbuild executable. }
+Function FindLazarusInstallation(out LazDir, LazBuildExe, SourceDesc: String): Boolean;
+Var
+  CfgPath, CfgSrc, Resolved, BaseDir, Cand: string;
+  {$IFDEF WINDOWS}
+  LazBin, BuildBin: string;
+  {$ELSE}
+  LazBin, BuildBin: string;
+  {$ENDIF}
+Begin
+  LazDir := '';
+  LazBuildExe := '';
+  SourceDesc := '';
+  Result := False;
+
+  {$IFDEF WINDOWS}
+  LazBin := 'lazarus.exe';
+  BuildBin := 'lazbuild.exe';
+  {$ELSE}
+  LazBin := 'lazarus-ide';
+  BuildBin := 'lazbuild';
+  {$ENDIF}
+
+  If GetConfiguredToolchainPath('lazarus', CfgPath, CfgSrc) And
+     ResolveToolchainCandidate('lazarus', CfgPath, Resolved) Then
+    Begin
+      If FileExists(Resolved) Then
+        Begin
+          BaseDir := ExcludeTrailingPathDelimiter(ExtractFilePath(Resolved));
+          LazDir := BaseDir;
+          If LowerCase(ExtractFileName(Resolved)) = LowerCase(BuildBin) Then
+            LazBuildExe := Resolved
+          Else If FileExists(IncludeTrailingPathDelimiter(BaseDir) + BuildBin) Then
+            LazBuildExe := IncludeTrailingPathDelimiter(BaseDir) + BuildBin;
+        End
+      Else
+        Begin
+          LazDir := ExcludeTrailingPathDelimiter(Resolved);
+          Cand := IncludeTrailingPathDelimiter(LazDir) + BuildBin;
+          If FileExists(Cand) Then LazBuildExe := Cand;
+        End;
+      SourceDesc := CfgSrc;
+      Exit(True);
+    End;
+
+  {$IFDEF WINDOWS}
+  If FileExists('C:\lazarus\' + LazBin) Or FileExists('C:\lazarus\' + BuildBin) Then
+    Begin
+      LazDir := 'C:\lazarus';
+      If FileExists('C:\lazarus\' + BuildBin) Then LazBuildExe := 'C:\lazarus\' + BuildBin;
+      SourceDesc := 'C:\lazarus';
+      Exit(True);
+    End;
+  If FileExists('D:\lazarus\' + LazBin) Or FileExists('D:\lazarus\' + BuildBin) Then
+    Begin
+      LazDir := 'D:\lazarus';
+      If FileExists('D:\lazarus\' + BuildBin) Then LazBuildExe := 'D:\lazarus\' + BuildBin;
+      SourceDesc := 'D:\lazarus';
+      Exit(True);
+    End;
+  Cand := ResolveExecutableInPath('lazbuild');
+  If Cand <> '' Then
+    Begin
+      LazBuildExe := Cand;
+      LazDir := ExcludeTrailingPathDelimiter(ExtractFilePath(Cand));
+      SourceDesc := 'system PATH';
+      Exit(True);
+    End;
+  {$ELSE}
+  Cand := ResolveExecutableInPath('lazbuild');
+  If Cand <> '' Then
+    Begin
+      LazBuildExe := Cand;
+      LazDir := ExcludeTrailingPathDelimiter(ExtractFilePath(Cand));
+      SourceDesc := 'system PATH';
+      Exit(True);
+    End;
+  Cand := ResolveExecutableInPath('lazarus-ide');
+  If Cand <> '' Then
+    Begin
+      LazDir := ExcludeTrailingPathDelimiter(ExtractFilePath(Cand));
+      SourceDesc := 'system PATH';
+      Exit(True);
+    End;
+  If DirectoryExists('/usr/lib/lazarus') Then
+    Begin
+      LazDir := '/usr/lib/lazarus';
+      SourceDesc := '/usr/lib/lazarus';
+      Exit(True);
+    End;
+  If DirectoryExists('/Applications/Lazarus') Then
+    Begin
+      LazDir := '/Applications/Lazarus';
+      SourceDesc := '/Applications/Lazarus';
+      Exit(True);
+    End;
+  {$ENDIF}
 End;
 
 { Returns the user-level global packages directory (~/.blaisevue/packages/) }
@@ -1596,8 +2076,6 @@ Procedure CmdMF(Const SubCmd: String);
 forward;
 Function ExecCmdCapture(Const CmdLine: String; out OutText: String): Boolean;
 forward;
-Function ResolveExecutableInPath(Const BaseName: String): string;
-forward;
 Function FindFPCExecutable(out FpcExe, FpcVer, SourceDesc: String): Boolean;
 forward;
 { Probes for FPC wasm32-wasi cross-compiler (ppcrosswasm32). }
@@ -1610,6 +2088,10 @@ forward;
 Procedure CmdWasm(Const SubCmd: String);
 forward;
 Procedure CmdTestE2E;
+forward;
+Procedure CmdTestSecurity(Const InitTemplate: Boolean = False;
+                          Const StrictMode: Boolean = False;
+                          Const NoCache: Boolean = False);
 forward;
 Procedure CmdStudio;
 forward;
@@ -1742,6 +2224,12 @@ forward;
 Procedure EmitSsrManifest(Const ProjectRoot, DistDir: String);
 forward;
 Procedure CmdMormotSsr(Const ProjectRoot: String);
+forward;
+Function GenerateAuthServicePascalUnit: string;
+forward;
+Procedure UpdateServerModelsForAuth(Const ModelsFile: String);
+forward;
+Procedure UpdateServerAppForAuth(Const ServerAppFile: String);
 forward;
 Function CockpitReadLine(out S: String): Boolean;
 forward;
@@ -5722,7 +6210,6 @@ If UseDelSafe Then
   End;
 EnsureVitestHarness(Base);
 WriteLn('  [+] src/' + PascalName + '.bv');
-WriteLn('  [+] src/' + PascalName + '.bv');
 WriteLn('  [+] src/' + PascalName + '.pas');
 If UseDelSafe Then
   WriteLn('  [+] src/' + DelsModName + '.dels');
@@ -8461,7 +8948,11 @@ Function FindDelsafecInfo(out ExePath, VerStr, SourceDesc: String): Boolean;
     I, SpPos: Integer;
   Begin
     Result := 'detected';
-    If ExecProcessCaptureExit(BinPath, ['--version'], RawOut) <> 0 Then Exit;
+    Try
+      If ExecProcessCaptureExit(BinPath, ['--version'], RawOut) <> 0 Then Exit;
+    Except
+      Exit;
+    End;
     Lines := TStringList.Create;
     Try
       Lines.Text := RawOut;
@@ -8499,15 +8990,16 @@ Function FindDelsafecInfo(out ExePath, VerStr, SourceDesc: String): Boolean;
   End;
 
 Var
-  Cand, EnvHome, OutStr: string;
+  Cand, EnvHome, OutStr, CfgPath, CfgSrc, Resolved: string;
 Begin
   ExePath := '';
   VerStr := '';
   SourceDesc := '';
   Result := False;
 
-  Cand := Trim(GetEnvironmentVariable('DELSAFEC_PATH'));
-  If TryCand(Cand, 'DELSAFEC_PATH') Then Exit(True);
+  If GetConfiguredToolchainPath('delsafec', CfgPath, CfgSrc) And
+     ResolveToolchainCandidate('delsafec', CfgPath, Resolved) Then
+    If TryCand(Resolved, CfgSrc) Then Exit(True);
 
   {$IFDEF WINDOWS}
   Cand := ExpandFileName(GetSDKPath + '..\DelSafe\bin\delsafec.exe');
@@ -9293,10 +9785,41 @@ Function ConvertDelSafeParamsToPascal(Const RawParams: String; out PasParams,
                                      CallArgs: String; out ParamCountOut:
                                      Integer): Boolean;
 
-Var 
-  Groups, Ids: TStringList;
-  I, J, ColonPos: Integer;
-  G, LeftPart, TypPart, PasTyp, PName: string;
+Var
+  Groups, CommaParts, Ids: TStringList;
+  I, J, K, ColonPos: Integer;
+  G, Seg, Accum, LeftPart, TypPart, PasTyp, PName: string;
+
+  Procedure EmitParamGroup(Const GroupStr: String);
+  Var
+    CP, M: Integer;
+    LP, TP, PT, PN: string;
+  Begin
+    CP := Pos(':', GroupStr);
+    If CP <= 0 Then Exit;
+    LP := Trim(Copy(GroupStr, 1, CP - 1));
+    TP := Trim(Copy(GroupStr, CP + 1, Length(GroupStr)));
+    LP := Trim(StringReplace(LP, 'mut borrow ', '', [rfReplaceAll, rfIgnoreCase]));
+    LP := Trim(StringReplace(LP, 'borrow ', '', [rfReplaceAll, rfIgnoreCase]));
+    LP := Trim(StringReplace(LP, 'move ', '', [rfReplaceAll, rfIgnoreCase]));
+    LP := Trim(StringReplace(LP, 'out ', '', [rfReplaceAll, rfIgnoreCase]));
+    PT := MapDelSafeParamTypeToPascal(TP);
+
+    Ids.Delimiter := ',';
+    Ids.StrictDelimiter := True;
+    Ids.DelimitedText := LP;
+    For M := 0 To Ids.Count - 1 Do
+      Begin
+        PN := Trim(Ids[M]);
+        If PN = '' Then Continue;
+        If PasParams <> '' Then PasParams := PasParams + '; ';
+        PasParams := PasParams + PN + ': ' + PT;
+        If CallArgs <> '' Then CallArgs := CallArgs + ', ';
+        CallArgs := CallArgs + PN;
+        Inc(ParamCountOut);
+      End;
+  End;
+
 Begin
   Result := True;
   PasParams := '';
@@ -9305,6 +9828,7 @@ Begin
   If Trim(RawParams) = '' Then Exit;
 
   Groups := TStringList.Create;
+  CommaParts := TStringList.Create;
   Ids := TStringList.Create;
   Try
     Groups.Delimiter := ';';
@@ -9314,38 +9838,31 @@ Begin
       Begin
         G := Trim(Groups[I]);
         If G = '' Then Continue;
-        ColonPos := Pos(':', G);
-        If ColonPos > 0 Then
+        // Support both Pascal ';' groups ("a, b: Int32") and Rust/C ',' groups ("a: Int32, b: Int32")
+        CommaParts.Delimiter := ',';
+        CommaParts.StrictDelimiter := True;
+        CommaParts.DelimitedText := G;
+        Accum := '';
+        For J := 0 To CommaParts.Count - 1 Do
           Begin
-            LeftPart := Trim(Copy(G, 1, ColonPos - 1));
-            TypPart := Trim(Copy(G, ColonPos + 1, Length(G)));
-            LeftPart := Trim(StringReplace(LeftPart, 'mut borrow ', '', [
-                        rfReplaceAll, rfIgnoreCase]));
-            LeftPart := Trim(StringReplace(LeftPart, 'borrow ', '', [
-                        rfReplaceAll, rfIgnoreCase]));
-            LeftPart := Trim(StringReplace(LeftPart, 'move ', '', [rfReplaceAll,
-                        rfIgnoreCase]));
-            PasTyp := MapDelSafeParamTypeToPascal(TypPart);
-
-            Ids.Delimiter := ',';
-            Ids.StrictDelimiter := True;
-            Ids.DelimitedText := LeftPart;
-            For J := 0 To Ids.Count - 1 Do
+            Seg := Trim(CommaParts[J]);
+            If Seg = '' Then Continue;
+            If Accum <> '' Then Accum := Accum + ', ' + Seg
+            Else Accum := Seg;
+            If Pos(':', Seg) > 0 Then
               Begin
-                PName := Trim(Ids[J]);
-                If PName = '' Then Continue;
-                If PasParams <> '' Then PasParams := PasParams + '; ';
-                PasParams := PasParams + PName + ': ' + PasTyp;
-                If CallArgs <> '' Then CallArgs := CallArgs + ', ';
-                CallArgs := CallArgs + PName;
-                Inc(ParamCountOut);
+                EmitParamGroup(Accum);
+                Accum := '';
               End;
           End;
+        If Accum <> '' Then
+          EmitParamGroup(Accum);
       End;
   Finally
     Groups.Free;
+    CommaParts.Free;
     Ids.Free;
-End;
+  End;
 End;
 
 Procedure BuildDelSafeSourceAndWrappers(
@@ -9459,12 +9976,17 @@ Try
           Continue;
         End;
 
+      If (Pos('public function ', LowTrim) = 1) Or (Pos('public procedure ', LowTrim) = 1) Then
+        Begin
+          // Strip `public ` for interface/implementation compatibility while keeping routine exported
+          Line := StringReplace(Trimmed, 'public ', '', [rfIgnoreCase]);
+          Trimmed := Trim(Line);
+          LowTrim := LowerCase(Trimmed);
+        End;
+
       BodyBlock := BodyBlock + Line + #10;
 
-
-
-
-// Detect top-level routine headers inside raw script for interface forward decl + wrapper generation
+      // Detect top-level public/default routine headers inside raw script (ignore `private`)
       If (Pos('function ', LowTrim) = 1) Or (Pos('procedure ', LowTrim) = 1)
         Then
         Begin
@@ -10755,7 +11277,7 @@ End;
 Function RunSetupScript(Const LibName, Action: String): Boolean;
 
 Var 
-  LibPath, ScriptPath, ExecPath: string;
+  LibPath, ScriptPath, ExecPath, FpcExe, FpcVer, FpcSrc, FpcBin: string;
   ExitCode: Integer;
 Begin
   Result := False;
@@ -10767,18 +11289,21 @@ Begin
 
   WriteLn('Preparing setup script for "' + LibName + '"...');
 
-
+  If FindFPCExecutable(FpcExe, FpcVer, FpcSrc) Then
+    FpcBin := FpcExe
+  Else
+    FpcBin := 'fpc';
 
   {$IFDEF WINDOWS}
 
   ExecPath := LibPath + 'setup.exe';
-  ExitCode := ExecuteProcess('cmd', '/c fpc "' + ScriptPath + '" -o"' + ExecPath
-              + '" > nul');
+  ExitCode := ExecuteProcess('cmd', '/c ""' + FpcBin + '" "' + ScriptPath + '" -o"' + ExecPath
+              + '" > nul"');
 
   {$ELSE}
 
   ExecPath := LibPath + 'setup';
-  ExitCode := ExecuteProcess('/bin/sh', '-c "fpc -o''' + ExecPath + ''' ''' +
+  ExitCode := ExecuteProcess('/bin/sh', '-c "''' + FpcBin + ''' -o''' + ExecPath + ''' ''' +
               ScriptPath + '''"');
 
   {$ENDIF}
@@ -10960,6 +11485,56 @@ End;
 
 
 
+{ Returns True when a package, library, or tool name is a single safe directory segment without traversal. }
+Function IsSafePackageSegment(Const Seg: String): Boolean;
+
+Var
+  S: string;
+  k: Integer;
+Begin
+  S := Trim(Seg);
+  Result := False;
+  If (S = '') Or (S = '.') Or (S = '..') Then Exit;
+  If (Pos('..', S) > 0) Or (Pos('/', S) > 0) Or (Pos('\', S) > 0) Or (Pos(':', S) > 0) Then Exit;
+  For k := 1 To Length(S) Do
+    If Ord(S[k]) < 32 Then Exit;
+  Result := True;
+End;
+
+{ Validates all ZIP archive entries against Zip Slip path traversal before extraction. }
+Procedure ValidateZipEntriesSafe(UnZipper: TUnZipper; Const BaseDestDir: String);
+
+Var
+  i: Integer;
+  EntryName, NormEntry, BaseResolved, EntryResolved: string;
+Begin
+  BaseResolved := IncludeTrailingPathDelimiter(ExpandFileName(BaseDestDir));
+  For i := 0 To UnZipper.Entries.Count - 1 Do
+    Begin
+      EntryName := UnZipper.Entries[i].ArchiveFileName;
+      If (EntryName = '') Or (Pos(#0, EntryName) > 0) Or
+         (EntryName[1] = '/') Or (EntryName[1] = '\') Or (Pos(':', EntryName) > 0) Then
+        Begin
+          WriteLn('ERROR: Unsafe ZIP archive entry blocked (Zip Slip protection): ', EntryName);
+          Halt(1);
+        End;
+      NormEntry := StringReplace(EntryName, '\', '/', [rfReplaceAll]);
+      If (NormEntry = '..') Or (Copy(NormEntry, 1, 3) = '../') Or
+         (Pos('/../', NormEntry) > 0) Or (Copy(NormEntry, Length(NormEntry) - 2, 3) = '/..') Then
+        Begin
+          WriteLn('ERROR: Unsafe ZIP traversal entry blocked (Zip Slip protection): ', EntryName);
+          Halt(1);
+        End;
+      EntryResolved := ExpandFileName(BaseResolved + StringReplace(NormEntry, '/', DirectorySeparator, [rfReplaceAll]));
+      If (EntryResolved <> ExcludeTrailingPathDelimiter(BaseResolved)) And
+         (Pos(BaseResolved, EntryResolved) <> 1) Then
+        Begin
+          WriteLn('ERROR: ZIP entry escapes destination directory: ', EntryName);
+          Halt(1);
+        End;
+    End;
+End;
+
 { Extracts a ZIP archive, stripping redundant single-folder wrapper structures. }
 Procedure ExtractZipSmart(Const ZipFile, DestBaseDir, PkgName: String);
 
@@ -10974,6 +11549,7 @@ Begin
   Try
     UnZipper.FileName := ZipFile;
     UnZipper.Examine;
+    ValidateZipEntriesSafe(UnZipper, DestBaseDir);
     HasTopFolder := (UnZipper.Entries.Count > 0);
     TopFolder := '';
     For i := 0 To UnZipper.Entries.Count - 1 Do
@@ -11225,6 +11801,12 @@ Begin
   Else
     Begin
       DownloadURL := URL;
+      If (LowerCase(Copy(DownloadURL, 1, 8)) <> 'https://') And
+         (LowerCase(Copy(DownloadURL, 1, 7)) <> 'http://') Then
+        Begin
+          WriteLn('ERROR: Only http:// and https:// URLs or local .zip paths are supported by direct install.');
+          Halt(1);
+        End;
       ZipName := TargetBase + 'temp_download.zip';
       WriteLn('Downloading from: ', DownloadURL);
       Client := TFPHTTPClient.Create(Nil);
@@ -11250,6 +11832,7 @@ Try
   UnZipper.FileName := ZipName;
   UnZipper.OutputPath := TargetBase;
   UnZipper.Examine;
+  ValidateZipEntriesSafe(UnZipper, TargetBase);
   UnZipper.UnZipAllFiles;
 Finally
   UnZipper.Free;
@@ -12105,6 +12688,11 @@ Begin
   CanonicalName := LowerCase(Trim(LibName));
   If StartsText('@', CanonicalName) Then
     CanonicalName := Copy(CanonicalName, 2, Length(CanonicalName) - 1);
+  If Not IsSafePackageSegment(LibName) Then
+    Begin
+      WriteLn('Error: Unsafe library name "' + LibName + '". Path traversal is blocked.');
+      Halt(1);
+    End;
   CorePath := GetPackagesPath + CanonicalName;
   If DirectoryExists(CorePath) Or
      (CanonicalName = 'themes') Or (CanonicalName = 'icons') Or
@@ -16735,6 +17323,23 @@ Begin
       JsonPasList.Free;
       JsonDelsList.Free;
     End;
+
+    WriteLn('');
+    WriteLn('  [Configured Toolchain Overrides]');
+    PathVal := '';
+    CleanLine := '';
+    i := 0;
+    If GetConfiguredToolchainPath('fpc', PathVal, CleanLine) Then
+      Begin WriteLn('    - fpc      -> ' + PathVal + ' (' + CleanLine + ')'); Inc(i); End;
+    If GetConfiguredToolchainPath('lazarus', PathVal, CleanLine) Then
+      Begin WriteLn('    - lazarus  -> ' + PathVal + ' (' + CleanLine + ')'); Inc(i); End;
+    If GetConfiguredToolchainPath('delsafec', PathVal, CleanLine) Then
+      Begin WriteLn('    - delsafec -> ' + PathVal + ' (' + CleanLine + ')'); Inc(i); End;
+    If GetConfiguredToolchainPath('wasm32', PathVal, CleanLine) Then
+      Begin WriteLn('    - wasm32   -> ' + PathVal + ' (' + CleanLine + ')'); Inc(i); End;
+    If i = 0 Then
+      WriteLn('    (none)');
+    WriteLn('    (run "bv path toolchains" for full resolved paths & auto-detection)');
     WriteLn('');
 
   Finally
@@ -16966,17 +17571,274 @@ Begin
 End;
 End;
 
-{ Unit search path command dispatcher (bv path). }
+{ Resolves the effective path and source label for a toolchain key (override or auto-detected). }
+Function ResolveEffectiveToolchain(Const RawKey: String;
+                                   out EffectivePath, EffectiveSource: String): Boolean;
+Var
+  Key, VerStr, LazDir, LazBuild: string;
+Begin
+  EffectivePath := '';
+  EffectiveSource := '';
+  Result := False;
+  Key := NormalizeToolchainKey(RawKey);
+  If Key = 'fpc' Then
+    Result := FindFPCExecutable(EffectivePath, VerStr, EffectiveSource)
+  Else If Key = 'lazarus' Then
+    Begin
+      Result := FindLazarusInstallation(LazDir, LazBuild, EffectiveSource);
+      If Result Then EffectivePath := LazDir;
+    End
+  Else If Key = 'delsafec' Then
+    Result := FindDelsafecInfo(EffectivePath, VerStr, EffectiveSource)
+  Else If Key = 'wasm32' Then
+    Result := FindFPCWasm32Cross(EffectivePath, EffectiveSource);
+End;
+
+{ Displays all supported compiler/IDE toolchains, resolved paths, and active overrides (bv path toolchains). }
+Procedure CmdPathToolchains;
+Const
+  ToolKeys: Array[0..3] Of String = ('fpc', 'lazarus', 'delsafec', 'wasm32');
+  ToolEnvs: Array[0..3] Of String = (
+    'BLAISE_FPC_PATH / FPC_PATH',
+    'BLAISE_LAZARUS_PATH / LAZARUS_PATH',
+    'DELSAFEC_PATH / BLAISE_DELSAFEC_PATH',
+    'BLAISE_WASM32_COMPILER / FPC_WASM32_COMPILER'
+  );
+Var
+  I: Integer;
+  EffPath, EffSrc, CfgPath, CfgSrc, ProjRoot: string;
+  Found: Boolean;
+Begin
+  ProjRoot := FindBlaiseVueProjectRoot('');
+  WriteLn('');
+  WriteLn('  BlaiseVue Toolchain Paths');
+  WriteLn('  =========================');
+  WriteLn('  Precedence: env var -> blaisevue.json -> package.json -> ~/.blaisevue/toolchains.json -> auto-detect');
+  If ProjRoot <> '' Then
+    WriteLn('  Project file: ' + IncludeTrailingPathDelimiter(ProjRoot) + 'blaisevue.json');
+  WriteLn('  Global file:  ' + GetGlobalToolchainsFile);
+  WriteLn('');
+  For I := Low(ToolKeys) To High(ToolKeys) Do
+    Begin
+      Found := ResolveEffectiveToolchain(ToolKeys[I], EffPath, EffSrc);
+      If Found Then
+        WriteLn('  [v] ' + PadRight(ToolKeys[I], 10) + EffPath + '  (' + EffSrc + ')')
+      Else
+        WriteLn('  [!] ' + PadRight(ToolKeys[I], 10) + 'not found');
+      If GetConfiguredToolchainPath(ToolKeys[I], CfgPath, CfgSrc) And (Not Found) Then
+        WriteLn('      Configured (' + CfgSrc + '): ' + CfgPath + '  [INVALID PATH]');
+      WriteLn('      Env: ' + ToolEnvs[I]);
+    End;
+  WriteLn('');
+  WriteLn('  Note: Pas2JS and mORMot 2 are bundled and managed via "bv pas2js" and "bv mormot".');
+  WriteLn('');
+  WriteLn('  Commands:');
+  WriteLn('    bv path set <tool> <path> [--global]   Configure a custom toolchain path');
+  WriteLn('    bv path unset <tool> [--global]        Remove a configured override');
+  WriteLn('    bv path get <tool>                     Print resolved path for scripting');
+  WriteLn('');
+End;
+
+{ Configures a custom toolchain path in blaisevue.json or ~/.blaisevue/toolchains.json. }
+Procedure CmdPathToolchainSet(Const RawTool, RawPath: String; IsGlobal: Boolean);
+Var
+  Key, Resolved, TargetFile, ScopeLabel, CfgPath, CfgSrc: string;
+Begin
+  Key := NormalizeToolchainKey(RawTool);
+  If Key = '' Then
+    Begin
+      WriteLn('ERROR: Unknown toolchain "' + RawTool + '".');
+      WriteLn('Supported toolchains: fpc, lazarus, delsafec, wasm32');
+      WriteLn('Note: Pas2JS and mORMot 2 are bundled and managed via "bv pas2js" and "bv mormot".');
+      Halt(1);
+    End;
+
+  If Not ResolveToolchainCandidate(Key, RawPath, Resolved) Then
+    Begin
+      WriteLn('ERROR: Invalid path for toolchain "' + Key + '": ' + RawPath);
+      If Key = 'fpc' Then
+        WriteLn('       Expected fpc executable or an FPC/Lazarus root directory containing bin/*/fpc.');
+      If Key = 'lazarus' Then
+        WriteLn('       Expected lazarus/lazbuild executable or a Lazarus installation directory.');
+      If Key = 'delsafec' Then
+        WriteLn('       Expected delsafec executable or a DelSafe root directory containing bin/delsafec.');
+      If Key = 'wasm32' Then
+        WriteLn('       Expected ppcrosswasm32 executable or an FPCUPdeluxe/FPC directory containing ppcrosswasm32.');
+      Halt(1);
+    End;
+
+  If IsGlobal Then
+    Begin
+      TargetFile := GetGlobalToolchainsFile;
+      ScopeLabel := 'global (~/.blaisevue/toolchains.json)';
+    End
+  Else
+    Begin
+      TargetFile := IncludeTrailingPathDelimiter(RequireBlaiseVueProject('bv path set')) + 'blaisevue.json';
+      ScopeLabel := 'project (blaisevue.json)';
+    End;
+
+  If Not WriteToolchainJsonValue(TargetFile, Key, Resolved) Then
+    Halt(1);
+
+  WriteLn('');
+  WriteLn('  [+] Toolchain configured: ' + Key);
+  WriteLn('      Path:   ' + Resolved);
+  WriteLn('      Scope:  ' + ScopeLabel);
+  WriteLn('      File:   ' + TargetFile);
+  If GetConfiguredToolchainPath(Key, CfgPath, CfgSrc) And StartsText('env ', CfgSrc) Then
+    WriteLn('  [!] Note: ' + CfgSrc + ' is currently set and takes higher precedence.');
+  WriteLn('');
+End;
+
+{ Removes a configured toolchain override from blaisevue.json or ~/.blaisevue/toolchains.json. }
+Procedure CmdPathToolchainUnset(Const RawTool: String; IsGlobal: Boolean);
+Var
+  Key, TargetFile, ScopeLabel: string;
+Begin
+  Key := NormalizeToolchainKey(RawTool);
+  If Key = '' Then
+    Begin
+      WriteLn('ERROR: Unknown toolchain "' + RawTool + '".');
+      WriteLn('Supported toolchains: fpc, lazarus, delsafec, wasm32');
+      WriteLn('Note: Pas2JS and mORMot 2 are bundled and managed via "bv pas2js" and "bv mormot".');
+      Halt(1);
+    End;
+
+  If IsGlobal Then
+    Begin
+      TargetFile := GetGlobalToolchainsFile;
+      ScopeLabel := 'global (~/.blaisevue/toolchains.json)';
+    End
+  Else
+    Begin
+      TargetFile := IncludeTrailingPathDelimiter(RequireBlaiseVueProject('bv path unset')) + 'blaisevue.json';
+      ScopeLabel := 'project (blaisevue.json)';
+    End;
+
+  If Not FileExists(TargetFile) Then
+    Begin
+      WriteLn('Notice: No toolchain override file found at ' + TargetFile);
+      Exit;
+    End;
+
+  If Not WriteToolchainJsonValue(TargetFile, Key, '') Then
+    Halt(1);
+
+  WriteLn('');
+  WriteLn('  [-] Toolchain override removed: ' + Key);
+  WriteLn('      Scope:  ' + ScopeLabel);
+  WriteLn('      File:   ' + TargetFile);
+  WriteLn('');
+End;
+
+{ Prints the resolved path of a single toolchain for scripting (bv path get <tool>). }
+Procedure CmdPathToolchainGet(Const RawTool: String);
+Var
+  Key, EffPath, EffSrc: string;
+Begin
+  Key := NormalizeToolchainKey(RawTool);
+  If Key = '' Then
+    Begin
+      WriteLn('ERROR: Unknown toolchain "' + RawTool + '".');
+      WriteLn('Supported toolchains: fpc, lazarus, delsafec, wasm32');
+      WriteLn('Note: Pas2JS and mORMot 2 are bundled and managed via "bv pas2js" and "bv mormot".');
+      Halt(1);
+    End;
+
+  If ResolveEffectiveToolchain(Key, EffPath, EffSrc) Then
+    WriteLn(EffPath)
+  Else
+    Begin
+      WriteLn('ERROR: Toolchain "' + Key + '" not found.');
+      Halt(1);
+    End;
+End;
+
+{ Unit search path & toolchain configuration command dispatcher (bv path). }
 Procedure CmdPath;
 
 Var 
-  SubCmd, TargetArg: string;
+  SubCmd, TargetArg, ArgVal, P: string;
+  PosArgs: TStringList;
+  IsGlobal: Boolean;
+  I: Integer;
 Begin
-  RequireBlaiseVueProject('bv path');
   SubCmd := '';
   TargetArg := '';
   If ParamCount >= 2 Then SubCmd := LowerCase(ParamStr(2));
   If ParamCount >= 3 Then TargetArg := ParamStr(3);
+
+  If (SubCmd = 'toolchains') Or (SubCmd = 'tools') Or (SubCmd = 'compilers') Then
+    Begin
+      CmdPathToolchains;
+      Exit;
+    End;
+
+  If (SubCmd = 'get') Or (SubCmd = 'which') Then
+    Begin
+      If TargetArg = '' Then
+        Begin
+          WriteLn('Usage: bv path get <fpc|lazarus|delsafec|wasm32>');
+          Halt(1);
+        End;
+      CmdPathToolchainGet(TargetArg);
+      Exit;
+    End;
+
+  If (SubCmd = 'set') Then
+    Begin
+      IsGlobal := False;
+      PosArgs := TStringList.Create;
+      Try
+        For I := 3 To ParamCount Do
+          Begin
+            P := ParamStr(I);
+            If (LowerCase(P) = '--global') Or (LowerCase(P) = '-g') Then
+              IsGlobal := True
+            Else
+              PosArgs.Add(P);
+          End;
+        If PosArgs.Count < 2 Then
+          Begin
+            WriteLn('Usage: bv path set <fpc|lazarus|delsafec|wasm32> <path> [--global|-g]');
+            Halt(1);
+          End;
+        ArgVal := PosArgs[1];
+        CmdPathToolchainSet(PosArgs[0], ArgVal, IsGlobal);
+      Finally
+        PosArgs.Free;
+      End;
+      Exit;
+    End;
+
+  If (SubCmd = 'unset') Or (SubCmd = 'reset') Or (SubCmd = 'clear') Then
+    Begin
+      IsGlobal := False;
+      PosArgs := TStringList.Create;
+      Try
+        For I := 3 To ParamCount Do
+          Begin
+            P := ParamStr(I);
+            If (LowerCase(P) = '--global') Or (LowerCase(P) = '-g') Then
+              IsGlobal := True
+            Else
+              PosArgs.Add(P);
+          End;
+        If PosArgs.Count < 1 Then
+          Begin
+            WriteLn('Usage: bv path unset <fpc|lazarus|delsafec|wasm32> [--global|-g]');
+            Halt(1);
+          End;
+        CmdPathToolchainUnset(PosArgs[0], IsGlobal);
+      Finally
+        PosArgs.Free;
+      End;
+      Exit;
+    End;
+
+  RequireBlaiseVueProject('bv path');
+
   If (SubCmd = '') Or (SubCmd = 'list') Or (SubCmd = 'ls') Or (SubCmd = 'show')
     Then
     Begin
@@ -17016,9 +17878,7 @@ Begin
 
   WriteLn('Unknown path subcommand: "' + SubCmd + '".');
   WriteLn(
-
-
-       'Usage: bv path [list|add <folder|pas2js:pkg>|remove <target>|available]'
+    'Usage: bv path [list|add <dir|pas2js:pkg>|remove <target>|available|toolchains|set <tool> <path> [--global]|unset <tool> [--global]|get <tool>]'
   );
   Halt(1);
 End;
@@ -21134,7 +21994,7 @@ Procedure CmdEdge(Const SubCmd: String; Const Arg1: String; Const Arg2: String);
 Var
   EdgeDir, EdgeDistDir, EdgeBuildDir, ManifestPath, RuntimePasPath, ServerPasPath: String;
   WasmOut, NativeOut, EdgeName, Provider, PortStr, CrossExe, CrossSrc, FpcExe, FpcVer, FpcSrc: String;
-  CurA, OptFlag, ConfigPath, DeployCmd, TargetLabel, OutText: String;
+  CurA, OptFlag, WasmTargetFlag, TargetProbeOut, ConfigPath, DeployCmd, TargetLabel, OutText: String;
   IsRelease, StrictWasm, ForceNative, DryRun, ForceYes, HasCross: Boolean;
   i, RC, SizeBytes: Integer;
   EdgeRuntimeSrc, EdgeServerSrc, JsonOut, NodeExe: String;
@@ -21613,9 +22473,19 @@ Begin
       WriteLn('=== BlaiseVue v' + GetCliVersion + ' BlaiseEdge Compiler ===');
       If HasCross Then
         Begin
-          OptFlag := IfThen(IsRelease, '-O3', '-O1');
-          WriteLn('  [1/2] Compiling wasm32-wasi via ', CrossExe, ' ...');
-          RC := ExecuteProcess(CrossExe, ['-Twasi', OptFlag, '-XX', '-CX', '-Xs',
+          OptFlag := IfThen(IsRelease, '-O2', '-O1');
+          WasmTargetFlag := '-Twasip1';
+          TargetProbeOut := '';
+          If ExecCmdCapture('"' + CrossExe + '" -iTO', TargetProbeOut) Then
+            Begin
+              TargetProbeOut := LowerCase(Trim(TargetProbeOut));
+              If Pos('wasip1', TargetProbeOut) > 0 Then
+                WasmTargetFlag := '-Twasip1'
+              Else If Pos('wasi', TargetProbeOut) > 0 Then
+                     WasmTargetFlag := '-Twasi';
+            End;
+          WriteLn('  [1/2] Compiling wasm32-wasi (', WasmTargetFlag, ') via ', CrossExe, ' ...');
+          RC := ExecuteProcess(CrossExe, [WasmTargetFlag, OptFlag,
                   '-Fu' + EdgeDir, '-FE' + EdgeDistDir, '-FU' + EdgeBuildDir,
                   '-o' + WasmOut, ServerPasPath]);
           If (RC <> 0) Or (Not FileExists(WasmOut)) Then
@@ -21955,6 +22825,173 @@ Begin
   If RC <> 0 Then Halt(RC);
 End;
 
+{ Audits any BlaiseVue application's frontend, backend (mORMot 2 / Zephyr), dist/, and dependencies (bv test security). }
+Procedure CmdTestSecurity(Const InitTemplate: Boolean = False;
+                          Const StrictMode: Boolean = False;
+                          Const NoCache: Boolean = False);
+
+Var
+  CurDir, SecTestDir, TemplatePath, AuditScript, SdkDir, Flags, ExecCmd: string;
+  SecPasList, SecDelsList: TStringList;
+  IsSdkRoot: Boolean;
+  RC: Integer;
+Begin
+  CurDir := GetCurrentDir;
+  SdkDir := ExcludeTrailingPathDelimiter(GetSDKPath);
+  IsSdkRoot := FileExists(CurDir + DirectorySeparator + 'bin' +
+                          DirectorySeparator + 'bv.pas') And
+               DirectoryExists(CurDir + DirectorySeparator + 'tests' +
+                               DirectorySeparator + 'security');
+
+  WriteLn('=== BlaiseVue v' + GetCliVersion + ' Application Security Audit ===');
+
+  If IsSdkRoot Then
+    Begin
+      If InitTemplate Then
+        WriteLn('  [INFO] Already inside BlaiseVue SDK repo (tests/security already exists).');
+      CmdTestSDK('security', '', NoCache);
+      Exit;
+    End;
+
+  If InitTemplate Then
+    Begin
+      SecTestDir := CurDir + DirectorySeparator + 'tests' +
+                    DirectorySeparator + 'security' + DirectorySeparator;
+      ForceDir(SecTestDir);
+      TemplatePath := SecTestDir + 'app_security.test.pas';
+      If FileExists(TemplatePath) Then
+        WriteLn('  [OK] Existing security spec kept: tests/security/app_security.test.pas')
+      Else
+        Begin
+          WriteStringToFile(TemplatePath,
+            'program app_security_test;' + LineEnding +
+            LineEnding +
+            '{$mode objfpc}' + LineEnding +
+            LineEnding +
+            'uses' + LineEnding +
+            '  JS, Web, SysUtils,' + LineEnding +
+            '  BVTestUtils, BVReactivity, BVCompiler, BVRouting;' + LineEnding +
+            LineEnding +
+            'begin' + LineEnding +
+            '  Describe(''Application Security Baseline'', procedure' + LineEnding +
+            '    begin' + LineEnding +
+            '      It(''escapes interpolated XSS payloads as inert text'', procedure' + LineEnding +
+            '        var' + LineEnding +
+            '          ScriptCount, ImgCount: Integer;' + LineEnding +
+            '          RenderedText: string;' + LineEnding +
+            '        begin' + LineEnding +
+            '          asm' + LineEnding +
+            '            var host = document.createElement(''div'');' + LineEnding +
+            '            host.innerHTML = ''<p id="sec-out">{{ untrusted }}</p>'';' + LineEnding +
+            '            var pData = window.__BV_CORE__.defineReactive({' + LineEnding +
+            '              untrusted: ''<script>window.__bvSecXss=1;</script><img src=x onerror="window.__bvSecXss=1">''' + LineEnding +
+            '            });' + LineEnding +
+            '            var ctx = {' + LineEnding +
+            '              FData: pData,' + LineEnding +
+            '              Evaluate: function(e) { return window.__BV_CORE__.fastEval(this.FData, e); },' + LineEnding +
+            '              SetValue: function(k, v) { window.__BV_CORE__.setDeepValue(this.FData, k, v); }' + LineEnding +
+            '            };' + LineEnding +
+            '            window.__BV_CORE__.compile(host, ctx, {});' + LineEnding +
+            '            ScriptCount = host.querySelectorAll(''script'').length;' + LineEnding +
+            '            ImgCount = host.querySelectorAll(''img'').length;' + LineEnding +
+            '            RenderedText = String(host.querySelector(''#sec-out'').textContent || '''');' + LineEnding +
+            '          end;' + LineEnding +
+            '          Expect(ScriptCount).ToBe(0);' + LineEnding +
+            '          Expect(ImgCount).ToBe(0);' + LineEnding +
+            '          Expect(RenderedText).ToContain(''<script>'');' + LineEnding +
+            '        end);' + LineEnding +
+            LineEnding +
+            '      It(''blocks prototype pollution, eval and Function inside bv.fastEval'', procedure' + LineEnding +
+            '        var' + LineEnding +
+            '          Blocked: Boolean;' + LineEnding +
+            '        begin' + LineEnding +
+            '          asm' + LineEnding +
+            '            var bv = window.__BV_CORE__;' + LineEnding +
+            '            var s = { user: { name: ''ok'' } };' + LineEnding +
+            '            Blocked = (bv.fastEval(s, ''eval("1+1")'') === undefined) &&' + LineEnding +
+            '                      (bv.fastEval(s, ''Function("return 1")()'') === undefined) &&' + LineEnding +
+            '                      (bv.fastEval(s, ''user["__proto__"]'') === undefined) &&' + LineEnding +
+            '                      (bv.fastEval(s, ''user.constructor'') === undefined);' + LineEnding +
+            '          end;' + LineEnding +
+            '          Expect(Blocked).ToBe(True);' + LineEnding +
+            '        end);' + LineEnding +
+            LineEnding +
+            '      It(''sanitizes dangerous javascript:/data: URLs in template href bindings'', procedure' + LineEnding +
+            '        var' + LineEnding +
+            '          HrefOut: string;' + LineEnding +
+            '        begin' + LineEnding +
+            '          asm' + LineEnding +
+            '            var host = document.createElement(''div'');' + LineEnding +
+            '            host.innerHTML = ''<a id="sec-link" :href="linkUrl">link</a>'';' + LineEnding +
+            '            var pData = window.__BV_CORE__.defineReactive({ linkUrl: ''javascript:alert(1)'' });' + LineEnding +
+            '            var ctx = {' + LineEnding +
+            '              FData: pData,' + LineEnding +
+            '              Evaluate: function(e) { return window.__BV_CORE__.fastEval(this.FData, e); },' + LineEnding +
+            '              SetValue: function(k, v) { window.__BV_CORE__.setDeepValue(this.FData, k, v); }' + LineEnding +
+            '            };' + LineEnding +
+            '            window.__BV_CORE__.compile(host, ctx, {});' + LineEnding +
+            '            HrefOut = String(host.querySelector(''#sec-link'').getAttribute(''href'') || '''');' + LineEnding +
+            '          end;' + LineEnding +
+            '          Expect(HrefOut).ToBe(''about:blank'');' + LineEnding +
+            '        end);' + LineEnding +
+            '    end);' + LineEnding +
+            'end.' + LineEnding
+          );
+          WriteLn('  [OK] Created security spec template: tests/security/app_security.test.pas');
+        End;
+    End;
+
+  SecTestDir := CurDir + DirectorySeparator + 'tests' +
+                DirectorySeparator + 'security' + DirectorySeparator;
+  If DirectoryExists(SecTestDir) Then
+    Begin
+      SecPasList := TStringList.Create;
+      SecDelsList := TStringList.Create;
+      Try
+        ScanDirForTests(SecTestDir, SecPasList);
+        ScanDirForDelsTests(SecTestDir, SecDelsList);
+        If (SecPasList.Count > 0) Or (SecDelsList.Count > 0) Then
+          Begin
+            WriteLn('[Phase 1/2] Running project security test specs (tests/security/)...');
+            CmdTest('security', NoCache);
+          End
+        Else
+          WriteLn('[Phase 1/2] No .test.pas/.test.dels in tests/security/ (run `bv test security --init` to scaffold).');
+      Finally
+        SecPasList.Free;
+        SecDelsList.Free;
+      End;
+    End
+  Else
+    WriteLn('[Phase 1/2] No tests/security/ folder yet (run `bv test security --init` to scaffold frontend XSS/sandbox specs).');
+
+  WriteLn('');
+  WriteLn('[Phase 2/2] Running project security audit (SAST, dependencies & live probes)...');
+  If Not HasCommand('node') Then
+    Begin
+      PrintNodeRequiredError('run project security audit');
+      Halt(1);
+    End;
+
+  AuditScript := GetSDKPath + 'bin' + DirectorySeparator + 'security-audit.js';
+  If Not FileExists(AuditScript) Then
+    Begin
+      WriteLn('Error: Security audit helper not found at: ', AuditScript);
+      Halt(1);
+    End;
+
+  Flags := '';
+  If StrictMode Then Flags := ' --strict';
+  {$IFDEF WINDOWS}
+  ExecCmd := '/c node "' + AuditScript + '" --project="' + CurDir + '" --sdk="' + SdkDir + '"' + Flags;
+  RC := ExecuteProcess('cmd', ExecCmd);
+  {$ELSE}
+  ExecCmd := '-c "node ''' + AuditScript + ''' --project=''' + CurDir + ''' --sdk=''' + SdkDir + '''' + Flags + '"';
+  RC := ExecuteProcess('/bin/sh', ExecCmd);
+  {$ENDIF}
+  If RC <> 0 Then Halt(RC);
+End;
+
 // =====================================================================
 //  ENVIRONMENT UTILITIES & FRAMEWORK DIAGNOSTICS (bv doctor)
 // =====================================================================
@@ -22001,11 +23038,19 @@ End;
 
 Function FindFPCWasm32Cross(out CrossExe, SourceDesc: String): Boolean;
 Var
-  FpcExe, FpcVer, FpcSrc, BaseBin, Cand, OutStr: String;
+  FpcExe, FpcVer, FpcSrc, BaseBin, Cand, OutStr, CfgPath, CfgSrc, Resolved: String;
 Begin
   CrossExe := '';
   SourceDesc := '';
   Result := False;
+
+  If GetConfiguredToolchainPath('wasm32', CfgPath, CfgSrc) And
+     ResolveToolchainCandidate('wasm32', CfgPath, Resolved) Then
+    Begin
+      CrossExe := Resolved;
+      SourceDesc := CfgSrc;
+      Exit(True);
+    End;
 
   Cand := ResolveExecutableInPath('ppcrosswasm32');
   If (Cand <> '') And ExecCmdCapture('"' + Cand + '" -iV', OutStr) And
@@ -22041,6 +23086,20 @@ Begin
       SourceDesc := 'fpcupdeluxe';
       Exit(True);
     End;
+  Cand := 'C:\FPC_wasm32\fpc\bin\x86_64-win64\ppcrosswasm32.exe';
+  If FileExists(Cand) Then
+    Begin
+      CrossExe := Cand;
+      SourceDesc := 'FPC_wasm32';
+      Exit(True);
+    End;
+  Cand := 'C:\FPC_Trunk_wasm32\fpc\bin\x86_64-win64\ppcrosswasm32.exe';
+  If FileExists(Cand) Then
+    Begin
+      CrossExe := Cand;
+      SourceDesc := 'FPC_Trunk_wasm32';
+      Exit(True);
+    End;
   {$ELSE}
   Cand := '/usr/local/bin/ppcrosswasm32';
   If FileExists(Cand) Then Begin CrossExe := Cand; SourceDesc := '/usr/local/bin'; Exit(True); End;
@@ -22054,12 +23113,25 @@ End;
 Function FindFPCExecutable(out FpcExe, FpcVer, SourceDesc: String): Boolean;
 
 Var 
-  OutStr, Cand: string;
+  OutStr, Cand, CfgPath, CfgSrc, Resolved: string;
 Begin
   FpcExe := '';
   FpcVer := '';
   SourceDesc := '';
   Result := False;
+
+  // 0. Configured toolchain override (env var -> blaisevue.json -> package.json -> ~/.blaisevue/toolchains.json)
+  If GetConfiguredToolchainPath('fpc', CfgPath, CfgSrc) And
+     ResolveToolchainCandidate('fpc', CfgPath, Resolved) Then
+    Begin
+      FpcExe := Resolved;
+      If ExecCmdCapture('"' + Resolved + '" -iV', OutStr) And
+         (OutStr <> '') And (Pos('Error', OutStr) = 0) Then
+        FpcVer := Trim(OutStr);
+      SourceDesc := CfgSrc;
+      Result := True;
+      Exit;
+    End;
 
   // 1. Try system PATH with full resolved binary path
   Cand := ResolveExecutableInPath('fpc');
@@ -23456,6 +24528,11 @@ Begin
   If FileExists(RawArg) And (LowerCase(ExtractFileExt(RawArg)) = '.zip') Then
     Begin
       ToolName := ChangeFileExt(ExtractFileName(RawArg), '');
+      If Not IsSafePackageSegment(ToolName) Then
+        Begin
+          WriteLn('Error: Unsafe archive tool name "' + ToolName + '".');
+          Halt(1);
+        End;
       DestDir := GetGlobalToolsPath + ToolName;
       WriteLn('Installing tool from local archive: ' + RawArg + ' ...');
       If DirectoryExists(DestDir) Then DeleteDir(DestDir);
@@ -23465,6 +24542,11 @@ Begin
         Begin
           If (ToolRecord.Name <> '') And (ToolRecord.Name <> ToolName) Then
             Begin
+              If Not IsSafePackageSegment(ToolRecord.Name) Then
+                Begin
+                  WriteLn('Error: Tool manifest declares unsafe name "' + ToolRecord.Name + '".');
+                  Halt(1);
+                End;
               NewDestDir := GetGlobalToolsPath + ToolRecord.Name;
               If DirectoryExists(NewDestDir) Then DeleteDir(NewDestDir);
               RenameFile(DestDir, NewDestDir);
@@ -23488,7 +24570,7 @@ Begin
   If StartsText('http://', RawArg) Or StartsText('https://', RawArg) Then
     Begin
       ToolName := ChangeFileExt(ExtractFileName(RawArg), '');
-      If ToolName = '' Then ToolName := 'custom-tool';
+      If (ToolName = '') Or (Not IsSafePackageSegment(ToolName)) Then ToolName := 'custom-tool';
       TempZip := GetUserBlaiseVueDir + DirectorySeparator + 'cache' +
                  DirectorySeparator + ToolName + '.zip';
       ForceDir(ExtractFileDir(TempZip));
@@ -23517,6 +24599,11 @@ If LoadToolFromDir(DestDir, True, ToolRecord) Then
   Begin
     If (ToolRecord.Name <> '') And (ToolRecord.Name <> ToolName) Then
       Begin
+        If Not IsSafePackageSegment(ToolRecord.Name) Then
+          Begin
+            WriteLn('Error: Tool manifest declares unsafe name "' + ToolRecord.Name + '".');
+            Halt(1);
+          End;
         NewDestDir := GetGlobalToolsPath + ToolRecord.Name;
         If DirectoryExists(NewDestDir) Then DeleteDir(NewDestDir);
         RenameFile(DestDir, NewDestDir);
@@ -26813,7 +27900,7 @@ Function BuildSingleTarget(Const ATarget: String; ARelease: Boolean): Boolean;
 Var 
   TBin, TUnits: string;
   TExt, TExe: string;
-  FpcCmd: string;
+  FpcCmd, FpcExe, FpcVer, FpcSrc: string;
   IsNative: Boolean;
 Begin
   Result := False;
@@ -26835,7 +27922,10 @@ Begin
     WriteLn('  [+] Compiling ' + FoundLpr + ' in DEBUG mode for ' + ATarget +
             ' (Console Window Active for Diagnostics)...');
 
-  FpcCmd := 'fpc ';
+  If FindFPCExecutable(FpcExe, FpcVer, FpcSrc) Then
+    FpcCmd := '"' + FpcExe + '" '
+  Else
+    FpcCmd := 'fpc ';
   If ARelease Then
     Begin
       FpcCmd := FpcCmd + '-O3 -Xs -dRELEASE ';
@@ -29965,6 +31055,15 @@ Begin
 
             #13#10 +
 
+            'function CrudEscapeJsonStr(const S: RawUtf8): RawUtf8;' + #13#10 +
+            'begin' + #13#10 +
+            '  Result := StringReplace(S, ' + Q + '\' + Q + ', ' + Q + '\\' + Q + ', [rfReplaceAll]);' + #13#10 +
+            '  Result := StringReplace(Result, ' + Q + '"' + Q + ', ' + Q + '\"' + Q + ', [rfReplaceAll]);' + #13#10 +
+            '  Result := StringReplace(Result, #13, ' + Q + '\r' + Q + ', [rfReplaceAll]);' + #13#10 +
+            '  Result := StringReplace(Result, #10, ' + Q + '\n' + Q + ', [rfReplaceAll]);' + #13#10 +
+            '  Result := StringReplace(Result, #9, ' + Q + '\t' + Q + ', [rfReplaceAll]);' + #13#10 +
+            'end;' + #13#10 +
+            #13#10 +
             'function TCrud' + ModelName + 'Service.ItemToJson(const AItem: T' +
             ModelName + '): RawUtf8;' + #13#10 +
 
@@ -29987,11 +31086,8 @@ Begin
 
                                       '  Result := Result + ' + Q + ',"' +
                                       Fields[i].Name + '":"' + Q +
-                                      ' + StringReplace(StringReplace(AItem.' +
-                                      Fields[i].PascalName + ', ' + Q + '\' + Q
-                                      + ', ' + Q + '\\' + Q +
-                                      ', [rfReplaceAll]), ' + Q + '"' + Q + ', '
-                                      + Q + '\"' + Q + ', [rfReplaceAll]) + ' +
+                                      ' + CrudEscapeJsonStr(AItem.' +
+                                      Fields[i].PascalName + ') + ' +
                                       Q + '"' + Q + ';' + #13#10;
 
         cfkInteger:
@@ -30051,8 +31147,8 @@ Begin
                              '      ' + Q + ',"' + LowerCase(ModelName) + 'Id":'
                              + Q + ' + IntToStr(AItem.' + Fields[i].PascalName +
                              '[iChild].' + ModelName + 'ID) +' + #13#10 +
-                             '      ' + Q + ',"description":"' + Q + ' + AItem.'
-                             + Fields[i].PascalName + '[iChild].Description + '
+                             '      ' + Q + ',"description":"' + Q + ' + CrudEscapeJsonStr(AItem.'
+                             + Fields[i].PascalName + '[iChild].Description) + '
                              + Q + '"' + Q + ' +' + #13#10 +
                              '      ' + Q + ',"quantity":' + Q +
                              ' + IntToStr(AItem.' + Fields[i].PascalName +
@@ -32059,7 +33155,7 @@ End;
 
 
 { Registers REST endpoints and ORM collections in the mORMot 2 server application. }
-Procedure UpdateServerApp(Const ServerAppFile, ModelName, PluralName: String);
+Procedure UpdateServerApp(Const ServerAppFile, ModelName, PluralName: String; Const ProtectedMode: Boolean = False);
 
 Var 
   Content: string;
@@ -32128,20 +33224,28 @@ Begin
 
   // 5. In DoRequest: handle REST routing
 
-  If Pos('FCrud' + ModelName + '.HandleRequest', Content) = 0 Then
+  PosMarker := Pos('function TBlaiseServerApp.DoRequest', Content);
+  // Check both static file marker styles (pre-SSR '// 5.' and post-SSR '// 6.')
+  PosMarker := Pos('// 5. Static File Server', Content);
+  If PosMarker = 0 Then
+    PosMarker := Pos('// 6. Static File Server', Content);
+  If PosMarker = 0 Then
+    PosMarker := Pos('// 5. Node-Free Dynamic Server-Side Rendering', Content);
+  If (Pos('FCrud' + ModelName + '.HandleRequest', Content) = 0) And (PosMarker > 0) Then
     Begin
-      PosMarker := Pos('// 5. Static File Server', Content);
-      If PosMarker > 0 Then
-        Begin
-          Insert('  // ' + ModelName + ' CRUD REST API: /api/' + PluralLower + #13#10 +
-
-                 '  if FCrud' + ModelName +
-                 '.HandleRequest(Ctxt, CleanUrl, Result) then' + #13#10 +
-
-                 '    Exit;' + #13#10#13#10,
-
-                 Content, PosMarker);
-        End;
+      If ProtectedMode Then
+        Insert('  // ' + ModelName + ' CRUD REST API: /api/' + PluralLower + ' (Protected by JWT Auth)' + #13#10 +
+               '  if (CleanUrl = ''/api/' + PluralLower + ''') or (Copy(CleanUrl, 1, Length(''/api/' + PluralLower + '/'')) = ''/api/' + PluralLower + '/'') then' + #13#10 +
+               '  begin' + #13#10 +
+               '    if not FAuthService.RequireAuth(Ctxt, Result) then Exit;' + #13#10 +
+               '    if FCrud' + ModelName + '.HandleRequest(Ctxt, CleanUrl, Result) then Exit;' + #13#10 +
+               '  end;' + #13#10#13#10,
+               Content, PosMarker)
+      Else
+        Insert('  // ' + ModelName + ' CRUD REST API: /api/' + PluralLower + #13#10 +
+               '  if FCrud' + ModelName + '.HandleRequest(Ctxt, CleanUrl, Result) then' + #13#10 +
+               '    Exit;' + #13#10#13#10,
+               Content, PosMarker);
     End;
 
   WriteStringToFile(ServerAppFile, Content);
@@ -32227,7 +33331,8 @@ Var
   Fields: TCrudFieldArray;
   FieldCount: Integer;
   i: Integer;
-  Spec: string;
+  Spec, AuthServiceFile: string;
+  ProtectedMode: Boolean;
 Begin
   If (ParamCount < 3) Or (Trim(ParamStr(3)) = '') Or (ParamStr(3) = '--help') Or
      (ParamStr(3) = '-h') Then
@@ -32236,7 +33341,7 @@ Begin
       WriteLn('  BlaiseVue Full-Stack CRUD & ORM Generator (bv mormot crud)');
       WriteLn('  ==========================================================');
       WriteLn('  Usage:');
-      WriteLn('    bv mormot crud <ModelName> [field:type...]');
+      WriteLn('    bv mormot crud <ModelName> [field:type...] [--protected]');
       WriteLn('');
       WriteLn('  Arguments:');
       WriteLn(
@@ -32310,6 +33415,7 @@ Begin
 
   ModelName := CapitalizeWord(Trim(ParamStr(3)));
   PluralName := Pluralize(ModelName);
+  ProtectedMode := False;
 
   // Parse field definitions
 
@@ -32319,6 +33425,11 @@ Begin
     Begin
       Spec := Trim(ParamStr(i));
       If Spec = '' Then Continue;
+      If LowerCase(Spec) = '--protected' Then
+        Begin
+          ProtectedMode := True;
+          Continue;
+        End;
       If (Copy(Spec, 1, 2) = '--') Or (Copy(Spec, 1, 1) = '-') Then Continue;
 
       // Skip if field is id (id is always primary key)
@@ -32416,7 +33527,19 @@ Begin
 
   WriteLn('[4/5] Wiring Crud' + ModelName +
           ' endpoints and WebSockets into server/ServerApp.pas...');
-  UpdateServerApp(ServerAppFile, ModelName, PluralName);
+  If ProtectedMode Then
+    Begin
+      AuthServiceFile := ServerDir + DirectorySeparator + 'AuthService.pas';
+      If Not FileExists(AuthServiceFile) Then
+        Begin
+          UpdateServerModelsForAuth(ModelsFile);
+          WriteStringToFile(AuthServiceFile, GenerateAuthServicePascalUnit);
+          WriteLn('  [+] Auto-scaffolded server/AuthService.pas (--protected)');
+        End;
+      UpdateServerAppForAuth(ServerAppFile);
+      WriteLn('  [+] JWT Bearer guard enforced on /api/' + LowerCase(PluralName));
+    End;
+  UpdateServerApp(ServerAppFile, ModelName, PluralName, ProtectedMode);
 
   // 5. Generate <ModelName>View.bv & Update app.bv
 
@@ -32594,6 +33717,10 @@ Begin
 
             '    function HashPassword(const APassword: RawUtf8): RawUtf8;' + #13#10 +
 
+            '    function VerifyPassword(const APassword, AStoredHash: RawUtf8): Boolean;' + #13#10 +
+
+            '    function ExtractBearerFromContext(Ctxt: THttpServerRequestAbstract): RawUtf8;' + #13#10 +
+
             '  public' + #13#10 +
 
 
@@ -32611,6 +33738,8 @@ Begin
 
 '    function ValidateToken(const AToken: RawUtf8; out AUser: TAuthUser): Boolean;'
             + #13#10 +
+
+            '    function RequireAuth(Ctxt: THttpServerRequestAbstract; out HttpResult: cardinal): Boolean;' + #13#10 +
 
 
 
@@ -32672,7 +33801,15 @@ Begin
 
             '  else' + #13#10 +
 
+            '  begin' + #13#10 +
+
             '    FSecretKey := ASecretKey;' + #13#10 +
+
+            '    if ASecretKey = ''blaisevue_jwt_super_secret_key_2026'' then' + #13#10 +
+
+            '      WriteLn(''[SECURITY WARNING] BLAISE_JWT_SECRET env var is unset; using development default JWT key. Configure BLAISE_JWT_SECRET for production!'');' + #13#10 +
+
+            '  end;' + #13#10 +
 
             '  FNextId := 1;' + #13#10 +
 
@@ -32816,9 +33953,19 @@ Begin
         'function TAuthService.HashPassword(const APassword: RawUtf8): RawUtf8;'
             + #13#10 +
 
+            'var' + #13#10 +
+
+            '  SaltBin: RawByteString;' + #13#10 +
+
+            '  Digest: TSha256Digest;' + #13#10 +
+
             'begin' + #13#10 +
 
-            '  Result := Sha256(''bv_salt_2026_'' + APassword);' + #13#10 +
+            '  SaltBin := TAesPrng.Fill(16);' + #13#10 +
+
+            '  Pbkdf2HmacSha256(APassword, SaltBin, 10000, Digest);' + #13#10 +
+
+            '  Result := ''pbkdf2_sha256$10000$'' + BinToBase64uri(SaltBin) + ''$'' + BinToBase64uri(Digest);' + #13#10 +
 
             'end;' + #13#10 +
 
@@ -32861,6 +34008,130 @@ Begin
             '    Diff := Diff or (Ord(A[i]) xor Ord(B[i]));' + #13#10 +
 
             '  Result := (Diff = 0);' + #13#10 +
+
+            'end;' + #13#10 +
+
+            '' + #13#10 +
+
+            'function TAuthService.VerifyPassword(const APassword, AStoredHash: RawUtf8): Boolean;' + #13#10 +
+
+            'var' + #13#10 +
+
+            '  p1, p2, p3, Rounds: Integer;' + #13#10 +
+
+            '  SaltB64, ExpectedHashB64, ActualHashB64: RawUtf8;' + #13#10 +
+
+            '  SaltBin: RawByteString;' + #13#10 +
+
+            '  Digest: TSha256Digest;' + #13#10 +
+
+            'begin' + #13#10 +
+
+            '  Result := False;' + #13#10 +
+
+            '  if Copy(AStoredHash, 1, 14) = ''pbkdf2_sha256$'' then' + #13#10 +
+
+            '  begin' + #13#10 +
+
+            '    p1 := 14;' + #13#10 +
+
+            '    p2 := PosEx(''$'', string(AStoredHash), p1 + 1);' + #13#10 +
+
+            '    if p2 = 0 then Exit;' + #13#10 +
+
+            '    Rounds := StrToIntDef(string(Copy(AStoredHash, p1 + 1, p2 - p1 - 1)), 0);' + #13#10 +
+
+            '    if Rounds < 1000 then Exit;' + #13#10 +
+
+            '    p3 := PosEx(''$'', string(AStoredHash), p2 + 1);' + #13#10 +
+
+            '    if p3 = 0 then Exit;' + #13#10 +
+
+            '    SaltB64 := Copy(AStoredHash, p2 + 1, p3 - p2 - 1);' + #13#10 +
+
+            '    ExpectedHashB64 := Copy(AStoredHash, p3 + 1, MaxInt);' + #13#10 +
+
+            '    SaltBin := Base64uriToBin(SaltB64);' + #13#10 +
+
+            '    if Length(SaltBin) = 0 then Exit;' + #13#10 +
+
+            '    Pbkdf2HmacSha256(APassword, SaltBin, Rounds, Digest);' + #13#10 +
+
+            '    ActualHashB64 := BinToBase64uri(Digest);' + #13#10 +
+
+            '    Result := ConstantTimeEqualUtf8(ActualHashB64, ExpectedHashB64);' + #13#10 +
+
+            '  end' + #13#10 +
+
+            '  else' + #13#10 +
+
+            '    Result := ConstantTimeEqualUtf8(Sha256(''bv_salt_2026_'' + APassword), AStoredHash);' + #13#10 +
+
+            'end;' + #13#10 +
+
+            '' + #13#10 +
+
+            'function TAuthService.ExtractBearerFromContext(Ctxt: THttpServerRequestAbstract): RawUtf8;' + #13#10 +
+
+            'var' + #13#10 +
+
+            '  p: Integer;' + #13#10 +
+
+            'begin' + #13#10 +
+
+            '  Result := Ctxt.AuthBearer;' + #13#10 +
+
+            '  if Result = '''' then' + #13#10 +
+
+            '  begin' + #13#10 +
+
+            '    p := Pos(''bearer '', LowerCase(string(Ctxt.InHeaders)));' + #13#10 +
+
+            '    if p > 0 then' + #13#10 +
+
+            '    begin' + #13#10 +
+
+            '      Result := Trim(Copy(Ctxt.InHeaders, p + 7, MaxInt));' + #13#10 +
+
+            '      p := Pos(#13, string(Result));' + #13#10 +
+
+            '      if p > 0 then Result := Copy(Result, 1, p - 1);' + #13#10 +
+
+            '      p := Pos(#10, string(Result));' + #13#10 +
+
+            '      if p > 0 then Result := Copy(Result, 1, p - 1);' + #13#10 +
+
+            '    end;' + #13#10 +
+
+            '  end;' + #13#10 +
+
+            'end;' + #13#10 +
+
+            '' + #13#10 +
+
+            'function TAuthService.RequireAuth(Ctxt: THttpServerRequestAbstract; out HttpResult: cardinal): Boolean;' + #13#10 +
+
+            'var' + #13#10 +
+
+            '  AuthUser: TAuthUser;' + #13#10 +
+
+            '  Token: RawUtf8;' + #13#10 +
+
+            'begin' + #13#10 +
+
+            '  if Ctxt.Method = ''OPTIONS'' then Exit(True);' + #13#10 +
+
+            '  Token := ExtractBearerFromContext(Ctxt);' + #13#10 +
+
+            '  if ValidateToken(Token, AuthUser) then Exit(True);' + #13#10 +
+
+            '  Ctxt.OutContentType := JSON_CONTENT_TYPE;' + #13#10 +
+
+            '  Ctxt.OutContent := ''{"success":false,"error":"Unauthorized or expired token"}'';' + #13#10 +
+
+            '  HttpResult := 401;' + #13#10 +
+
+            '  Result := False;' + #13#10 +
 
             'end;' + #13#10 +
 
@@ -33125,8 +34396,6 @@ Begin
 
             '  Idx: Integer;' + #13#10 +
 
-            '  ExpectedHash: RawUtf8;' + #13#10 +
-
             'begin' + #13#10 +
 
             '  Result := False;' + #13#10 +
@@ -33143,10 +34412,7 @@ Begin
 
             '' + #13#10 +
 
-            '  ExpectedHash := HashPassword(APassword);' + #13#10 +
-
-            '  if FUsers[Idx].PasswordHash <> ExpectedHash then Exit;' + #13#10
-            +
+            '  if not VerifyPassword(APassword, FUsers[Idx].PasswordHash) then Exit;' + #13#10 +
 
             '' + #13#10;
 
@@ -33326,7 +34592,7 @@ Begin
 
 
 
-'        FOnBroadcast(''user_logged_in'', ''{"id":'' + IntToStr(AuthUser.ID) + '',"email":"'' + AuthUser.Email + ''"}'');'
+'        FOnBroadcast(''user_logged_in'', ''{"id":'' + IntToStr(AuthUser.ID) + '',"email":"'' + EscapeAuthJsonStr(AuthUser.Email) + ''"}'');'
             + #13#10 +
 
             '    end' + #13#10 +
@@ -33387,32 +34653,7 @@ Begin
 
             '  begin' + #13#10 +
 
-            '    Token := Ctxt.AuthBearer;' + #13#10 +
-
-            '    if Token = '''' then' + #13#10 +
-
-            '    begin' + #13#10 +
-
-            '      p := Pos(''bearer '', LowerCase(string(Ctxt.InHeaders)));' +
-            #13#10 +
-
-            '      if p > 0 then' + #13#10 +
-
-            '      begin' + #13#10 +
-
-            '        Token := Trim(Copy(Ctxt.InHeaders, p + 7, MaxInt));' + #13#10 +
-
-            '        p := Pos(#13, string(Token));' + #13#10 +
-
-            '        if p > 0 then Token := Copy(Token, 1, p - 1);' + #13#10 +
-
-            '        p := Pos(#10, string(Token));' + #13#10 +
-
-            '        if p > 0 then Token := Copy(Token, 1, p - 1);' + #13#10 +
-
-            '      end;' + #13#10 +
-
-            '    end;' + #13#10 +
+            '    Token := ExtractBearerFromContext(Ctxt);' + #13#10 +
 
             '' + #13#10 +
 
@@ -34248,6 +35489,10 @@ Begin
   If Pos('FAuthService.HandleRequest', Content) = 0 Then
     Begin
       PosMarker := Pos('// 5. Static File Server', Content);
+      If PosMarker = 0 Then
+        PosMarker := Pos('// 6. Static File Server', Content);
+      If PosMarker = 0 Then
+        PosMarker := Pos('// 5. Node-Free Dynamic Server-Side Rendering', Content);
       If PosMarker > 0 Then
         Begin
           Insert('  // Authentication REST API: /api/auth/*' + #13#10 +
@@ -36892,7 +38137,29 @@ Begin
 
             'compile_err.txt' + #13#10 +
 
-            '' + #13#10;
+            '' + #13#10 +
+
+            '# Secrets, keys & local databases (inject secrets at runtime via env)' + #13#10 +
+
+            '.env' + #13#10 +
+
+            '.env.*' + #13#10 +
+
+            '*.pem' + #13#10 +
+
+            '*.key' + #13#10 +
+
+            '*.pfx' + #13#10 +
+
+            '*.p12' + #13#10 +
+
+            '*.sqlite' + #13#10 +
+
+            '*.db' + #13#10 +
+
+            'deploy/' + #13#10 +
+
+            'deploy-zephyr/' + #13#10;
 End;
 
 
@@ -39833,7 +41100,7 @@ Var
                                                                           string
   ;
   ProjectRoot, DeployDir, DistDir, ZipFile: string;
-  LprFile, TargetExe, MormotPath, FpcCmd, PortArg, ExtraArgs, MormotAutoDir, MormotDlErr: string;
+  LprFile, TargetExe, MormotPath, FpcCmd, FpcExe, FpcVer, FpcSrc, PortArg, ExtraArgs, MormotAutoDir, MormotDlErr: string;
   IsRelease, HasZip, UserSpecifiedPort, IsFresh: Boolean;
   TargetPort, OrigPort: Word;
   EnvLines: TStringList;
@@ -40136,7 +41403,10 @@ Begin
            Else
              WriteLn('  [+] Mode: DEBUG (-O2, debug symbols active)');
 
-           FpcCmd := 'fpc -MObjFPC -Sh ';
+           If FindFPCExecutable(FpcExe, FpcVer, FpcSrc) Then
+             FpcCmd := '"' + FpcExe + '" -MObjFPC -Sh '
+           Else
+             FpcCmd := 'fpc -MObjFPC -Sh ';
            If IsRelease Then
              FpcCmd := FpcCmd + '-O3 -Xs -dRELEASE '
 
@@ -42905,6 +44175,10 @@ Begin
            Result.Add('add');
            Result.Add('remove');
            Result.Add('available');
+           Result.Add('toolchains');
+           Result.Add('set');
+           Result.Add('unset');
+           Result.Add('get');
          End
   Else If (Cmd = 'channel') Or (Cmd = 'branch') Then
          Begin
@@ -43473,6 +44747,26 @@ Begin
 
 
 '   available                  Lists all built-in Pas2JS packages available to link'
+                   + LineEnding +
+
+
+
+'   toolchains                 Lists resolved paths for fpc, lazarus, delsafec, wasm32'
+                   + LineEnding +
+
+
+
+'   set <tool> <path> [-g]     Sets a custom toolchain path (project or --global)'
+                   + LineEnding +
+
+
+
+'   unset <tool> [-g]          Removes a custom toolchain override'
+                   + LineEnding +
+
+
+
+'   get <tool>                 Prints the resolved path for a toolchain'
   Else If (Cmd = 'channel') Or (Cmd = 'branch') Then
          Result := 
                    '  [HINT] Available subcommands for ''channel'':' +
@@ -44631,6 +45925,11 @@ Begin
 
 
 '  test e2e                   Runs headless browser End-to-End integration test suite'
+             );
+             WriteLn(
+
+
+'  test security [--init|--strict] Audits project code, dist/ & live server security'
              );
              WriteLn(
 
@@ -45991,7 +47290,7 @@ Var
                                                                          Integer
   ;
   HasWasm32Cross: Boolean;
-  Wasm32CrossExe, Wasm32CrossSrc: string;
+  Wasm32CrossExe, Wasm32CrossSrc, LazDir, LazBuildExe, LazSource: string;
 Begin
   SDKDir := ExcludeTrailingPathDelimiter(GetSDKPath);
   AllHealthy := True;
@@ -46103,21 +47402,9 @@ Begin
       );
 
     // Lazarus IDE
-    HasLazarus := False;
-  {$IFDEF WINDOWS}
-    HasLazarus := FileExists('C:\lazarus\lazarus.exe') Or FileExists(
-                  'C:\lazarus\lazbuild.exe') Or HasCommand('lazbuild');
-  {$ELSE}
-    HasLazarus := HasCommand('lazarus-ide') Or HasCommand('lazbuild') Or
-                  DirectoryExists('/usr/lib/lazarus') Or DirectoryExists(
-                  '/Applications/Lazarus');
-  {$ENDIF}
+    HasLazarus := FindLazarusInstallation(LazDir, LazBuildExe, LazSource);
     If HasLazarus Then
-      WriteLn(
-
-
-        '  [v] Lazarus IDE:          Detected (Full F9 and Desktop app support)'
-      )
+      WriteLn('  [v] Lazarus IDE:          ', LazDir, ' (', LazSource, ')')
     Else
       WriteLn(
 
@@ -46131,17 +47418,12 @@ Begin
     If HasPas2 Then
       Begin
         Pas2Ver := '3.2.0';
-        If ExecCmdCapture('"' + Pas2Path + '" -iV', Pas2Ver) Then Pas2Ver := 
-
-
-                                                                            Trim
-                                                                             (
-
-
-                                                                         Pas2Ver
-                                                                             );
-        WriteLn('  [v] Pas2JS (Bundled):     v', Pas2Ver, ' verified at ',
-                ExtractRelativePath(SDKDir + DirectorySeparator, Pas2Path));
+        If ExecCmdCapture('"' + Pas2Path + '" -iV', Pas2Ver) Then Pas2Ver := Trim(Pas2Ver);
+        If StartsText(LowerCase(IncludeTrailingPathDelimiter(SDKDir)), LowerCase(Pas2Path)) Then
+          WriteLn('  [v] Pas2JS (Bundled):     v', Pas2Ver, ' verified at ',
+                  ExtractRelativePath(SDKDir + DirectorySeparator, Pas2Path))
+        Else
+          WriteLn('  [v] Pas2JS (Bundled):     v', Pas2Ver, ' verified at ', Pas2Path);
       End
     Else
       Begin
@@ -46154,8 +47436,13 @@ Begin
     MormotPath := FindMormot2Path;
     HasMormot := (MormotPath <> '') And DirectoryExists(MormotPath);
     If HasMormot Then
-      WriteLn('  [v] Synopse mORMot 2:     Verified at ', ExtractRelativePath(
-              SDKDir + DirectorySeparator, MormotPath))
+      Begin
+        If StartsText(LowerCase(IncludeTrailingPathDelimiter(SDKDir)), LowerCase(MormotPath)) Then
+          WriteLn('  [v] Synopse mORMot 2:     Verified at ',
+                  ExtractRelativePath(SDKDir + DirectorySeparator, MormotPath))
+        Else
+          WriteLn('  [v] Synopse mORMot 2:     Verified at ', MormotPath);
+      End
     Else
       WriteLn('  [!] Synopse mORMot 2:     Not installed (fetched on demand via "bv mormot upgrade" or "bv mormot run")');
 
@@ -48569,6 +49856,7 @@ Begin
         Begin
           WriteStringToFile(SrcFile,
                             'module zephyr_server;' + #10#10 +
+                            'import Env;' + #10 +
                             'import Zephyr;' + #10 +
                             'import ZephyrTelemetry;' + #10 +
                             'import models;' + #10#10 +
@@ -48596,7 +49884,12 @@ Begin
                             'var' + #10 +
                             '    item: ItemPayload;' + #10 +
                             'begin' + #10 +
-                            '    item := ItemPayload.FromJSON(borrow req.body);' + #10 +
+                            '    try' + #10 +
+                            '        item := ItemPayload.FromJSON(borrow req.body);' + #10 +
+                            '    except' + #10 +
+                            '        RecordHttpMetric(mut borrow g_metrics, borrow req.method, 400, 0.2);' + #10 +
+                            '        return BadRequest("Invalid ItemPayload JSON");' + #10 +
+                            '    end try;' + #10 +
                             '    if (Length(borrow item.name) = 0) or (item.qty <= 0) then' + #10 +
                             '        RecordHttpMetric(mut borrow g_metrics, borrow req.method, 400, 0.4);' + #10 +
                             '        return BadRequest("name required and qty > 0");' + #10 +
@@ -48614,7 +49907,7 @@ Begin
                             'procedure RunSelfTest(borrow srv: ZephyrServer) is' + #10 +
                             'var' + #10 +
                             '    cli: ZephyrTestClient;' + #10 +
-                            '    r1, r2, r3, r4, r5: Response;' + #10 +
+                            '    r1, r2, r3, r4, r5, r6: Response;' + #10 +
                             'begin' + #10 +
                             '    cli := NewTestClient(borrow srv);' + #10 +
                             '    r1 := cli.Get("/api/health");' + #10 +
@@ -48627,12 +49920,14 @@ Begin
                             '    Assert((r4.status = 201) and Contains(r4.body, "Widget"));' + #10 +
                             '    r5 := cli.Get("/metrics");' + #10 +
                             '    Assert((r5.status = 200) and Contains(r5.body, "zephyr_http_requests_total"));' + #10 +
+                            '    r6 := cli.Post("/api/items", "{not-json");' + #10 +
+                            '    Assert(r6.status = 400);' + #10 +
                             '    PrintLn("ZEPHYR_SERVER_SELF_TEST_OK");' + #10 +
                             'end RunSelfTest;' + #10#10 +
                             'program Main;' + #10 +
                             'var' + #10 +
                             '    port: UInt32;' + #10 +
-                            '    dist_dir: String;' + #10 +
+                            '    dist_dir, cors_origin: String;' + #10 +
                             '    self_test: Bool;' + #10 +
                             '    i: Int32;' + #10 +
                             '    srv: ZephyrServer;' + #10 +
@@ -48663,12 +49958,16 @@ Begin
                             '            dist_dir := "../../dist";' + #10 +
                             '        end if;' + #10 +
                             '    end if;' + #10 +
+                            '    cors_origin := Env.GetOr("BLAISE_CORS_ORIGIN", "*");' + #10 +
+                            '    if (cors_origin = "*") and (not self_test) then' + #10 +
+                            '        PrintLn("[SECURITY WARNING] BLAISE_CORS_ORIGIN env var is unset; using CORS \"*\" for local dev.");' + #10 +
+                            '    end if;' + #10 +
                             '    g_metrics := NewMetricsRegistry("zephyr-app");' + #10 +
                             '    g_probe := NewHealthProbeState("zephyr-app", "1.0.0", 1798000000);' + #10 +
                             '    srv := NewServer(port);' + #10 +
                             '    srv.Use(MiddlewareRequestId);' + #10 +
                             '    srv.Use(MiddlewareCompression);' + #10 +
-                            '    srv.Use(MiddlewareCors("*", "GET,POST,PUT,DELETE,OPTIONS", "Content-Type,Authorization,X-Request-Id"));' + #10 +
+                            '    srv.Use(MiddlewareCors(cors_origin, "GET,POST,PUT,DELETE,OPTIONS", "Content-Type,Authorization,X-Request-Id"));' + #10 +
                             '    if Length(borrow dist_dir) > 0 then' + #10 +
                             '        srv.ServeStatic(borrow dist_dir);' + #10 +
                             '    end if;' + #10 +
@@ -49088,6 +50387,9 @@ DockerTxt := 'FROM debian:bookworm-slim AS builder' + #10 +
              'USER 65532:65532' + #10 +
              'ENTRYPOINT ["/app/' + BinName + '", "--port", "' + PortStr + '"]' + #10;
 WriteStringToFile(DeployDir + DirectorySeparator + 'Dockerfile', DockerTxt);
+WriteStringToFile(DeployDir + DirectorySeparator + '.dockerignore',
+                  '.env' + #10 + '.env.*' + #10 + '*.pem' + #10 + '*.key' + #10 +
+                  '*.pfx' + #10 + '*.p12' + #10 + '*.sqlite' + #10 + '*.db' + #10);
 
 WriteLn('  [+] Deployment directory assembled successfully!');
 WriteLn('');
@@ -49565,12 +50867,17 @@ Begin
       WriteLn(
 
 
-'  bv test --sdk [suite|filter] Runs framework SDK tests (core|state|routing_i18n|sfc|compile_fail|fullstack|platforms|zephyr|demo|all)'
+'  bv test --sdk [suite|filter] Runs framework SDK tests (core|state|routing_i18n|sfc|compile_fail|fullstack|platforms|security|zephyr|demo|all)'
       );
       WriteLn(
 
 
 '  bv test e2e                Runs headless browser End-to-End integration test suite'
+      );
+      WriteLn(
+
+
+'  bv test security [--init|--strict] Audits project code, dependencies, dist/ & live servers'
       );
       WriteLn(
 
@@ -49742,6 +51049,26 @@ Begin
       WriteLn(
 
 
+'  bv path toolchains         Lists resolved paths for fpc, lazarus, delsafec, wasm32'
+      );
+      WriteLn(
+
+
+'  bv path set <tool> <path> [--global] Configures a custom toolchain path (project or global)'
+      );
+      WriteLn(
+
+
+'  bv path unset <tool> [--global]      Removes a custom toolchain override'
+      );
+      WriteLn(
+
+
+'  bv path get <tool>                   Prints the resolved path of a toolchain'
+      );
+      WriteLn(
+
+
 '  bv reset [--bare] [--force] Resets project to a clean slate (protected against demo-app)'
       );
       WriteLn('');
@@ -49878,6 +51205,25 @@ Begin
          Begin
            If (ParamCount >= 2) And (LowerCase(ParamStr(2)) = 'e2e') Then
              CmdTestE2E
+           Else If (ParamCount >= 2) And (LowerCase(ParamStr(2)) = 'security')
+                  Then
+                  Begin
+                    SkipTest := False;
+                    SkipTestsArg := False;
+                    IsGlobalArg := False;
+                    For i := 3 To ParamCount Do
+                      Begin
+                        NameArg := LowerCase(Trim(ParamStr(i)));
+                        If NameArg = '--init' Then
+                          SkipTest := True
+                        Else If NameArg = '--strict' Then
+                               SkipTestsArg := True
+                        Else If (NameArg = '--no-cache') Or
+                                (NameArg = '--fresh') Then
+                               IsGlobalArg := True;
+                      End;
+                    CmdTestSecurity(SkipTest, SkipTestsArg, IsGlobalArg);
+                  End
            Else
              Begin
                CurP := '';

@@ -324,3 +324,5 @@ Running `bv doctor` inside a project root automatically cross-examines the proje
 | `bv capacitor` | `versions` | Displays active project and cached Capacitor runtime versions |
 | `bv capacitor` | `upgrade` | Queries npm and upgrades Capacitor packages with Gradle self-healing |
 | `bv capacitor` | `remove-version [v]` | Interactively deletes a cached Capacitor version |
+
+> **Tip (Multiple external host compilers / IDEs):** When you keep multiple standalone installations (e.g. FPCUPdeluxe `stable` vs `trunk`, custom `lazarus`, `delsafec`, or `wasm32`), use `bv path toolchains` and `bv path set <tool> <path> [--global]` to switch them per project (`blaisevue.json`) or globally (`~/.blaisevue/toolchains.json`). See **[53. Compiler Search Paths & Legacy Pascal Migration](53-compiler-search-paths-and-legacy-migration.md)**.

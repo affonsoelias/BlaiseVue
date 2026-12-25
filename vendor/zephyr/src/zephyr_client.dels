@@ -4,6 +4,7 @@ import Url;
 import Bytes;
 import ZephyrHttp;
 import ZephyrCrypto;
+import ZephyrSecurity;
 
 interface
 
@@ -30,7 +31,9 @@ function ClientHeaderValue(borrow resp: ClientResponse; borrow name: String) ret
 function ClientIsSuccess(borrow resp: ClientResponse) return Bool;
 
 function ClientRequestRaw(borrow cli: ZephyrHttpClient; borrow method, path_or_url, content_type, body, extra_headers: String) return Result<ClientResponse, String>;
+function ClientSafeRequestRaw(borrow cli: ZephyrHttpClient; borrow method, path_or_url, content_type, body, extra_headers: String) return Result<ClientResponse, String>;
 function ClientGet(borrow cli: ZephyrHttpClient; borrow path_or_url: String) return Result<ClientResponse, String>;
+function ClientSafeGet(borrow cli: ZephyrHttpClient; borrow path_or_url: String) return Result<ClientResponse, String>;
 function ClientPostJson(borrow cli: ZephyrHttpClient; borrow path_or_url, json_body: String) return Result<ClientResponse, String>;
 function ClientPutJson(borrow cli: ZephyrHttpClient; borrow path_or_url, json_body: String) return Result<ClientResponse, String>;
 function ClientPatchJson(borrow cli: ZephyrHttpClient; borrow path_or_url, json_body: String) return Result<ClientResponse, String>;
@@ -70,7 +73,11 @@ impl ZephyrHttpClient
     end WithRetries;
 
     function WithHeader(self; borrow hdr_name, hdr_val: String) return ZephyrHttpClient is
+    var
+        cn, cv: String;
     begin
+        cn := SanitizeHeaderValue(borrow hdr_name);
+        cv := SanitizeHeaderValue(borrow hdr_val);
         return ZephyrHttpClient(
             base_url: self.base_url,
             timeout_ms: self.timeout_ms,
@@ -78,7 +85,7 @@ impl ZephyrHttpClient
             retry_backoff_ms: self.retry_backoff_ms,
             max_redirects: self.max_redirects,
             verify_tls: self.verify_tls,
-            default_headers: self.default_headers + hdr_name + ": " + hdr_val + "\r\n"
+            default_headers: self.default_headers + cn + ": " + cv + "\r\n"
         );
     end WithHeader;
 
@@ -441,12 +448,54 @@ begin
     return Ok(ClientResponse(status_code: code_i, headers_raw: hdr_block, body: raw_body, attempts_used: 1));
 end ZCliDoSingleHop;
 
-function ZCliDoWithRedirects(borrow cli: ZephyrHttpClient; borrow method, full_url, content_type, body, extra_headers: String) return Result<ClientResponse, String> is
+function ZCliStripSensitiveHeaders(borrow hdrs: String) return String is
 var
-    cur_url, cur_method, cur_ct, cur_body, loc_hdr: String;
+    lines: array of String;
+    out_h, line, low_l: String;
+    i, n: Int32;
+begin
+    lines := Split(hdrs, "\n");
+    out_h := "";
+    n := Int32(Length(lines));
+    i := 0;
+    while i < n do
+        line := Replace(lines[i], "\r", "");
+        low_l := LowerCase(Trim(line));
+        if (Length(borrow Trim(line)) > 0) and
+           (not StartsWith(low_l, "authorization:")) and
+           (not StartsWith(low_l, "cookie:")) then
+            out_h := out_h + line + "\r\n";
+        end if;
+        i := i + 1;
+    end while;
+    return out_h;
+end ZCliStripSensitiveHeaders;
+
+function ZCliSameOrigin(borrow url_a, url_b: String) return Bool is
+var
+    pa, pb: Result<Url.ParsedUrl, Url.UrlError>;
+begin
+    pa := Url.Parse(borrow url_a);
+    pb := Url.Parse(borrow url_b);
+    if pa.is_err or pb.is_err then
+        return false;
+    end if;
+    return Url.Origin(borrow pa.value) = Url.Origin(borrow pb.value);
+end ZCliSameOrigin;
+
+function ZCliDoWithRedirects(borrow cli: ZephyrHttpClient; borrow method, full_url, content_type, body, extra_headers: String; enforce_ssrf: Bool) return Result<ClientResponse, String> is
+var
+    cur_url, next_url, cur_method, cur_ct, cur_body, loc_hdr: String;
+    cur_cli: ZephyrHttpClient;
+    cur_extra: String;
     hops, max_hops, sc: Int32;
     r: Result<ClientResponse, String>;
 begin
+    if enforce_ssrf and (not IsSafeOutboundUrl(borrow full_url)) then
+        return Err("SSRF blocked: unsafe outbound URL");
+    end if;
+    cur_cli := cli;
+    cur_extra := extra_headers;
     cur_url := full_url;
     cur_method := UpperCase(method);
     cur_ct := content_type;
@@ -455,7 +504,7 @@ begin
     hops := 0;
     r := Err("Redirect loop aborted");
     while true do
-        r := ZCliDoSingleHop(borrow cli, borrow cur_method, borrow cur_url, borrow cur_ct, borrow cur_body, borrow extra_headers);
+        r := ZCliDoSingleHop(borrow cur_cli, borrow cur_method, borrow cur_url, borrow cur_ct, borrow cur_body, borrow cur_extra);
         if r.is_err then return r; end if;
         sc := r.value.status_code;
         if ((sc = 301) or (sc = 302) or (sc = 303) or (sc = 307) or (sc = 308)) and (hops < max_hops) then
@@ -463,7 +512,24 @@ begin
             if Length(borrow loc_hdr) = 0 then
                 return r;
             end if;
-            cur_url := ZCliResolveRedirectUrl(borrow cur_url, borrow loc_hdr);
+            next_url := ZCliResolveRedirectUrl(borrow cur_url, borrow loc_hdr);
+            if enforce_ssrf and (not IsSafeOutboundUrl(borrow next_url)) then
+                return Err("SSRF blocked: unsafe redirect target");
+            end if;
+            if not ZCliSameOrigin(borrow cur_url, borrow next_url) then
+                // Strip sensitive credentials across cross-origin redirects
+                cur_cli := ZephyrHttpClient(
+                    base_url: cur_cli.base_url,
+                    timeout_ms: cur_cli.timeout_ms,
+                    max_retries: cur_cli.max_retries,
+                    retry_backoff_ms: cur_cli.retry_backoff_ms,
+                    max_redirects: cur_cli.max_redirects,
+                    verify_tls: cur_cli.verify_tls,
+                    default_headers: ZCliStripSensitiveHeaders(borrow cur_cli.default_headers)
+                );
+                cur_extra := ZCliStripSensitiveHeaders(borrow cur_extra);
+            end if;
+            cur_url := next_url;
             if sc = 303 then
                 cur_method := "GET";
                 cur_ct := "";
@@ -477,7 +543,7 @@ begin
     return r;
 end ZCliDoWithRedirects;
 
-function ClientRequestRaw(borrow cli: ZephyrHttpClient; borrow method, path_or_url, content_type, body, extra_headers: String) return Result<ClientResponse, String> is
+function ClientRequestRawInternal(borrow cli: ZephyrHttpClient; borrow method, path_or_url, content_type, body, extra_headers: String; enforce_ssrf: Bool) return Result<ClientResponse, String> is
 var
     full_url: String;
     attempt, max_att, delay_ms: Int32;
@@ -490,9 +556,12 @@ begin
     delay_ms := if cli.retry_backoff_ms > 0 then cli.retry_backoff_ms else 50;
     attempt := 1;
     while attempt <= max_att do
-        r := ZCliDoWithRedirects(borrow cli, borrow method, borrow full_url, borrow content_type, borrow body, borrow extra_headers);
+        r := ZCliDoWithRedirects(borrow cli, borrow method, borrow full_url, borrow content_type, borrow body, borrow extra_headers, enforce_ssrf);
         retryable := false;
         if r.is_err then
+            if enforce_ssrf and Contains(r.error, "SSRF blocked") then
+                return r;
+            end if;
             retryable := true;
         else if (r.value.status_code = 429) or (r.value.status_code >= 500) then
             retryable := true;
@@ -511,12 +580,27 @@ begin
         attempt := attempt + 1;
     end while;
     return Err("HTTP client exhausted retries");
+end ClientRequestRawInternal;
+
+function ClientRequestRaw(borrow cli: ZephyrHttpClient; borrow method, path_or_url, content_type, body, extra_headers: String) return Result<ClientResponse, String> is
+begin
+    return ClientRequestRawInternal(borrow cli, borrow method, borrow path_or_url, borrow content_type, borrow body, borrow extra_headers, false);
 end ClientRequestRaw;
+
+function ClientSafeRequestRaw(borrow cli: ZephyrHttpClient; borrow method, path_or_url, content_type, body, extra_headers: String) return Result<ClientResponse, String> is
+begin
+    return ClientRequestRawInternal(borrow cli, borrow method, borrow path_or_url, borrow content_type, borrow body, borrow extra_headers, true);
+end ClientSafeRequestRaw;
 
 function ClientGet(borrow cli: ZephyrHttpClient; borrow path_or_url: String) return Result<ClientResponse, String> is
 begin
     return ClientRequestRaw(borrow cli, "GET", borrow path_or_url, "", "", "");
 end ClientGet;
+
+function ClientSafeGet(borrow cli: ZephyrHttpClient; borrow path_or_url: String) return Result<ClientResponse, String> is
+begin
+    return ClientSafeRequestRaw(borrow cli, "GET", borrow path_or_url, "", "", "");
+end ClientSafeGet;
 
 function ClientPostJson(borrow cli: ZephyrHttpClient; borrow path_or_url, json_body: String) return Result<ClientResponse, String> is
 begin

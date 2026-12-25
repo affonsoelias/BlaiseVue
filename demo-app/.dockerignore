@@ -35,3 +35,15 @@ server-mormot/lib/
 compile_log.txt
 compile_err.txt
 
+# Secrets, keys & local databases (inject secrets at runtime via env)
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+*.p12
+*.sqlite
+*.db
+deploy/
+deploy-zephyr/
+

@@ -23,9 +23,10 @@ assert.ok(EXPECTED_VER.length > 0, 'package.json must define version');
 const BV_BIN = path.join(REPO_ROOT, 'bin', process.platform === 'win32' ? 'bv.exe' : 'bv');
 assert.ok(fs.existsSync(BV_BIN), `CLI binary not found at ${BV_BIN}`);
 
-function runBv(args, cwd = REPO_ROOT) {
+function runBv(args, cwd = REPO_ROOT, extraEnv = {}) {
   return execFileSync(BV_BIN, args, {
     cwd,
+    env: { ...process.env, ...extraEnv },
     encoding: 'utf8',
     timeout: 60000,
     stdio: ['ignore', 'pipe', 'pipe']
@@ -207,12 +208,12 @@ async function main() {
       verOut.includes(`BlaiseVue CLI v${EXPECTED_VER}`),
       `Expected CLI v${EXPECTED_VER}, got: ${verOut.trim()}`
     );
-    console.log(`[PASS] 1/10 bv --version -> BlaiseVue CLI v${EXPECTED_VER}`);
+    console.log(`[PASS] 1/11 bv --version -> BlaiseVue CLI v${EXPECTED_VER}`);
 
     // 2. CLI channel
     const chOut = runBv(['channel']);
     assert.match(chOut, /(stable|nightly)/i, `Unexpected bv channel output: ${chOut}`);
-    console.log('[PASS] 2/10 bv channel');
+    console.log('[PASS] 2/11 bv channel');
 
     // 3. Clean project scaffold + dev build + release build
     runBv(['create', 'smoke_app'], tmpBase);
@@ -257,7 +258,7 @@ async function main() {
     assert.match(relHtml, /js\/main\.[a-f0-9]+\.js/i, 'Release dist/index.html missing hashed main.<hash>.js');
     // Rebuild dev mode so dev-server serves BVDevTools bundle cleanly
     runBv(['build'], appDir);
-    console.log('[PASS] 3/10 Clean bv create + bv build + bv build --release');
+    console.log('[PASS] 3/11 Clean bv create + bv build + bv build --release');
 
     // 4. Native dev-server.js HTTP + RFC 6455 WebSocket
     const httpPort = await getFreePort();
@@ -280,7 +281,7 @@ async function main() {
     assert.equal(pong.opcode, 0xA, 'dev-server WebSocket did not answer Ping with Pong');
     devWs.close();
     await stopChild(devSrv);
-    console.log('[PASS] 4/10 bin/dev-server.js HTTP + native WebSocket');
+    console.log('[PASS] 4/11 bin/dev-server.js HTTP + native WebSocket');
 
     // 5. Native studio-server.js HTTP + RFC 6455 WebSocket welcome
     const studioPort = await getFreePort();
@@ -304,7 +305,7 @@ async function main() {
     );
     studioWs.close();
     await stopChild(studioSrv);
-    console.log(`[PASS] 5/10 bin/studio-server.js HTTP + native WebSocket (v${EXPECTED_VER})`);
+    console.log(`[PASS] 5/11 bin/studio-server.js HTTP + native WebSocket (v${EXPECTED_VER})`);
 
     // 6. PWA engine: bv pwa init + bv pwa status + stamped dist/sw.js + clean remove
     const cleanMainSize = fs.statSync(path.join(appDir, 'dist', 'js', 'main.js')).size;
@@ -338,7 +339,7 @@ async function main() {
     runBv(['pwa', 'remove', '-y'], appDir);
     assert.ok(!fs.existsSync(manifestPath), 'bv pwa remove did not delete public/manifest.json');
     assert.ok(cleanMainSize > 0, 'clean bundle baseline verified');
-    console.log('[PASS] 6/10 bv pwa init / status / stamped release build / remove');
+    console.log('[PASS] 6/11 bv pwa init / status / stamped release build / remove');
 
     // 7. Module Federation: bv create --mf-remote & --mf-host + live Shared-Kernel remoteEntry execution
     runBv(['create', 'billing_mf', '--mf-remote'], tmpBase);
@@ -437,7 +438,7 @@ async function main() {
     assert.ok(exposedComp && typeof exposedComp.template === 'string' && exposedComp.template.includes('billing_mf'), 'Exposed BillingMfDashboard missing template');
     const sharedSlice = sandbox.__BLAISEX_STORE__ && sandbox.__BLAISEX_STORE__.Slice('billing_mf');
     assert.ok(sharedSlice && sharedSlice.FState && sharedSlice.FState.itemsCount === 3, 'Remote store slice billing_mf not registered onto Host __BLAISEX_STORE__');
-    console.log('[PASS] 7/10 bv create --mf-remote / --mf-host + Shared-Kernel remoteEntry.js runtime');
+    console.log('[PASS] 7/11 bv create --mf-remote / --mf-host + Shared-Kernel remoteEntry.js runtime');
 
     // 8. Serverless Edge (BlaiseEdge / WASI + native Pascal fallback)
     runBv(['edge', 'init', 'smoke-edge'], appDir);
@@ -534,7 +535,7 @@ async function main() {
     runBv(['edge', 'remove', '-y'], appDir);
     assert.ok(!fs.existsSync(path.join(appDir, 'server-edge')), 'bv edge remove did not delete server-edge/');
     assert.ok(!fs.existsSync(path.join(appDir, 'dist', 'edge')), 'bv edge remove did not delete dist/edge/');
-    console.log('[PASS] 8/10 bv edge <init|build|run|deploy|status|remove> + live WASI/native gateway');
+    console.log('[PASS] 8/11 bv edge <init|build|run|deploy|status|remove> + live WASI/native gateway');
 
     // 9. Pascal -> npm (`bv create --lib --npm`, `bv npm build`) with isolated RTL ESM & CJS runtime
     const npmPasDir = path.join(tmpBase, 'npm-pas-a');
@@ -548,11 +549,11 @@ async function main() {
       fs.readFileSync(unitB, 'utf8')
         .replace(
           'function GetNpmPasBVersion: string;',
-          'function GetNpmPasBVersion: string;\nfunction MultiplyInts(A, B: Integer): Integer;'
+          'function GetNpmPasBVersion: string;\nfunction MultiplyInts(A, B: Integer): Integer;\nfunction yield(X: Integer): Integer;'
         )
         .replace(
           /Result\s*:=\s*'1\.0\.0';\s*\r?\nend;/,
-          "Result := '1.0.0';\nend;\n\nfunction MultiplyInts(A, B: Integer): Integer;\nbegin\n  Result := A * B;\nend;"
+          "Result := '1.0.0';\nend;\n\nfunction MultiplyInts(A, B: Integer): Integer;\nbegin\n  Result := A * B;\nend;\n\nfunction yield(X: Integer): Integer;\nbegin\n  Result := X + 1;\nend;"
         ),
       'utf8'
     );
@@ -569,6 +570,7 @@ async function main() {
     assert.ok(pkgBMeta.blaisevue && Array.isArray(pkgBMeta.blaisevue.languages), 'blaisevue metadata preserved');
     const dtsB = fs.readFileSync(path.join(npmPasDirB, 'dist', 'index.d.ts'), 'utf8');
     assert.ok(dtsB.includes('MultiplyInts(A: number, B: number): number'), 'dist/index.d.ts missing typed function');
+    assert.ok(dtsB.includes('as yield };'), 'dist/index.d.ts missing reserved keyword alias export');
 
     // Execute BOTH packages simultaneously via ESM import() and CJS require() in a child Node process
     const esmCheckOut = execFileSync(
@@ -585,6 +587,7 @@ async function main() {
         assert.equal(modA.GetNpmPasAVersion(), '1.0.0');
         assert.equal(modB.GetNpmPasBVersion(), '1.0.0');
         assert.equal(modB.MultiplyInts(6, 7), 42);
+        assert.equal(modB.yield(41), 42);
         const cjsA = require(${JSON.stringify(path.join(npmPasDir, 'dist', 'index.cjs'))});
         const cjsB = require(${JSON.stringify(path.join(npmPasDirB, 'dist', 'index.cjs'))});
         assert.equal(cjsA.GetNpmPasAVersion(), '1.0.0');
@@ -595,7 +598,7 @@ async function main() {
       { encoding: 'utf8' }
     );
     assert.ok(esmCheckOut.includes('DUAL_OK'), 'Simultaneous ESM/CJS isolated-RTL check failed');
-    console.log('[PASS] 9/10 Pascal -> npm (`bv create --lib --npm`, `bv npm build`) isolated ESM/CJS & index.d.ts');
+    console.log('[PASS] 9/11 Pascal -> npm (`bv create --lib --npm`, `bv npm build`) isolated ESM/CJS & index.d.ts');
 
     // 10. npm -> Pascal + Hybrid Pascal npm + `bv install`
     const esmVendorSrc = path.join(tmpBase, 'esm-vendor-lib');
@@ -643,6 +646,8 @@ async function main() {
     assert.ok(fs.readFileSync(esmBindingPath, 'utf8').includes('function shoutLabel(s: string): string;'), 'missing typed shoutLabel binding');
     assert.ok(fs.readFileSync(cjsBindingPath, 'utf8').includes('function square(n: Double): Double;'), 'missing typed square binding');
 
+    runBv(['npm', 'dts', 'esm-vendor-lib'], consumerDir);
+    assert.ok(!fs.existsSync(path.join(consumerDir, 'src', 'bindings', 'uNpm_EsmVendorLib.pas')), 'bv npm dts without --eject must NOT write into src/bindings/');
     runBv(['npm', 'dts', 'esm-vendor-lib', '--eject'], consumerDir);
     assert.ok(fs.existsSync(path.join(consumerDir, 'src', 'bindings', 'uNpm_EsmVendorLib.pas')), 'missing ejected binding in src/bindings/');
 
@@ -665,7 +670,67 @@ async function main() {
     assert.ok(consumerHtml.includes('cjs-math-lib'), 'dist/index.html importmap missing cjs-math-lib shim');
     assert.ok(consumerHtml.includes('css/vendor/esm-vendor-lib/vendor.css'), 'dist/index.html missing vendor css');
     assert.ok(consumerHtml.includes('window.__BV_NPM__'), 'dist/index.html missing window.__BV_NPM__ bootstrap');
-    console.log('[PASS] 10/10 bv install + npm -> Pascal bindings (.d.ts) + CJS->ESM shim + hybrid npm discovery');
+    console.log('[PASS] 10/11 bv install + npm -> Pascal bindings (.d.ts) + CJS->ESM shim + hybrid npm discovery');
+
+    // 11. Custom toolchain path management (`bv path toolchains|set|get|unset [--global]`)
+    const fakeHome = path.join(tmpBase, 'fake-home');
+    fs.mkdirSync(fakeHome, { recursive: true });
+    const homeEnv = { USERPROFILE: fakeHome, HOME: fakeHome };
+
+    const tcOut = runBv(['path', 'toolchains'], tmpBase, homeEnv);
+    for (const key of ['fpc', 'lazarus', 'delsafec', 'wasm32']) {
+      assert.ok(tcOut.includes(key), `bv path toolchains missing key "${key}"`);
+    }
+    assert.ok(!/^\s*\[[v!]\]\s+pas2js\b/m.test(tcOut), 'bv path toolchains must NOT list pas2js as a configurable toolchain');
+    assert.ok(!/^\s*\[[v!]\]\s+mormot\b/m.test(tcOut), 'bv path toolchains must NOT list mormot as a configurable toolchain');
+    assert.ok(tcOut.includes('bv pas2js') && tcOut.includes('bv mormot'), 'bv path toolchains should direct users to bv pas2js / bv mormot');
+
+    // Invalid path & bundled SDK keys must fail non-zero without creating/corrupting blaisevue.json
+    const bvJsonPath = path.join(appDir, 'blaisevue.json');
+    const bvJsonBefore = fs.existsSync(bvJsonPath) ? fs.readFileSync(bvJsonPath, 'utf8') : null;
+    assert.throws(() => runBv(['path', 'set', 'fpc', path.join(tmpBase, 'does-not-exist')], appDir, homeEnv));
+    assert.throws(() => runBv(['path', 'set', 'pas2js', path.join(REPO_ROOT, 'vendor', 'pas2js')], appDir, homeEnv));
+    assert.throws(() => runBv(['path', 'set', 'mormot', path.join(REPO_ROOT, 'vendor', 'mormot2')], appDir, homeEnv));
+    assert.equal(fs.existsSync(bvJsonPath) ? fs.readFileSync(bvJsonPath, 'utf8') : null, bvJsonBefore);
+
+    // Project-scoped delsafec override using a deterministic dummy binary inside tmpBase
+    const fakeDelsafeRoot = path.join(tmpBase, 'fake-delsafe');
+    const fakeDelsafeBinDir = path.join(fakeDelsafeRoot, 'bin');
+    const fakeDelsafeExe = path.join(fakeDelsafeBinDir, process.platform === 'win32' ? 'delsafec.exe' : 'delsafec');
+    fs.mkdirSync(fakeDelsafeBinDir, { recursive: true });
+    fs.writeFileSync(fakeDelsafeExe, '');
+
+    runBv(['path', 'set', 'delsafec', fakeDelsafeRoot], appDir, homeEnv);
+    const bvJsonAfter = JSON.parse(fs.readFileSync(bvJsonPath, 'utf8'));
+    assert.equal(bvJsonAfter.toolchains.delsafec, fakeDelsafeExe);
+    const gotDelsafe = runBv(['path', 'get', 'delsafec'], appDir, homeEnv).trim();
+    assert.equal(gotDelsafe, fakeDelsafeExe);
+
+    const listWithTc = runBv(['path', 'list'], appDir, homeEnv);
+    assert.ok(listWithTc.includes('[Configured Toolchain Overrides]') && listWithTc.includes('delsafec'), 'bv path list missing toolchain overrides section');
+
+    // Global-scoped fpc override (when real fpc is installed on host)
+    const detectedFpc = (() => {
+      try { return runBv(['path', 'get', 'fpc'], tmpBase, homeEnv).trim(); } catch { return ''; }
+    })();
+    if (detectedFpc && fs.existsSync(detectedFpc)) {
+      runBv(['path', 'set', 'fpc', detectedFpc, '--global'], tmpBase, homeEnv);
+      const globalTcPath = path.join(fakeHome, '.blaisevue', 'toolchains.json');
+      assert.ok(fs.existsSync(globalTcPath), 'Expected ~/.blaisevue/toolchains.json to be created');
+      const globalTc = JSON.parse(fs.readFileSync(globalTcPath, 'utf8'));
+      assert.equal(globalTc.toolchains.fpc, detectedFpc);
+      const gotFpc = runBv(['path', 'get', 'fpc'], tmpBase, homeEnv).trim();
+      assert.equal(gotFpc, detectedFpc);
+      runBv(['path', 'unset', 'fpc', '--global'], tmpBase, homeEnv);
+      const globalTcAfter = JSON.parse(fs.readFileSync(globalTcPath, 'utf8'));
+      assert.equal(globalTcAfter.toolchains, undefined, 'Empty toolchains object should be removed on unset');
+    }
+
+    // Unset project-scoped delsafec override
+    runBv(['path', 'unset', 'delsafec'], appDir, homeEnv);
+    const bvJsonFinal = JSON.parse(fs.readFileSync(bvJsonPath, 'utf8'));
+    assert.equal(bvJsonFinal.toolchains, undefined, 'Empty toolchains object should be removed from blaisevue.json');
+    console.log('[PASS] 11/11 bv path toolchains / set / get / unset (--global & project-scoped)');
   } finally {
     await Promise.all(children.map(stopChild));
     fs.rmSync(tmpBase, { recursive: true, force: true });

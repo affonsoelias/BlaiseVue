@@ -12,6 +12,7 @@ import ZephyrDb;
 import ZephyrSqlite;
 import ZephyrOrm;
 import ZephyrWs;
+import ZephyrClient;
 
 function SecEchoWhoami(req: Request) return Response is
 var
@@ -53,6 +54,58 @@ begin
     end if;
     return 0;
 end RunTcpServerWorker;
+
+function RunSlowlorisWorker(port: Int32) return Int32 is
+var
+    cfg: ZephyrConfig;
+    srv: ZephyrServer;
+begin
+    cfg := DefaultConfig(port);
+    cfg.read_timeout_ms := 300;
+    cfg.write_timeout_ms := 300;
+    cfg.idle_timeout_ms := 300;
+    srv := NewServerWithConfig(cfg);
+    srv.Post("/sec/echo", SecOkBody);
+    if ServeN(mut borrow srv, 2) then
+        return 1;
+    end if;
+    return 0;
+end RunSlowlorisWorker;
+
+function RunRedirectSourceWorker(port: Int32) return Int32 is
+var
+    lfd, cfd: Int32;
+    req_s, reply_s: String;
+begin
+    lfd := SocketListen(UInt32(port), 4);
+    if lfd < 0 then return 0; end if;
+    cfd := SocketAccept(lfd);
+    if cfd >= 0 then
+        SocketSetTimeout(cfd, 2000, 2000);
+        req_s := SocketRecv(cfd, 4096);
+        reply_s := "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:18966/echo_auth\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        SocketSend(cfd, reply_s);
+        SocketClose(cfd);
+    end if;
+    SocketClose(lfd);
+    return 1;
+end RunRedirectSourceWorker;
+
+function RunRedirectTargetWorker(port: Int32) return Int32 is
+var
+    cfg: ZephyrConfig;
+    srv: ZephyrServer;
+begin
+    cfg := DefaultConfig(port);
+    cfg.read_timeout_ms := 1500;
+    cfg.write_timeout_ms := 1500;
+    srv := NewServerWithConfig(cfg);
+    srv.Get("/echo_auth", fn(r: Request) return Response => OkText("auth=[" + r.Header("Authorization") + "]"));
+    if ServeN(mut borrow srv, 1) then
+        return 1;
+    end if;
+    return 0;
+end RunRedirectTargetWorker;
 
 function SendRawTcpPayload(port: Int32; borrow raw_req: String) return String is
 var
@@ -116,6 +169,15 @@ var
     ws_res: WsMessageResult;
     big_ctrl: array of UInt8;
     hdr_block: String;
+    redir_res, safe_redir_res: Response;
+    zcli: ZephyrHttpClient;
+    cli_res: Result<ClientResponse, String>;
+    src_t, dst_t, slow_t: Task<Int32>;
+    slow_fd, tries, k: Int32;
+    ws_chunk: array of UInt8;
+    fr1, fr2, fr3, fr4, fr5: WsMessageResult;
+    evil_mp: String;
+    mp_res: Result<array of MultipartPart, String>;
 begin
     // =========================================================================
     // 1. HTTP/1.1 Smuggling, Malformed Content-Length & Live TCP Wire Rejection
@@ -331,6 +393,114 @@ begin
     ws_st := NewWsFragmentState();
     ws_res := FeedWsFrame(mut borrow ws_st, 9, true, borrow big_ctrl);
     Assert(ws_res.has_error);
+
+    // =========================================================================
+    // 6. SSRF Guard, Open Redirect Defense, Client CRLF & Redirect Cred Strip, Slowloris
+    // =========================================================================
+    Assert(not IsSafeOutboundUrl("http://127.0.0.1:8080/admin"));
+    Assert(not IsSafeOutboundUrl("http://169.254.169.254/latest/meta-data/"));
+    Assert(not IsSafeOutboundUrl("http://10.0.0.5/internal"));
+    Assert(not IsSafeOutboundUrl("http://172.16.4.10/"));
+    Assert(not IsSafeOutboundUrl("http://192.168.1.50/"));
+    Assert(not IsSafeOutboundUrl("http://100.64.0.1/"));
+    Assert(not IsSafeOutboundUrl("http://localhost:9000/api"));
+    Assert(not IsSafeOutboundUrl("http://metadata.google.internal/computeMetadata/v1/"));
+    Assert(not IsSafeOutboundUrl("http://[::1]/"));
+    Assert(not IsSafeOutboundUrl("https://user:pass@example.com/hook"));
+    Assert(not IsSafeOutboundUrl("file:///etc/passwd"));
+    Assert(IsSafeOutboundUrl("https://api.example.com/v1/webhooks"));
+
+    zcli := NewHttpClient("http://169.254.169.254").WithRetries(0, 10);
+    cli_res := ClientSafeGet(borrow zcli, "/latest/meta-data/");
+    Assert(cli_res.is_err and Contains(cli_res.error, "SSRF blocked"));
+
+    // ZephyrHttpClient.WithHeader must sanitize CRLF smuggling
+    zcli := NewHttpClient("https://example.com").WithHeader("X-Custom", "val\r\nAuthorization: Bearer evil");
+    Assert((not Contains(zcli.default_headers, "\r\nAuthorization:")) and Contains(zcli.default_headers, "X-Custom: valAuthorization: Bearer evil\r\n"));
+
+    // Open Redirect & SafeRedirect checks
+    Assert(IsSafeRedirectUrl("/dashboard?tab=security"));
+    Assert(not IsSafeRedirectUrl("//evil.attacker.com/login"));
+    Assert(not IsSafeRedirectUrl("/\\evil.attacker.com"));
+    Assert(not IsSafeRedirectUrl("https://evil.attacker.com"));
+    Assert(not IsSafeRedirectUrl("javascript:alert(1)"));
+    safe_redir_res := SafeRedirect("//evil.attacker.com", "/home", 302);
+    Assert((safe_redir_res.status = 302) and Contains(safe_redir_res.extra_headers, "Location: /home\r\n"));
+    redir_res := SafeRedirect("/orders/42", "/home", 302);
+    Assert((redir_res.status = 302) and Contains(redir_res.extra_headers, "Location: /orders/42\r\n"));
+
+    // Cross-origin redirect MUST strip Authorization header
+    dst_t := spawn RunRedirectTargetWorker(18966);
+    src_t := spawn RunRedirectSourceWorker(18965);
+    SleepMs(UInt32(50));
+    zcli := NewHttpClient("http://127.0.0.1:18965").WithRetries(0, 10).WithBearer("top-secret-token");
+    cli_res := ClientGet(borrow zcli, "/bounce");
+    Assert(cli_res.is_ok and (cli_res.value.status_code = 200) and (cli_res.value.body = "auth=[]"));
+    _ := Await(src_t);
+    _ := Await(dst_t);
+
+    // Live TCP Slowloris partial-header timeout recovery test
+    slow_t := spawn RunSlowlorisWorker(18967);
+    slow_fd := -1;
+    tries := 0;
+    while tries < 300 do
+        slow_fd := SocketConnect("127.0.0.1", UInt32(18967));
+        if slow_fd >= 0 then break; end if;
+        tries := tries + 1;
+        yield;
+    end while;
+    Assert(slow_fd >= 0);
+    SocketSetTimeout(slow_fd, 1500, 1500);
+    // Send incomplete header block without trailing \r\n\r\n and stall
+    SocketSend(slow_fd, "POST /sec/echo HTTP/1.1\r\nHost: 127.0.0.1\r\n");
+    raw_http := SocketRecv(slow_fd, 4096);
+    SocketClose(slow_fd);
+    // Server must have timed out the Slowloris socket and immediately accept the next legitimate request
+    raw_http := SendRawTcpPayload(18967, "POST /sec/echo HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 4\r\nConnection: close\r\n\r\ngood");
+    Assert(Contains(raw_http, "200 OK") and Contains(raw_http, "ok:good"));
+    _ := Await(slow_t);
+
+    // =========================================================================
+    // 10. WebSocket Fragment Buffer Cap (OOM DoS) & Multipart Filename Traversal
+    // =========================================================================
+    ws_st := NewWsFragmentState();
+    SetLength(ws_chunk, 1048576);
+    k := 0;
+    while k < 1048576 do
+        ws_chunk[k] := UInt8(65);
+        k := k + 1;
+    end while;
+    fr1 := FeedWsFrame(mut borrow ws_st, 1, false, borrow ws_chunk);
+    Assert(not fr1.has_error);
+    fr2 := FeedWsFrame(mut borrow ws_st, 0, false, borrow ws_chunk);
+    Assert(not fr2.has_error);
+    fr3 := FeedWsFrame(mut borrow ws_st, 0, false, borrow ws_chunk);
+    Assert(not fr3.has_error);
+    fr4 := FeedWsFrame(mut borrow ws_st, 0, false, borrow ws_chunk);
+    Assert(not fr4.has_error);
+    // 5th 1 MiB chunk exceeds 4 MiB cap and must fail + reset fragment buffer
+    fr5 := FeedWsFrame(mut borrow ws_st, 0, false, borrow ws_chunk);
+    Assert(fr5.has_error);
+    Assert(Contains(fr5.error_msg, "max size"));
+    Assert(Int32(Length(borrow ws_st.buffer)) = 0);
+    // Single frame header claiming 64 MiB payload must be flagged oversized immediately (triggers WS Close 1009)
+    Assert(IsOversizedClientFrame("82FF000000000400000000000000"));
+    Assert(DecodeClientFrameConsumedBytes("82FF000000000400000000000000") = 0);
+
+    evil_mp := "------secmp\r\n" +
+               "Content-Disposition: form-data; name=\"avatar\"; filename=\"../../etc/passwd\"\r\n" +
+               "Content-Type: text/plain\r\n\r\nhello\r\n" +
+               "------secmp\r\n" +
+               "Content-Disposition: form-data; name=\"win\"; filename=\"..\\..\\evil.exe\"\r\n\r\nbin\r\n" +
+               "------secmp\r\n" +
+               "Content-Disposition: form-data; name=\"dot\"; filename=\"..\"\r\n\r\ndot\r\n" +
+               "------secmp--\r\n";
+    mp_res := ParseMultipartForm("multipart/form-data; boundary=----secmp", borrow evil_mp);
+    Assert(mp_res.is_ok);
+    Assert(Int32(Length(mp_res.value)) = 3);
+    Assert(mp_res.value[0].filename = "passwd");
+    Assert(mp_res.value[1].filename = "evil.exe");
+    Assert(mp_res.value[2].filename = "upload.bin");
 
     PrintLn("ZEPHYR_SECURITY_OFFENSIVE_PASSED");
 end zephyr_security_offensive_test.

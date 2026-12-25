@@ -45,11 +45,14 @@ type
     function FindUserIndexByEmail(const AEmail: RawUtf8): Integer;
     function FindUserIndexById(AId: Integer): Integer;
     function HashPassword(const APassword: RawUtf8): RawUtf8;
+    function VerifyPassword(const APassword, AStoredHash: RawUtf8): Boolean;
+    function ExtractBearerFromContext(Ctxt: THttpServerRequestAbstract): RawUtf8;
   public
     constructor Create(const ASecretKey: RawUtf8 = 'blaisevue_jwt_super_secret_key_2026');
     destructor Destroy; override;
     function GenerateJwt(const AUser: TAuthUser): RawUtf8;
     function ValidateToken(const AToken: RawUtf8; out AUser: TAuthUser): Boolean;
+    function RequireAuth(Ctxt: THttpServerRequestAbstract; out HttpResult: cardinal): Boolean;
     function Login(const AEmail, APassword: RawUtf8; out AToken: RawUtf8; out AUser: TAuthUser): Boolean;
     function RegisterUser(const AName, AEmail, APassword, ARole: RawUtf8; out AToken: RawUtf8; out AUser: TAuthUser): Boolean;
     function UserToJson(const AUser: TAuthUser): RawUtf8;
@@ -71,7 +74,11 @@ begin
   if (ASecretKey = 'blaisevue_jwt_super_secret_key_2026') and (Trim(EnvSecret) <> '') then
     FSecretKey := RawUtf8(Trim(EnvSecret))
   else
+  begin
     FSecretKey := ASecretKey;
+    if ASecretKey = 'blaisevue_jwt_super_secret_key_2026' then
+      WriteLn('[SECURITY WARNING] BLAISE_JWT_SECRET env var is unset; using development default JWT key. Configure BLAISE_JWT_SECRET for production!');
+  end;
   FNextId := 1;
   SetLength(FUsers, 3);
 
@@ -136,8 +143,13 @@ begin
 end;
 
 function TAuthService.HashPassword(const APassword: RawUtf8): RawUtf8;
+var
+  SaltBin: RawByteString;
+  Digest: TSha256Digest;
 begin
-  Result := Sha256('bv_salt_2026_' + APassword);
+  SaltBin := TAesPrng.Fill(16);
+  Pbkdf2HmacSha256(APassword, SaltBin, 10000, Digest);
+  Result := 'pbkdf2_sha256$10000$' + BinToBase64uri(SaltBin) + '$' + BinToBase64uri(Digest);
 end;
 
 function EscapeAuthJsonStr(const S: RawUtf8): RawUtf8;
@@ -160,6 +172,73 @@ begin
   for i := 1 to Length(A) do
     Diff := Diff or (Ord(A[i]) xor Ord(B[i]));
   Result := (Diff = 0);
+end;
+
+function TAuthService.VerifyPassword(const APassword, AStoredHash: RawUtf8): Boolean;
+var
+  p1, p2, p3, Rounds: Integer;
+  SaltB64, ExpectedHashB64, ActualHashB64: RawUtf8;
+  SaltBin: RawByteString;
+  Digest: TSha256Digest;
+begin
+  Result := False;
+  if Copy(AStoredHash, 1, 14) = 'pbkdf2_sha256$' then
+  begin
+    p1 := 14;
+    p2 := PosEx('$', string(AStoredHash), p1 + 1);
+    if p2 = 0 then Exit;
+    Rounds := StrToIntDef(string(Copy(AStoredHash, p1 + 1, p2 - p1 - 1)), 0);
+    if Rounds < 1000 then Exit;
+    p3 := PosEx('$', string(AStoredHash), p2 + 1);
+    if p3 = 0 then Exit;
+    SaltB64 := Copy(AStoredHash, p2 + 1, p3 - p2 - 1);
+    ExpectedHashB64 := Copy(AStoredHash, p3 + 1, MaxInt);
+    SaltBin := Base64uriToBin(SaltB64);
+    if Length(SaltBin) = 0 then Exit;
+    Pbkdf2HmacSha256(APassword, SaltBin, Rounds, Digest);
+    ActualHashB64 := BinToBase64uri(Digest);
+    Result := ConstantTimeEqualUtf8(ActualHashB64, ExpectedHashB64);
+  end
+  else
+  begin
+    // Legacy SHA-256 fallback
+    Result := ConstantTimeEqualUtf8(Sha256('bv_salt_2026_' + APassword), AStoredHash);
+  end;
+end;
+
+function TAuthService.ExtractBearerFromContext(Ctxt: THttpServerRequestAbstract): RawUtf8;
+var
+  p: Integer;
+begin
+  Result := Ctxt.AuthBearer;
+  if Result = '' then
+  begin
+    p := Pos('bearer ', LowerCase(string(Ctxt.InHeaders)));
+    if p > 0 then
+    begin
+      Result := Trim(Copy(Ctxt.InHeaders, p + 7, MaxInt));
+      p := Pos(#13, string(Result));
+      if p > 0 then Result := Copy(Result, 1, p - 1);
+      p := Pos(#10, string(Result));
+      if p > 0 then Result := Copy(Result, 1, p - 1);
+    end;
+  end;
+end;
+
+function TAuthService.RequireAuth(Ctxt: THttpServerRequestAbstract; out HttpResult: cardinal): Boolean;
+var
+  AuthUser: TAuthUser;
+  Token: RawUtf8;
+begin
+  if Ctxt.Method = 'OPTIONS' then
+    Exit(True);
+  Token := ExtractBearerFromContext(Ctxt);
+  if ValidateToken(Token, AuthUser) then
+    Exit(True);
+  Ctxt.OutContentType := JSON_CONTENT_TYPE;
+  Ctxt.OutContent := '{"success":false,"error":"Unauthorized or expired token"}';
+  HttpResult := 401;
+  Result := False;
 end;
 
 function TAuthService.UserToJson(const AUser: TAuthUser): RawUtf8;
@@ -266,7 +345,6 @@ end;
 function TAuthService.Login(const AEmail, APassword: RawUtf8; out AToken: RawUtf8; out AUser: TAuthUser): Boolean;
 var
   Idx: Integer;
-  ExpectedHash: RawUtf8;
 begin
   Result := False;
   AToken := '';
@@ -275,8 +353,7 @@ begin
   Idx := FindUserIndexByEmail(AEmail);
   if Idx < 0 then Exit;
 
-  ExpectedHash := HashPassword(APassword);
-  if FUsers[Idx].PasswordHash <> ExpectedHash then Exit;
+  if not VerifyPassword(APassword, FUsers[Idx].PasswordHash) then Exit;
 
   AUser := FUsers[Idx].User;
   AToken := GenerateJwt(AUser);
@@ -351,7 +428,7 @@ begin
       Ctxt.OutContent := '{"success":true,"token":"' + OutToken + '","user":' + UserToJson(AuthUser) + '}';
       HttpResult := HTTP_SUCCESS;
       if Assigned(FOnBroadcast) then
-        FOnBroadcast('user_logged_in', '{"id":' + IntToStr(AuthUser.ID) + ',"email":"' + AuthUser.Email + '"}');
+        FOnBroadcast('user_logged_in', '{"id":' + IntToStr(AuthUser.ID) + ',"email":"' + EscapeAuthJsonStr(AuthUser.Email) + '"}');
     end
     else
     begin
@@ -372,19 +449,7 @@ begin
   // 3. GET /api/auth/me
   if (Ctxt.Method = 'GET') and (CleanUrl = '/api/auth/me') then
   begin
-    Token := Ctxt.AuthBearer;
-    if Token = '' then
-    begin
-      p := Pos('bearer ', LowerCase(string(Ctxt.InHeaders)));
-      if p > 0 then
-      begin
-        Token := Trim(Copy(Ctxt.InHeaders, p + 7, MaxInt));
-        p := Pos(#13, string(Token));
-        if p > 0 then Token := Copy(Token, 1, p - 1);
-        p := Pos(#10, string(Token));
-        if p > 0 then Token := Copy(Token, 1, p - 1);
-      end;
-    end;
+    Token := ExtractBearerFromContext(Ctxt);
 
     if ValidateToken(Token, AuthUser) then
     begin

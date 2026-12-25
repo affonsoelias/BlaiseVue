@@ -276,3 +276,48 @@ Or nested under `"blaisevue"` inside `package.json`:
 
 - **`paths.pascal`**: Automatically injected as `-Fu<dir>` into `bv build`, `bv build --release`, `bv dev`, `bv test`, DelSafe `<script lang="delsafe" uses="...">` service wrapper resolution, and shown in `bv path`.
 - **`paths.delsafe`**: Automatically scanned and passed via `-I <dir>` into `bv transpile`, `bv build`, `bv test` (`.test.dels`), and `bv zephyr` (with `src/services/` always scanned by default).
+
+---
+
+## 🛠️ Custom Compiler & IDE Toolchain Paths (`bv path toolchains | set | unset | get`)
+
+If you maintain multiple external host installations side by side (for example, FPC `stable` + Lazarus via **FPCUPdeluxe** in one folder and FPC `trunk` with `ppcrosswasm32` in another, or custom `delsafec` builds), you can point BlaiseVue to them **per project** or **globally**:
+
+```bash
+# Inspect all external toolchains and their resolved sources
+bv path toolchains
+
+# Pin a custom toolchain for the current project (saved in blaisevue.json)
+bv path set fpc C:\FPC_Stable
+bv path set wasm32 C:\FPC_Trunk_wasm32
+bv path set delsafec C:\Tools\DelSafe
+
+# Set a global default for all projects (saved in ~/.blaisevue/toolchains.json)
+bv path set lazarus C:\lazarus --global
+
+# Print resolved path (script-friendly) or remove an override
+bv path get fpc
+bv path unset fpc
+bv path unset lazarus --global
+```
+
+> **Note:** **Pas2JS** and **mORMot 2** are already bundled with BlaiseVue and have built-in version switching and downloads via **`bv pas2js`** (`use` / `upgrade`) and **`bv mormot`** (`use` / `upgrade`). See **[56. Multi-Version SDK Management](56-multi-version-sdk-management.md)**.
+
+> [!TIP]
+> **Recommended Layout While `wasm32-wasip1` Is Still in FPC `trunk`:** Keep your daily **Lazarus + FPC `stable` (`3.2.2`)** as the primary `fpc`/`lazarus` toolchain, and install **FPC `trunk` (`Only FPC`) + `Cross: wasm32 / wasip1`** in an isolated folder (e.g., `C:\FPC_Trunk_wasm32`) via **[FPCUPdeluxe](https://github.com/LongDirtyAnimAlf/fpcupdeluxe/releases)**. `C:\FPC_Trunk_wasm32` is auto-detected on Windows; for any other directory or on Linux/macOS, pin it with `bv path set wasm32 <dir> --global`. See **[02. Installation](02-installation.md)** and **[62. Serverless Edge Computing](62-serverless-edge-blaiseedge.md)**.
+
+### Supported Toolchains, Config Files & Precedence
+
+Resolution order (highest priority first):
+1. **Environment variable**
+2. **Project `blaisevue.json`** (`"toolchains": { "<tool>": "<path>" }`)
+3. **Project `package.json`** (`"blaisevue": { "toolchains": { "<tool>": "<path>" } }`)
+4. **Global `~/.blaisevue/toolchains.json`** (`"toolchains": { "<tool>": "<path>" }`)
+5. **Automatic detection** (`PATH`, standard IDE directories)
+
+| Key | Accepted Aliases | Environment Variables | Accepts |
+|---|---|---|---|
+| `fpc` | `freepascal`, `ppc`, `ppcx64` | `BLAISE_FPC_PATH`, `FPC_PATH` | `fpc` binary or FPC / Lazarus / FPCUPdeluxe root |
+| `lazarus` | `laz`, `lazbuild`, `ide` | `BLAISE_LAZARUS_PATH`, `LAZARUS_PATH` | `lazarus` / `lazbuild` binary or install root |
+| `delsafec` | `delsafe`, `dels` | `DELSAFEC_PATH`, `BLAISE_DELSAFEC_PATH` | `delsafec` binary or DelSafe root (`bin/delsafec`) |
+| `wasm32` | `ppcrosswasm32`, `wasi`, `wasm32-wasi`, `wasm32-wasip1`, `fpc-wasm32` | `BLAISE_WASM32_COMPILER`, `FPC_WASM32_COMPILER` | `ppcrosswasm32` binary or FPCUPdeluxe/FPC root |

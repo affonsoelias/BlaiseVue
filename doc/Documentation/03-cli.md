@@ -557,7 +557,7 @@ See detailed documentation in **[36. Multiplatform Desktop & Lazarus IDE](36-des
 The `bv test` command compiles and executes both Object Pascal tests (`*.test.pas` via Pas2JS + Vitest) and native DelSafe tests (`*.test.dels` via `delsafec`):
 ```bash
 bv test [filter] [--file <name>] [--no-cache|--fresh]
-bv test --sdk [suite] [--file <name>] [--no-cache]    # Runs SDK-level suites at the BlaiseVue repo root
+bv test --sdk [suite] [--file <name>] [--no-cache]    # Runs SDK-level suites (core, state, sfc, fullstack, platforms, security, zephyr, demo, all)
 ```
 1. **Pre-flight Cleaning & Test Harness:** Cleans stale artifacts in `generated/tests/` while preserving incremental hash caches, and ensures `vitest.config.js`, `tests/setup.js`, and `rtl.js` exist in app or `--lib` workspaces.
 2. **Recursive Discovery:** Finds `*.test.pas` and `*.test.dels` across `tests/components/`, `tests/views/`, and `tests/services/` (or SDK `tests/` when running `--sdk`).
@@ -569,10 +569,17 @@ For continuous test-driven development:
 bv test --watch
 ```
 
-### 2. End-to-End Integration Tests (`bv test e2e`)
+### 2. End-to-End & Security Tests (`bv test e2e`, `bv test security`)
 Runs headless browser End-to-End integration test suite across application views and workflows:
 ```bash
 bv test e2e
+```
+
+Audits any BlaiseVue application's frontend `.bv`/`.pas`, backend (`server-mormot/` or `server-zephyr/`), static `dist/`, secrets hygiene, npm dependencies, and live built endpoints:
+```bash
+bv test security           # Runs tests/security/*.test.* (if present) + SAST, dependency & live server probes
+bv test security --init    # Scaffolds tests/security/app_security.test.pas baseline + runs full audit
+bv test security --strict  # Also treats security warnings (e.g., wildcard CORS) as failing CI checks
 ```
 
 ### 3. Component Documentation & Playground (`bv doc [--serve]`)
@@ -758,14 +765,22 @@ Manages Pas2JS compiler search paths (`-Fu`) in `app.cfg`, linking official buil
   - E.g.: `bv path add ../legacy/business_logic` (Imports legacy Lazarus/Delphi units)
 - **`bv path remove <target>`**: Safely removes a search path from `app.cfg`.
 - **`bv path available`**: Discovers and catalogs all 30+ pre-bundled Pas2JS packages (`vendor/pas2js/.../packages`) with real-time `[active]` status markers.
+- **`bv path toolchains`**: Lists resolved paths, active overrides, and environment variables for external host toolchains `fpc`, `lazarus`, `delsafec`, and `wasm32` (works inside or outside a project). *(Pas2JS and mORMot 2 are bundled and managed via `bv pas2js` and `bv mormot`.)*
+- **`bv path set <tool> <path> [--global|-g]`**: Configures a custom compiler/IDE installation path (validates the target executable or root folder) in project `blaisevue.json` or globally in `~/.blaisevue/toolchains.json`.
+- **`bv path unset <tool> [--global|-g]`**: Removes a configured toolchain override so BlaiseVue returns to auto-detection.
+- **`bv path get <tool>`**: Prints the resolved effective path of a single toolchain (script-friendly).
 - **Declarative JSON paths**: Projects can also declare extra directories via `"paths": { "pascal": [...], "delsafe": [...] }` in `blaisevue.json` or under `"blaisevue"` in `package.json`, injected automatically across `bv build`, `bv build --release`, `bv dev`, `bv test`, and displayed in `bv path`.
 
 | Path Command | Arguments | Action / Output |
 |---|---|---|
-| `bv path` | `[list]` | Lists active compiler search paths in `app.cfg` |
+| `bv path` | `[list]` | Lists active compiler search paths in `app.cfg` and toolchain overrides |
 | `bv path add` | `<dir | pas2js:p>` | Appends `-Fu<path>` with duplicate check & relative paths |
 | `bv path remove` | `<target>` | Deletes matching search path from `app.cfg` |
 | `bv path available`| - | Catalogs 30+ official Pas2JS packages with `[active]` tags |
+| `bv path toolchains`| - | Shows resolved paths & sources for `fpc`, `lazarus`, `delsafec`, `wasm32` |
+| `bv path set` | `<tool> <path> [--global]` | Saves validated custom toolchain path in `blaisevue.json` or `~/.blaisevue/toolchains.json` |
+| `bv path unset` | `<tool> [--global]` | Removes a custom toolchain override |
+| `bv path get` | `<tool>` | Prints the resolved effective path for a toolchain |
 
 See detailed documentation in **[53. Compiler Search Paths & Legacy Pascal Migration (bv path)](53-compiler-search-paths-and-legacy-migration.md)**.
 

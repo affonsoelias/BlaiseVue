@@ -1,5 +1,7 @@
 module ZephyrSecurity;
 
+import Url;
+
 interface
 
 type
@@ -32,6 +34,10 @@ function IsIpMatchOrCidr(borrow ip, rule: String) return Bool;
 function IsTrustedProxyIp(borrow peer_ip, trusted_list: String) return Bool;
 function ExtractForwardedClientIp(borrow peer_ip, x_forwarded_for, x_real_ip, trusted_list: String) return String;
 function ValidateJsonNestingDepth(borrow raw_json: String; max_depth: Int32) return Bool;
+function IsPrivateOrInternalIpv4(borrow ip: String) return Bool;
+function IsSafeOutboundHost(borrow host: String) return Bool;
+function IsSafeOutboundUrl(borrow raw_url: String) return Bool;
+function IsSafeRedirectUrl(borrow location: String) return Bool;
 
 implementation
 
@@ -406,5 +412,138 @@ begin
     end while;
     return true;
 end ValidateJsonNestingDepth;
+
+function IsPrivateOrInternalIpv4(borrow ip: String) return Bool is
+var
+    opt_ip: Option<UInt32>;
+    v: UInt32;
+    o1, o2: UInt32;
+begin
+    opt_ip := ParseIpv4UInt32(borrow ip);
+    if opt_ip.is_none then
+        return false;
+    end if;
+    v := opt_ip.value;
+    o1 := (v shr 24) and UInt32(255);
+    o2 := (v shr 16) and UInt32(255);
+
+    // 0.0.0.0/8 (unspecified/current network)
+    if o1 = UInt32(0) then return true; end if;
+    // 10.0.0.0/8 (RFC 1918)
+    if o1 = UInt32(10) then return true; end if;
+    // 100.64.0.0/10 (RFC 6598 CGNAT)
+    if (o1 = UInt32(100)) and (o2 >= UInt32(64)) and (o2 <= UInt32(127)) then return true; end if;
+    // 127.0.0.0/8 (loopback)
+    if o1 = UInt32(127) then return true; end if;
+    // 169.254.0.0/16 (link-local & cloud metadata 169.254.169.254)
+    if (o1 = UInt32(169)) and (o2 = UInt32(254)) then return true; end if;
+    // 172.16.0.0/12 (RFC 1918)
+    if (o1 = UInt32(172)) and (o2 >= UInt32(16)) and (o2 <= UInt32(31)) then return true; end if;
+    // 192.168.0.0/16 (RFC 1918)
+    if (o1 = UInt32(192)) and (o2 = UInt32(168)) then return true; end if;
+    // 224.0.0.0/4+ (multicast & reserved 240.0.0.0/4)
+    if o1 >= UInt32(224) then return true; end if;
+    return false;
+end IsPrivateOrInternalIpv4;
+
+function IsSafeOutboundHost(borrow host: String) return Bool is
+var
+    low, clean_h: String;
+begin
+    clean_h := Trim(host);
+    if (Length(borrow clean_h) = 0) or ZSecHasNullByte(borrow clean_h) then
+        return false;
+    end if;
+    if Contains(clean_h, "\r") or Contains(clean_h, "\n") or Contains(clean_h, " ") then
+        return false;
+    end if;
+    low := LowerCase(clean_h);
+    if (low = "localhost") or EndsWith(low, ".localhost") or
+       EndsWith(low, ".local") or EndsWith(low, ".internal") or
+       EndsWith(low, ".localdomain") or
+       (low = "::1") or (low = "[::1]") or (low = "::") or (low = "[::]") then
+        return false;
+    end if;
+    if StartsWith(low, "fe80:") or StartsWith(low, "[fe80:") or
+       StartsWith(low, "fc") or StartsWith(low, "[fc") or
+       StartsWith(low, "fd") or StartsWith(low, "[fd") then
+        // Block IPv6 link-local & unique local ULA when formatted cleanly
+        if Contains(low, ":") then
+            return false;
+        end if;
+    end if;
+    if IsPrivateOrInternalIpv4(borrow clean_h) then
+        return false;
+    end if;
+    return true;
+end IsSafeOutboundHost;
+
+function IsSafeOutboundUrl(borrow raw_url: String) return Bool is
+var
+    up_r: Result<Url.ParsedUrl, Url.UrlError>;
+    u: Url.ParsedUrl;
+    sch: String;
+    port: Int32;
+begin
+    if (Length(borrow Trim(raw_url)) = 0) or ZSecHasNullByte(borrow raw_url) then
+        return false;
+    end if;
+    if Contains(raw_url, "\r") or Contains(raw_url, "\n") then
+        return false;
+    end if;
+    up_r := Url.Parse(borrow raw_url);
+    if up_r.is_err then
+        return false;
+    end if;
+    u := up_r.value;
+    sch := LowerCase(Trim(u.scheme));
+    if (sch <> "http") and (sch <> "https") then
+        return false;
+    end if;
+    if Length(borrow Trim(u.userinfo)) > 0 then
+        // Reject user:pass@host authority confusion in outbound SSRF validation
+        return false;
+    end if;
+    port := Url.EffectivePort(borrow u);
+    if (port <= 0) or (port > 65535) then
+        return false;
+    end if;
+    return IsSafeOutboundHost(borrow u.host);
+end IsSafeOutboundUrl;
+
+function IsSafeRedirectUrl(borrow location: String) return Bool is
+var
+    clean, low, head_seg: String;
+    colon_idx, slash_idx: Int32;
+begin
+    clean := Trim(location);
+    if (Length(borrow clean) = 0) or ZSecHasNullByte(borrow clean) then
+        return false;
+    end if;
+    if Contains(clean, "\r") or Contains(clean, "\n") or Contains(clean, "\\") then
+        return false;
+    end if;
+    if not StartsWith(clean, "/") then
+        return false;
+    end if;
+    // Block protocol-relative //evil.com or /\evil.com open redirects
+    if StartsWith(clean, "//") or StartsWith(clean, "/\\") then
+        return false;
+    end if;
+    low := LowerCase(clean);
+    if Contains(low, "%5c") or Contains(low, "%0d") or Contains(low, "%0a") or Contains(low, "%00") then
+        return false;
+    end if;
+    // Reject sneaky scheme prefixes before first path segment if malformed
+    slash_idx := IndexOf(clean, "/");
+    colon_idx := IndexOf(clean, ":");
+    if (colon_idx > 0) and (colon_idx < slash_idx) then
+        head_seg := Substring(borrow low, 0, UInt32(colon_idx));
+        if Length(borrow head_seg) > 0 then
+            return false;
+        end if;
+    end if;
+    return true;
+end IsSafeRedirectUrl;
 
 end ZephyrSecurity.

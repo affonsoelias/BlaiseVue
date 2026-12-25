@@ -54,7 +54,27 @@ Standard Object Pascal BlaiseVue apps (`bv create`, `bv dev`, `bv build`, `bv np
     pacman -S --needed mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-clang mingw-w64-ucrt-x86_64-lld mingw-w64-ucrt-x86_64-pkgconf mingw-w64-ucrt-x86_64-sqlite3 mingw-w64-ucrt-x86_64-openssl mingw-w64-ucrt-x86_64-postgresql
     ```
   - On **Linux**, install `gcc clang lld pkg-config libsqlite3-dev libssl-dev libpq-dev`; on **macOS**, install `llvm lld pkg-config sqlite openssl@3 libpq` via Homebrew. See [59. DelSafe & Zephyr](59-delsafe-integration-and-zephyr-backend.md) and [30. WebAssembly Acceleration](30-wasm-acceleration.md).
-- **FPC `wasm32-wasi` (`ppcrosswasm32`)** *(Optional — BlaiseEdge WASI)*: Only needed for strict `bv edge build --strict-wasm` targeting `dist/edge/server.wasm` (installable via `fpcupdeluxe`); otherwise `bv edge build` falls back to native FPC automatically. See [62. Serverless Edge Computing](62-serverless-edge-blaiseedge.md).
+- **FPC `wasm32-wasi` (`ppcrosswasm32`)** *(Optional — BlaiseEdge WASI)*: Only needed when compiling strict `dist/edge/server.wasm` binaries (`bv edge build --strict-wasm`); otherwise `bv edge build` falls back to native FPC automatically. See the recommended side-by-side setup below.
+
+#### Recommended Side-by-Side Setup for FPC WebAssembly / WASI (`ppcrosswasm32` via FPCUPdeluxe)
+
+While **`ppcrosswasm32` (`wasm32-wasip1`)** is **not yet included in Free Pascal `stable` (`3.2.2`)** or bundled out-of-the-box in BlaiseVue's `vendor/` directory, the recommended approach is to install FPC `trunk` (`3.3.1+`) with the `wasm32-wasip1` cross-compiler **in a separate folder alongside your existing Lazarus IDE** using **[FPCUPdeluxe](https://github.com/LongDirtyAnimAlf/fpcupdeluxe/releases)**.
+
+Installing it side by side keeps your daily Lazarus `stable` IDE (`C:\lazarus` or FPCUPdeluxe `stable`), installed `.lpk` packages, window layouts, `bv mormot`, and `bv desktop` completely untouched.
+
+1. Download and open **[FPCUPdeluxe](https://github.com/LongDirtyAnimAlf/fpcupdeluxe/releases)**, set a dedicated install path such as **`C:\FPC_Trunk_wasm32`** (or `~/FPC_Trunk_wasm32` on Linux/macOS), and click **`Set install path`**.
+2. Open the **`Basic`** tab, select **`FPC version: trunk`** (`3.3.1+`), and click **`Only FPC`** *(no second Lazarus IDE is needed)*.
+3. Open the **`Cross`** tab, select **`CPU: wasm32`** and **`OS: wasip1`**, and click **`Install compiler`**.
+4. Verify detection with `bv doctor` or `bv path toolchains`:
+   - On Windows, `C:\FPC_Trunk_wasm32`, `C:\FPC_wasm32`, and `C:\fpcupdeluxe` are **auto-detected**.
+   - If you chose any other folder (or on Linux/macOS), register it globally with:
+     ```bash
+     bv path set wasm32 C:\YourCustomPath\FPC_Trunk_wasm32 --global
+     # Linux / macOS example:
+     bv path set wasm32 ~/FPC_Trunk_wasm32 --global
+     ```
+
+*(Keeping multiple external host installations? Use `bv path set <fpc|lazarus|delsafec|wasm32> <path> [--global]` to pin versions per project or globally — see [53. Compiler Search Paths & Legacy Pascal Migration](53-compiler-search-paths-and-legacy-migration.md) and [62. Serverless Edge Computing](62-serverless-edge-blaiseedge.md).)*
 
 > [!NOTE]
 > **Pas2JS & mORMot 2 are pre-bundled!**  
@@ -193,9 +213,10 @@ bv doctor
   [v] Git CLI:              git version 2.50.1 detected in PATH
   [v] Free Pascal (FPC):    v3.2.2 (system PATH)
   [v] InstantFPC:           v1.3 (system PATH)
-  [v] Lazarus IDE:          Detected (Full F9 and Desktop app support)
+  [v] Lazarus IDE:          C:\lazarus (C:\lazarus)
   [v] Pas2JS (Bundled):     v3.2.0 verified at vendor\pas2js\...
   [v] Synopse mORMot 2:     Verified at vendor\mormot2
+  [v] FPC wasm32-wasi:      C:\FPC_Trunk_wasm32\fpc\bin\x86_64-win64\ppcrosswasm32.exe (FPC_Trunk_wasm32)
 
 [2] Ecosystem & Testing Tools:
   [v] Python 3:             v3.13.12 (system PATH, recommended for tool packages)

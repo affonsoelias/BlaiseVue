@@ -49,6 +49,7 @@ type
   TBlaiseServerApp = class
   private
     FPort: RawUtf8;
+    FCorsOrigin: RawUtf8;
     FDistPath: string;
     FServer: TWebSocketServer;
     FWSProtocol: TBlaiseWebSocketProtocol;
@@ -110,10 +111,20 @@ end;
 { TBlaiseServerApp }
 
 constructor TBlaiseServerApp.Create(const APort: RawUtf8; const ADistPath: string);
+var
+  EnvCors: string;
 begin
   inherited Create;
   FPort := APort;
   FDistPath := ADistPath;
+  EnvCors := Trim(GetEnvironmentVariable('BLAISE_CORS_ORIGIN'));
+  if EnvCors <> '' then
+    FCorsOrigin := RawUtf8(EnvCors)
+  else
+  begin
+    FCorsOrigin := '*';
+    WriteLn('[SECURITY WARNING] BLAISE_CORS_ORIGIN env var is unset; using CORS "*" for local dev. Set BLAISE_CORS_ORIGIN in production!');
+  end;
   FStartTime := Now;
   FRequestCount := 0;
   FDbQueriesCount := 0;
@@ -437,10 +448,14 @@ begin
   if qPos > 0 then
     CleanUrl := Copy(CleanUrl, 1, qPos - 1);
 
-  // 1. CORS Pre-flight and Headers
-  Ctxt.OutCustomHeaders := 'Access-Control-Allow-Origin: *'#13#10 +
+  // 1. CORS Pre-flight & Production Security Headers
+  Ctxt.OutCustomHeaders := 'Access-Control-Allow-Origin: ' + FCorsOrigin + #13#10 +
+                           'Vary: Origin'#13#10 +
                            'Access-Control-Allow-Headers: Content-Type, Authorization, X-Requested-With, X-BlaiseVue-RPC, X-BlaiseVue-Pack'#13#10 +
-                           'Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS';
+                           'Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS'#13#10 +
+                           'X-Content-Type-Options: nosniff'#13#10 +
+                           'X-Frame-Options: SAMEORIGIN'#13#10 +
+                           'Referrer-Policy: strict-origin-when-cross-origin';
   if Ctxt.Method = 'OPTIONS' then
   begin
     Ctxt.OutContent := '';

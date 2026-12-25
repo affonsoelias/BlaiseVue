@@ -41,6 +41,7 @@ type
     FCrudCustomer: TCrudCustomerService;
     FCrudProduct: TCrudProductService;
     FAuthService: TAuthService;
+    FRequireAuth: Boolean;
     FStartTime: TDateTime;
     FOnBroadcast: TBroadcastEventProc;
 
@@ -58,9 +59,19 @@ type
       const Payload: RawUtf8): Boolean;
 
     property OnBroadcast: TBroadcastEventProc read FOnBroadcast write FOnBroadcast;
+    property RequireAuth: Boolean read FRequireAuth write FRequireAuth;
   end;
 
 implementation
+
+function EscapeRpcJsonStr(const S: RawUtf8): RawUtf8;
+begin
+  Result := StringReplace(S, '\', '\\', [rfReplaceAll]);
+  Result := StringReplace(Result, '"', '\"', [rfReplaceAll]);
+  Result := StringReplace(Result, #13, '\r', [rfReplaceAll]);
+  Result := StringReplace(Result, #10, '\n', [rfReplaceAll]);
+  Result := StringReplace(Result, #9, '\t', [rfReplaceAll]);
+end;
 
 { TRpcDispatcher }
 
@@ -71,6 +82,7 @@ begin
   FCrudCustomer := ACrudCustomer;
   FCrudProduct := ACrudProduct;
   FAuthService := AAuthService;
+  FRequireAuth := False;
   FStartTime := Now;
 end;
 
@@ -299,8 +311,14 @@ begin
     Exit;
 
   Result := True;
-  HttpResult := HTTP_SUCCESS;
   Ctxt.OutContentType := JSON_CONTENT_TYPE;
+  if FRequireAuth and ((FAuthService = nil) or (not FAuthService.RequireAuth(Ctxt, HttpResult))) then
+  begin
+    if HttpResult = 0 then HttpResult := 401;
+    Ctxt.OutContent := '{"jsonrpc":"2.0","error":{"code":-32001,"message":"Unauthorized"},"id":null}';
+    Exit;
+  end;
+  HttpResult := HTTP_SUCCESS;
 
   // Check for high-throughput packing mode header
   IsPack := Pos('X-BLAISEVUE-PACK', UpperCase(Ctxt.InHeaders)) > 0;
@@ -367,7 +385,7 @@ begin
   else
   begin
     Ctxt.OutContent :=
-      '{"jsonrpc":"2.0","error":{"code":' + IntToStr(ErrorCode) + ',"message":"' + ErrorMsg + '"},"id":' + IntToStr(ReqId) + '}';
+      '{"jsonrpc":"2.0","error":{"code":' + IntToStr(ErrorCode) + ',"message":"' + EscapeRpcJsonStr(ErrorMsg) + '"},"id":' + IntToStr(ReqId) + '}';
   end;
 end;
 
@@ -410,7 +428,7 @@ begin
       else
       begin
         OutResp := '{"event":"rpc_response","data":{"jsonrpc":"2.0","error":{"code":' +
-          IntToStr(ErrorCode) + ',"message":"' + ErrorMsg + '"},"id":' + IntToStr(ReqId) + '}}';
+          IntToStr(ErrorCode) + ',"message":"' + EscapeRpcJsonStr(ErrorMsg) + '"},"id":' + IntToStr(ReqId) + '}}';
       end;
 
       Frame.opcode := focText;

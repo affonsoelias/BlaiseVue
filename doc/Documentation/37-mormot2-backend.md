@@ -384,8 +384,10 @@ With BlaiseVue, developer velocity is multiplied through the **Full-Stack CRUD &
 ### 1. Command Syntax & Supported Types
 
 ```bash
-bv mormot crud <ModelName> [field:type...]
+bv mormot crud <ModelName> [field:type...] [--protected]
 ```
+
+Pass `--protected` to enforce Bearer JWT authentication (`FAuthService.RequireAuth`, auto-scaffolding `AuthService.pas` if absent) on all generated `/api/<models>` endpoints, and always set `BLAISE_JWT_SECRET` and `BLAISE_CORS_ORIGIN` in production environments (`ServerApp.pas` automatically emits `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`, and `Referrer-Policy`). See **[64. Security & Production Hardening Guide](64-security-and-production-hardening.md)**.
 
 | Type Identifier | Pascal Backend Type | JavaScript Frontend Type | Input Element |
 |---|---|---|---|

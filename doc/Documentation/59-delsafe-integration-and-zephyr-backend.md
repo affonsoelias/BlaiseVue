@@ -116,6 +116,9 @@ When transpiling `.bv` files with `<script lang="delsafe">`:
 - Entries in `uses="..."` are resolved automatically:
   - Matching `.dels` modules generate DelSafe `import <module>;` clauses.
   - Matching `.pas` service units in `src/services/` get thin typed wrappers automatically so reactive templates can invoke Object Pascal functions directly alongside DelSafe methods.
+- Inside `<script lang="delsafe">`, BlaiseVue supports both semicolon (`a: Int32; b: Int32`) and comma (`a: Int32, b: Int32`) parameter separators as well as `public` / `private` modifiers (`private` helpers stay encapsulated in `implementation`, while `public` / default routines become template-callable).
+- **DelSafe `0.7.0` module rules**: Standalone service/library `.dels` modules without `program Main;` must keep the Object Pascal unit structure (`interface` ... `implementation` ... `end <module>.`), whereas application entrypoints (such as `zephyr_server.dels` or `*.test.dels`) can define a flat file directly ending in `program Main; ... end <module>.`.
+- **`bv zephyr init` production defaults**: Generated `server-zephyr/zephyr_server.dels` reads `BLAISE_CORS_ORIGIN` via `Env.GetOr("BLAISE_CORS_ORIGIN", "*")` and guards `ItemPayload.FromJSON` inside `try ... except`, passing `bv test security --strict` cleanly out of the box.
 - Scalar return types (`Float64`, `Int32`, `Bool`, `String`) in `methods:` are mapped to typed Pascal wrappers (`Double`, `Integer`, `Boolean`, `string`), allowing direct composition in template expressions.
 
 ---

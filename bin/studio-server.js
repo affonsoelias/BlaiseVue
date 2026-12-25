@@ -919,9 +919,16 @@ server.on('upgrade', (req, socket) => {
     }
   }));
 
+  const MAX_STUDIO_WS_BYTES = 2 * 1024 * 1024;
   let rxBuf = Buffer.alloc(0);
   socket.on('data', (chunk) => {
     rxBuf = Buffer.concat([rxBuf, chunk]);
+    if (rxBuf.length > MAX_STUDIO_WS_BYTES) {
+      wsClients.delete(client);
+      telemetryState.connectedClients.delete(clientId);
+      socket.destroy();
+      return;
+    }
     while (rxBuf.length >= 2) {
       const opcode = rxBuf[0] & 0x0f;
       const masked = (rxBuf[1] & 0x80) !== 0;
@@ -933,8 +940,21 @@ server.on('upgrade', (req, socket) => {
         offset += 2;
       } else if (len === 127) {
         if (rxBuf.length < offset + 8) return;
-        len = Number(rxBuf.readBigUInt64BE(offset));
+        const bigLen = rxBuf.readBigUInt64BE(offset);
+        if (bigLen > BigInt(MAX_STUDIO_WS_BYTES)) {
+          wsClients.delete(client);
+          telemetryState.connectedClients.delete(clientId);
+          socket.destroy();
+          return;
+        }
+        len = Number(bigLen);
         offset += 8;
+      }
+      if (len > MAX_STUDIO_WS_BYTES) {
+        wsClients.delete(client);
+        telemetryState.connectedClients.delete(clientId);
+        socket.destroy();
+        return;
       }
       const maskLen = masked ? 4 : 0;
       if (rxBuf.length < offset + maskLen + len) return;

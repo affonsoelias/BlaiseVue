@@ -121,3 +121,12 @@ Projects declare both npm packages and BlaiseVue ecosystem libraries cleanly in 
 ```
 
 Running **`bv install`** (with no package argument) restores `node_modules/` via `npm install`, installs declared `blaisevue.libraries` into `lib/`, and executes `bv npm sync` in a single reproducible step. *(Passing a package name like `bv install <pkg>` continues to delegate directly to `bv lib install <pkg>`.)*
+
+---
+
+## 4. Binding Ejection, Reserved Exports & Security Guarantees
+
+- **`bv npm dts <pkg>` vs `--eject`**: Running `bv npm dts <pkg>` regenerates `generated/npm/uNpm_<Pkg>.pas` cleanly without touching `src/`. Pass `--eject` when you explicitly want an editable copy inside `src/bindings/uNpm_<Pkg>.pas`.
+- **JS Reserved Keyword Safety in `bv npm build`**: Exported Pascal/DelSafe identifiers that match JavaScript reserved keywords (such as `yield` or `delete`) are safely aliased (`const _bv_exp_<name> = ...; export { _bv_exp_<name> as <name> };`) in `dist/index.mjs` and `dist/index.d.ts` so ESM consumers never hit syntax errors.
+- **Path & Shell Containment**: `bv npm sync` restricts every resolved `exports`, `main`, `module`, `types`, `style`, and `blaisevue.paths` target strictly inside `node_modules/<pkg>/` (`resolveSafeInside`), validates binding unit identifiers, prevents `<importmap>` token breakouts in `dist/index.html`, and blocks shell metacharacters on `bv npm install`/`remove`/`publish`.
+- **Dependency Vulnerability Auditing**: Running [`bv test security`](64-security-and-production-hardening.md) in any project automatically executes `npm audit --omit=dev --audit-level=high` whenever `package-lock.json` is present.

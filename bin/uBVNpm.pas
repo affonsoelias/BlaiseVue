@@ -131,6 +131,39 @@ begin
   end;
 end;
 
+function IsSafeNpmArg(const S: string): Boolean;
+var
+  I: Integer;
+  C: Char;
+begin
+  Result := False;
+  if Trim(S) = '' then Exit;
+  for I := 1 to Length(S) do
+  begin
+    C := S[I];
+    if (Ord(C) < 32) or (C in ['&', '|', ';', '<', '>', '$', '`', '"', '''']) then
+      Exit;
+  end;
+  Result := True;
+end;
+
+function IsSafeManifestToken(const S: string): Boolean;
+var
+  I: Integer;
+  C: Char;
+begin
+  Result := False;
+  if S = '' then Exit;
+  if Pos('..', S) > 0 then Exit;
+  for I := 1 to Length(S) do
+  begin
+    C := S[I];
+    if (Ord(C) < 32) or (C in ['<', '>', '"', '''', '`', '\']) then
+      Exit;
+  end;
+  Result := True;
+end;
+
 function RunShellCommand(const WorkDir, CmdStr: string): Integer;
 var
   OldDir: string;
@@ -502,6 +535,9 @@ begin
       EntryFile := AssetObj.Get('entryFile', '');
       EntryRel := StringReplace(AssetObj.Get('entryRel', ''), '\', '/', [rfReplaceAll]);
       if (PkgName = '') or (PkgSlug = '') or (EntryRel = '') then Continue;
+      if (not IsSafeManifestToken(PkgName)) or (not IsSafeManifestToken(PkgSlug)) or
+         (not IsSafeManifestToken(EntryRel)) then Continue;
+      if (GlobalName <> '') and (not IsSafeManifestToken(GlobalName)) then Continue;
 
       DestDir := VendorJsRoot + PkgSlug;
       ForceDirectories(DestDir);
@@ -541,9 +577,12 @@ begin
           begin
             ForceDirectories(VendorCssRoot + PkgSlug);
             CssDestName := ExtractFileName(CssFile);
-            TBVUpgrade.CopyFileStream(CssFile, VendorCssRoot + PkgSlug + DirectorySeparator + CssDestName);
-            HeadCssTags := HeadCssTags + '  <link rel="stylesheet" href="css/vendor/' +
-              PkgSlug + '/' + CssDestName + CacheSuffix + '">' + #10;
+            if IsSafeManifestToken(CssDestName) then
+            begin
+              TBVUpgrade.CopyFileStream(CssFile, VendorCssRoot + PkgSlug + DirectorySeparator + CssDestName);
+              HeadCssTags := HeadCssTags + '  <link rel="stylesheet" href="css/vendor/' +
+                PkgSlug + '/' + CssDestName + CacheSuffix + '">' + #10;
+            end;
           end;
         end;
       end;
@@ -585,7 +624,6 @@ begin
     end
     else if EsmAwaitLines <> '' then
     begin
-      Delete(EsmAwaitLines, Length(EsmAwaitLines) - 1, 2); // strip trailing ",\n" -> check below
       // Trim trailing comma before newline cleanly
       EsmAwaitLines := TrimRight(EsmAwaitLines);
       if (Length(EsmAwaitLines) > 0) and (EsmAwaitLines[Length(EsmAwaitLines)] = ',') then
@@ -707,7 +745,7 @@ begin
       Halt(1);
     end;
     WriteLn('=== BlaiseVue npm TypeScript -> Pascal Binding Generator ===');
-    RC := RunNpmSyncHelper(ProjectDir, SDKDir, Arg1, True, SyncJson);
+    RC := RunNpmSyncHelper(ProjectDir, SDKDir, Arg1, EjectFlag, SyncJson);
     if RC <> 0 then
     begin
       if Trim(SyncJson) <> '' then WriteLn(SyncJson);
@@ -728,6 +766,13 @@ begin
     end
     else
     begin
+      if (not IsSafeNpmArg(Arg1)) or
+         ((Arg2 <> '') and (Copy(Arg2, 1, 2) <> '--') and (not IsSafeNpmArg(Arg2))) or
+         ((Arg3 <> '') and (Copy(Arg3, 1, 2) <> '--') and (not IsSafeNpmArg(Arg3))) then
+      begin
+        WriteLn('ERROR: Unsafe characters detected in npm package argument. Shell metacharacters are blocked.');
+        Halt(1);
+      end;
       CmdArgs := Arg1;
       if (Arg2 <> '') and (Copy(Arg2, 1, 2) <> '--') then CmdArgs := CmdArgs + ' ' + Arg2;
       if (Arg3 <> '') and (Copy(Arg3, 1, 2) <> '--') then CmdArgs := CmdArgs + ' ' + Arg3;
@@ -752,6 +797,11 @@ begin
     if Trim(Arg1) = '' then
     begin
       WriteLn('Usage: bv npm remove <package-name>');
+      Halt(1);
+    end;
+    if not IsSafeNpmArg(Arg1) then
+    begin
+      WriteLn('ERROR: Unsafe characters detected in npm package argument. Shell metacharacters are blocked.');
       Halt(1);
     end;
     WriteLn('Removing npm package: ', Arg1, ' ...');
@@ -892,7 +942,15 @@ begin
       RunTestsProc('', False);
     end;
     PackOut := 'npm publish';
-    if Arg1 <> '' then PackOut := PackOut + ' ' + Arg1;
+    if Arg1 <> '' then
+    begin
+      if not IsSafeNpmArg(Arg1) then
+      begin
+        WriteLn('ERROR: Unsafe characters detected in npm publish argument. Shell metacharacters are blocked.');
+        Halt(1);
+      end;
+      PackOut := PackOut + ' ' + Arg1;
+    end;
     RC := RunShellCommand(ProjectDir, PackOut);
     if RC <> 0 then
     begin

@@ -47,6 +47,7 @@ function DecodeClientFrameOpcode(borrow hex_data: String) return Int32;
 function DecodeClientFramePayload(borrow hex_data: String) return String;
 function DecodeClientFrameRawBytes(borrow hex_data: String) return array of UInt8;
 function DecodeClientFrameConsumedBytes(borrow hex_data: String) return Int32;
+function IsOversizedClientFrame(borrow hex_data: String) return Bool;
 
 function NewWsFragmentState() return WsFragmentState;
 function FeedWsFrame(mut borrow st: WsFragmentState; opcode: Int32; fin: Bool; borrow frame_payload: array of UInt8) return WsMessageResult;
@@ -490,6 +491,35 @@ begin
     return header_len + plen;
 end DecodeClientFrameConsumedBytes;
 
+function IsOversizedClientFrame(borrow hex_data: String) return Bool is
+var
+    bytes: array of Int32;
+    blen, b1, plen: Int32;
+begin
+    bytes := HexToBytes(borrow hex_data);
+    blen := Int32(Length(bytes));
+    if blen < 2 then
+        return false;
+    end if;
+    b1 := bytes[1];
+    plen := b1 and $7F;
+    if plen = 126 then
+        if blen < 4 then
+            return false;
+        end if;
+        plen := (bytes[2] shl 8) or bytes[3];
+    else if plen = 127 then
+        if blen < 10 then
+            return false;
+        end if;
+        if (bytes[2] <> 0) or (bytes[3] <> 0) or (bytes[4] <> 0) or (bytes[5] <> 0) or (bytes[6] >= $80) then
+            return true;
+        end if;
+        plen := (bytes[6] shl 24) or (bytes[7] shl 16) or (bytes[8] shl 8) or bytes[9];
+    end if;
+    return (plen < 0) or (plen > 4194304);
+end IsOversizedClientFrame;
+
 function DecodeClientFrameFin(borrow hex_data: String) return Bool is
 var
     bytes: array of Int32;
@@ -550,7 +580,7 @@ begin
     if masked then
         off := off + 4;
     end if;
-    if blen < (off + plen) then
+    if (plen < 0) or (plen > 4194304) or (blen < (off + plen)) then
         return out_bytes;
     end if;
 
@@ -624,6 +654,19 @@ begin
                 error_msg: "Unexpected continuation frame"
             );
         end if;
+        if (n < 0) or (Int32(Length(borrow st.buffer)) + n > 4194304) then
+            st.in_fragment := false;
+            st.initial_opcode := 0;
+            st.buffer := EmptyU8Slice();
+            return WsMessageResult(
+                ready: false,
+                has_error: true,
+                opcode: 0,
+                payload_bytes: EmptyU8Slice(),
+                payload_text: "",
+                error_msg: "WebSocket message exceeds max size limit (4 MiB)"
+            );
+        end if;
         i := 0;
         while i < n do
             st.buffer.Push(frame_payload[i]);
@@ -638,6 +681,16 @@ begin
                 payload_bytes: EmptyU8Slice(),
                 payload_text: "",
                 error_msg: "New data frame received before previous fragmented message finished"
+            );
+        end if;
+        if (n < 0) or (n > 4194304) then
+            return WsMessageResult(
+                ready: false,
+                has_error: true,
+                opcode: opcode,
+                payload_bytes: EmptyU8Slice(),
+                payload_text: "",
+                error_msg: "WebSocket frame exceeds max size limit (4 MiB)"
             );
         end if;
         if not fin then

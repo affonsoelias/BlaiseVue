@@ -93,7 +93,7 @@ function getFreePort() {
 
 function httpGetJson(urlStr) {
   return new Promise((resolve, reject) => {
-    const req = http.get(urlStr, (res) => {
+    const req = http.get(urlStr, { agent: false }, (res) => {
       let body = '';
       res.setEncoding('utf8');
       res.on('data', (d) => { body += d; });
@@ -116,7 +116,7 @@ async function waitForHttpStatus(urlStr, timeoutMs = 10000) {
   while (Date.now() < deadline) {
     try {
       await new Promise((resolve, reject) => {
-        const req = http.get(urlStr, (res) => {
+        const req = http.get(urlStr, { agent: false }, (res) => {
           res.resume();
           if (res.statusCode >= 200 && res.statusCode < 500) resolve();
           else reject(new Error(`HTTP ${res.statusCode}`));
@@ -538,7 +538,7 @@ async function main() {
     await new Promise((resolve, reject) => {
       const req = http.request(
         `http://127.0.0.1:${studioPort}/api/schema`,
-        { method: 'POST', headers: { 'Content-Type': 'application/json' } },
+        { method: 'POST', agent: false, headers: { 'Content-Type': 'application/json' } },
         (res) => { res.resume(); res.statusCode === 200 ? resolve() : reject(new Error(`schema HTTP ${res.statusCode}`)); }
       );
       req.on('error', reject);
@@ -560,7 +560,7 @@ async function main() {
     await new Promise((resolve, reject) => {
       const req = http.request(
         `http://127.0.0.1:${studioPort}/api/telemetry/ingest`,
-        { method: 'POST', headers: { 'Content-Type': 'application/json' } },
+        { method: 'POST', agent: false, headers: { 'Content-Type': 'application/json' } },
         (res) => { res.resume(); res.statusCode === 200 ? resolve() : reject(new Error(`ingest HTTP ${res.statusCode}`)); }
       );
       req.on('error', reject);
@@ -605,7 +605,7 @@ async function main() {
     const genRes = await new Promise((resolve, reject) => {
       const req = http.request(
         `http://127.0.0.1:${studioPort}/api/actions/schema-generate`,
-        { method: 'POST', headers: { 'Content-Type': 'application/json' } },
+        { method: 'POST', agent: false, headers: { 'Content-Type': 'application/json' } },
         (res) => {
           let body = '';
           res.setEncoding('utf8');
@@ -646,9 +646,20 @@ async function main() {
       const zephyrProj = path.join(tmpBase, 'zephyr_e2e');
       runBv(['create', 'zephyr_e2e', '--zephyr', '--no-git'], tmpBase, 60000);
       runBv(['zephyr', 'build', '--target=pascal'], zephyrProj, 90000);
+      const zExe = path.join(
+        zephyrProj,
+        'server-zephyr',
+        'bin',
+        process.platform === 'win32' ? 'zephyr_server.exe' : 'zephyr_server'
+      );
+      assert.ok(fs.existsSync(zExe), 'Expected compiled zephyr_server binary');
+      const selfTestOut = execFileSync(zExe, ['--self-test'], { encoding: 'utf8', timeout: 30000 });
+      assert.ok(selfTestOut.includes('ZEPHYR_SERVER_SELF_TEST_OK'), `Zephyr self-test failed:\n${selfTestOut}`);
+      const zSecOut = runBv(['test', 'security', '--strict'], zephyrProj, 60000);
+      assert.ok(zSecOut.includes('0 warning(s) | 0 critical failure(s)'), `Expected clean strict audit on Zephyr starter:\n${zSecOut}`);
       const zOut = runBv(['zephyr', 'status'], zephyrProj, 60000);
       assert.ok(zOut.includes('Zephyr') || zOut.includes('server-zephyr'), 'Expected bv zephyr status output');
-      console.log('[PASS] 4/4 Clean starter mORMot build + Zephyr clean starter build/status verified');
+      console.log('[PASS] 4/4 Clean starter mORMot build + Zephyr clean starter build/self-test/strict-security verified');
     } else {
       console.log('[PASS] 4/4 Clean starter mORMot build verified (Zephyr optional delsafec check skipped)');
     }

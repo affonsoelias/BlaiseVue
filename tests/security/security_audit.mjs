@@ -103,6 +103,66 @@ async function stopProc(proc) {
   });
 }
 
+function crc32Buf(buf) {
+  let c = 0xFFFFFFFF;
+  for (let i = 0; i < buf.length; i++) {
+    c ^= buf[i];
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+  }
+  return (c ^ 0xFFFFFFFF) >>> 0;
+}
+
+function buildStoredZip(entryName, contentStr) {
+  const nameBuf = Buffer.from(entryName, 'utf8');
+  const dataBuf = Buffer.from(contentStr, 'utf8');
+  const crc = crc32Buf(dataBuf);
+
+  const lfh = Buffer.alloc(30 + nameBuf.length);
+  lfh.writeUInt32LE(0x04034b50, 0);
+  lfh.writeUInt16LE(20, 4);
+  lfh.writeUInt16LE(0, 6);
+  lfh.writeUInt16LE(0, 8);
+  lfh.writeUInt32LE(0, 10);
+  lfh.writeUInt32LE(crc, 14);
+  lfh.writeUInt32LE(dataBuf.length, 18);
+  lfh.writeUInt32LE(dataBuf.length, 22);
+  lfh.writeUInt16LE(nameBuf.length, 26);
+  lfh.writeUInt16LE(0, 28);
+  nameBuf.copy(lfh, 30);
+
+  const cdh = Buffer.alloc(46 + nameBuf.length);
+  cdh.writeUInt32LE(0x02014b50, 0);
+  cdh.writeUInt16LE(20, 4);
+  cdh.writeUInt16LE(20, 6);
+  cdh.writeUInt16LE(0, 8);
+  cdh.writeUInt16LE(0, 10);
+  cdh.writeUInt32LE(0, 12);
+  cdh.writeUInt32LE(crc, 16);
+  cdh.writeUInt32LE(dataBuf.length, 20);
+  cdh.writeUInt32LE(dataBuf.length, 24);
+  cdh.writeUInt16LE(nameBuf.length, 28);
+  cdh.writeUInt16LE(0, 30);
+  cdh.writeUInt16LE(0, 32);
+  cdh.writeUInt16LE(0, 34);
+  cdh.writeUInt16LE(0, 36);
+  cdh.writeUInt32LE(0, 38);
+  cdh.writeUInt32LE(0, 42);
+  nameBuf.copy(cdh, 46);
+
+  const offset = lfh.length + dataBuf.length;
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(1, 8);
+  eocd.writeUInt16LE(1, 10);
+  eocd.writeUInt32LE(cdh.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  eocd.writeUInt16LE(0, 20);
+
+  return Buffer.concat([lfh, dataBuf, cdh, eocd]);
+}
+
 function hasCommand(cmd) {
   try {
     execFileSync(process.platform === 'win32' ? 'where' : 'which', [cmd], { stdio: 'ignore' });
@@ -163,7 +223,7 @@ async function main() {
       assert.ok(!atk.body.includes('DEV_PKG_SECRET'), `package.json leaked on ${attackPath}`);
     }
     await stopProc(devProc);
-    console.log('[PASS] 1/5 dev-server.js blocks sibling-prefix, encoded, and null-byte path traversal');
+    console.log('[PASS] 1/8 dev-server.js blocks sibling-prefix, encoded, and null-byte path traversal');
 
     // =========================================================================
     // 2. edge-server.js Body Size DoS (413) & Header Splitting Protection
@@ -193,7 +253,7 @@ async function main() {
       assert.ok(/ECONNRESET|EPIPE|413/.test(String(err.code || err.message)), `Unexpected edge DoS error: ${err}`);
     }
     await stopProc(edgeProc);
-    console.log('[PASS] 2/5 edge-server.js enforces 2 MiB body cap (413 DoS guard)');
+    console.log('[PASS] 2/8 edge-server.js enforces 2 MiB body cap (413 DoS guard)');
 
     // =========================================================================
     // 3. studio-server.js Cross-Site CSRF Origin & Command Arg Injection Guards
@@ -259,8 +319,41 @@ async function main() {
       sock.setTimeout(3000, () => { sock.destroy(); resolve(false); });
     });
     assert.ok(wsRejected, 'Studio WebSocket must reject non-loopback Origin upgrades');
+
+    // Valid loopback WS client claiming oversized 64 MiB frame must be dropped cleanly (DoS guard)
+    const wsOversizedDropped = await new Promise((resolve) => {
+      const wsKey = crypto.randomBytes(16).toString('base64');
+      const sock = net.createConnection({ host: '127.0.0.1', port: studioPort }, () => {
+        sock.write(
+          `GET /ws HTTP/1.1\r\n` +
+          `Host: 127.0.0.1:${studioPort}\r\n` +
+          `Origin: http://127.0.0.1:${studioPort}\r\n` +
+          `Upgrade: websocket\r\n` +
+          `Connection: Upgrade\r\n` +
+          `Sec-WebSocket-Key: ${wsKey}\r\n` +
+          `Sec-WebSocket-Version: 13\r\n\r\n`
+        );
+      });
+      let upgraded = false;
+      sock.on('data', (d) => {
+        if (!upgraded && d.toString('utf8').includes('101 Switching Protocols')) {
+          upgraded = true;
+          // Masked binary header declaring 64 MiB length (0x82, 0xFF, 8-byte uint64 = 67108864)
+          const bigHdr = Buffer.alloc(14, 0);
+          bigHdr[0] = 0x82;
+          bigHdr[1] = 0xFF;
+          bigHdr.writeBigUInt64BE(67108864n, 2);
+          sock.write(bigHdr);
+        }
+      });
+      sock.on('close', () => resolve(upgraded));
+      sock.on('error', () => resolve(upgraded));
+      sock.setTimeout(3000, () => { sock.destroy(); resolve(false); });
+    });
+    assert.ok(wsOversizedDropped, 'Studio WebSocket must drop connections sending frames > 2 MiB');
+
     await stopProc(studioProc);
-    console.log('[PASS] 3/5 studio-server.js blocks cross-origin CSRF POSTs, WS upgrades, and bad CRUD identifiers');
+    console.log('[PASS] 3/8 studio-server.js blocks cross-origin CSRF POSTs, WS upgrades, oversized WS frames, and bad CRUD identifiers');
 
     // =========================================================================
     // 4. Generated `bv mormot auth` Hardening Invariants (CLI Generator)
@@ -277,13 +370,21 @@ async function main() {
         stdio: 'ignore',
         timeout: 60000
       });
+      execFileSync(BV_BIN, ['mormot', 'crud', 'Invoice', 'total:currency', '--protected'], {
+        cwd: authGenProj,
+        stdio: 'ignore',
+        timeout: 60000
+      });
       const genAuthSrc = fs.readFileSync(path.join(authGenProj, 'server-mormot', 'AuthService.pas'), 'utf8');
       const genServerSrc = fs.readFileSync(path.join(authGenProj, 'server-mormot', 'ServerApp.pas'), 'utf8');
       assert.ok(genAuthSrc.includes("if AlgVal <> 'HS256' then Exit;"), 'Generated AuthService must verify JWT alg=HS256');
       assert.ok(genAuthSrc.includes("ConstantTimeEqualUtf8"), 'Generated AuthService must use constant-time signature check');
+      assert.ok(genAuthSrc.includes("pbkdf2_sha256$10000$"), 'Generated AuthService must use PBKDF2-HMAC-SHA256 with random salt');
       assert.ok(genAuthSrc.includes("NewEntry.User.Role := 'user';"), 'Generated AuthService must not allow self-assigned admin role');
       assert.ok(genServerSrc.includes("HTTP_FORBIDDEN"), 'Generated ServerApp must enforce 403 path traversal guard');
-      console.log('[PASS] 4/5 `bv mormot auth` & fullstack templates embed hardened JWT/RBAC/path guards');
+      assert.ok(genServerSrc.includes("FAuthService.HandleRequest"), 'Generated ServerApp must wire FAuthService.HandleRequest');
+      assert.ok(genServerSrc.includes("FAuthService.RequireAuth"), 'Generated --protected CRUD route must enforce FAuthService.RequireAuth');
+      console.log('[PASS] 4/8 `bv mormot auth` & `--protected` CRUD embed PBKDF2/JWT/RBAC/path guards');
     }
 
     // =========================================================================
@@ -306,10 +407,14 @@ async function main() {
       const mPort = await getFreePort();
       const mProc = spawn(demoServerExe, ['--port', String(mPort), '--dist', demoDistDir], {
         cwd: path.join(demoDir, 'server-mormot'),
+        env: { ...process.env, BLAISE_CORS_ORIGIN: 'https://app.blaisevue.example' },
         stdio: ['pipe', 'ignore', 'ignore']
       });
       children.push(mProc);
-      await waitForPortReady(mPort, '/api/status');
+      const statusProbe = await waitForPortReady(mPort, '/api/status');
+      assert.equal(statusProbe.headers['access-control-allow-origin'], 'https://app.blaisevue.example');
+      assert.equal(statusProbe.headers['x-content-type-options'], 'nosniff');
+      assert.equal(statusProbe.headers['x-frame-options'], 'SAMEORIGIN');
 
       // 5a. Static path traversal attacks against live mORMot ServerApp
       for (const atkPath of ['/../package.json', '/%2e%2e/package.json', '/..%5cpackage.json', '/%00index.html']) {
@@ -351,6 +456,27 @@ async function main() {
       });
       assert.equal(forgedRes.status, 401, 'Tampered HS256 JWT must be rejected with 401');
 
+      // 5c-bis. Verify PBKDF2-HMAC-SHA256 login works with valid password & rejects wrong password
+      const badLoginRes = await nodeHttpRequest({
+        port: mPort,
+        method: 'POST',
+        reqPath: '/api/auth/login',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'admin@blaisevue.dev', password: 'wrong-password' })
+      });
+      assert.equal(badLoginRes.status, 401, 'Invalid password must return 401');
+
+      const okLoginRes = await nodeHttpRequest({
+        port: mPort,
+        method: 'POST',
+        reqPath: '/api/auth/login',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'admin@blaisevue.dev', password: 'admin123' })
+      });
+      assert.equal(okLoginRes.status, 200, 'Seeded PBKDF2 admin login must succeed');
+      const okLoginJson = JSON.parse(okLoginRes.body);
+      assert.ok(okLoginJson.token && okLoginJson.user.role === 'admin');
+
       // 5d. SSR HTML / inline <script> XSS breakout test (both 404 product path & 200 order/blog path)
       const ssrNotFoundXss = await rawHttpRequest({
         port: mPort,
@@ -376,10 +502,206 @@ async function main() {
       assert.ok(!ssrOrder200.body.includes('<img_onerror=alert(3)>'), 'SSR 200 route must HTML/JSON-escape angle brackets');
       assert.ok(ssrOrder200.body.includes('&lt;img_onerror=alert(3)&gt;') || ssrOrder200.body.includes('\\u003cimg_onerror=alert(3)\\u003e'));
 
+      // 5e. Verify CRUD JSON escaping on quotes, newlines, and tabs
+      const crudCreateRes = await nodeHttpRequest({
+        port: mPort,
+        method: 'POST',
+        reqPath: '/api/products',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Hardened"\nLine\tProduct',
+          category: 'Security\r\nTest',
+          price: 19.99,
+          stock: 3
+        })
+      });
+      assert.equal(crudCreateRes.status, 201);
+      const parsedProduct = JSON.parse(crudCreateRes.body);
+      assert.equal(parsedProduct.data.name, 'Hardened"\nLine\tProduct');
+
       await stopProc(mProc);
-      console.log('[PASS] 5/5 Live mORMot 2 binary blocks traversal, role escalation, alg:none JWT, and SSR XSS');
+      console.log('[PASS] 5/8 Live mORMot 2 binary blocks traversal, role escalation, alg:none JWT, SSR XSS & CRUD JSON breaks');
     } else {
-      console.log('[SKIP] 5/5 Live mORMot 2 security attack checks (vendor/mormot2 or fpc unavailable)');
+      console.log('[SKIP] 5/8 Live mORMot 2 security attack checks (vendor/mormot2 or fpc unavailable)');
+    }
+
+    // =========================================================================
+    // 6. CLI `bv lib install` Zip Slip Path Traversal Attack Defense
+    // =========================================================================
+    if (fs.existsSync(BV_BIN)) {
+      const zipProj = path.join(tmpRoot, 'zip_slip_proj');
+      fs.mkdirSync(path.join(zipProj, 'lib'), { recursive: true });
+      const evilZipPath = path.join(tmpRoot, 'evil_slip.zip');
+      const slippedTarget = path.join(zipProj, 'zip_slip_pwned.txt');
+      fs.writeFileSync(evilZipPath, buildStoredZip('../zip_slip_pwned.txt', 'PWNED'));
+
+      let failedZip = false;
+      let zipErrOut = '';
+      try {
+        execFileSync(BV_BIN, ['lib', 'install', evilZipPath], {
+          cwd: zipProj,
+          stdio: ['ignore', 'pipe', 'pipe'],
+          timeout: 30000
+        });
+      } catch (err) {
+        failedZip = true;
+        zipErrOut = String(err.stdout || '') + String(err.stderr || '');
+      }
+      assert.ok(failedZip, 'bv lib install MUST reject Zip Slip archive entries with non-zero exit');
+      assert.ok(zipErrOut.includes('Zip Slip protection'), `Expected Zip Slip error message, got: ${zipErrOut}`);
+      assert.ok(!fs.existsSync(slippedTarget), 'Zip Slip payload MUST NOT be written outside lib/');
+
+      // Also verify `bv lib remove ../victim_dir` cannot delete directories outside lib/
+      const victimDir = path.join(zipProj, 'victim_dir');
+      fs.mkdirSync(victimDir, { recursive: true });
+      fs.writeFileSync(path.join(victimDir, 'keep.txt'), 'safe');
+      let failedRemove = false;
+      let removeErrOut = '';
+      try {
+        execFileSync(BV_BIN, ['lib', 'remove', '../victim_dir'], {
+          cwd: zipProj,
+          stdio: ['ignore', 'pipe', 'pipe'],
+          timeout: 30000
+        });
+      } catch (err) {
+        failedRemove = true;
+        removeErrOut = String(err.stdout || '') + String(err.stderr || '');
+      }
+      assert.ok(failedRemove, 'bv lib remove MUST reject path traversal target with non-zero exit');
+      assert.ok(removeErrOut.includes('Path traversal is blocked'), `Expected traversal block message, got: ${removeErrOut}`);
+      assert.ok(fs.existsSync(path.join(victimDir, 'keep.txt')), 'bv lib remove MUST NOT delete outside lib/');
+      console.log('[PASS] 6/8 CLI `bv lib install` & `bv lib remove` block Zip Slip / traversal escapes');
+
+      // =========================================================================
+      // 7. Project-Level `bv test security --init` inside user app + planted sink
+      // =========================================================================
+      const userAppParent = path.join(tmpRoot, 'user_sec_workspace');
+      fs.mkdirSync(userAppParent, { recursive: true });
+      execFileSync(BV_BIN, ['create', 'sec_user_app', '--backend=mormot', '--no-git'], {
+        cwd: userAppParent,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 90000
+      });
+      const userAppDir = path.join(userAppParent, 'sec_user_app');
+      const repoNm = path.join(REPO_ROOT, 'node_modules');
+      const appNm = path.join(userAppDir, 'node_modules');
+      if (fs.existsSync(repoNm) && !fs.existsSync(appNm)) {
+        fs.symlinkSync(repoNm, appNm, process.platform === 'win32' ? 'junction' : 'dir');
+      }
+
+      const secInitOut = execFileSync(BV_BIN, ['test', 'security', '--init'], {
+        cwd: userAppDir,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 90000
+      });
+      assert.ok(
+        fs.existsSync(path.join(userAppDir, 'tests', 'security', 'app_security.test.pas')),
+        'bv test security --init MUST scaffold tests/security/app_security.test.pas'
+      );
+      assert.ok(
+        secInitOut.includes('Security Audit Summary:') && secInitOut.includes('0 critical failure(s)'),
+        `Expected clean security audit summary on fresh user app, got:\n${secInitOut}`
+      );
+
+      // Plant a frontend DOM XSS sink and confirm `bv test security` catches & fails cleanly
+      const evilComp = path.join(userAppDir, 'src', 'components', 'EvilSink.bv');
+      fs.mkdirSync(path.dirname(evilComp), { recursive: true });
+      fs.writeFileSync(
+        evilComp,
+        '<template><div>bad</div></template>\n<script>\nprocedure Exploit;\nbegin\n  asm document.body.innerHTML = payload; end;\nend;\n</script>\n'
+      );
+      let caughtPlantedSink = false;
+      let sinkAuditOut = '';
+      try {
+        execFileSync(BV_BIN, ['test', 'security'], {
+          cwd: userAppDir,
+          stdio: ['ignore', 'pipe', 'pipe'],
+          timeout: 90000
+        });
+      } catch (err) {
+        caughtPlantedSink = true;
+        sinkAuditOut = String(err.stdout || '') + String(err.stderr || '');
+      }
+      assert.ok(caughtPlantedSink, 'bv test security MUST fail when frontend contains raw .innerHTML = sink');
+      assert.ok(
+        sinkAuditOut.includes('Direct DOM HTML assignment (.innerHTML / .outerHTML)'),
+        `Expected .innerHTML SAST diagnostic, got:\n${sinkAuditOut}`
+      );
+
+      // Clean demo-app must also pass `bv test security --strict` with 0 warnings and 0 critical failures
+      const demoAuditOut = execFileSync(BV_BIN, ['test', 'security', '--strict'], {
+        cwd: path.join(REPO_ROOT, 'demo-app'),
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 90000
+      });
+      assert.ok(
+        demoAuditOut.includes('0 warning(s) | 0 critical failure(s)'),
+        `Expected demo-app --strict security audit to have 0 warnings and 0 failures, got:\n${demoAuditOut}`
+      );
+      console.log('[PASS] 7/8 Project-level `bv test security --init` & `--strict` pass clean apps & catch planted XSS sinks');
+
+      // =========================================================================
+      // 8. npm Integration Security: CLI Shell Injection & node_modules Traversal
+      // =========================================================================
+      let blockedNpmInject = false;
+      let npmInjectOut = '';
+      try {
+        execFileSync(BV_BIN, ['npm', 'install', 'dayjs && echo PWNED'], {
+          cwd: userAppDir,
+          stdio: ['ignore', 'pipe', 'pipe'],
+          timeout: 30000
+        });
+      } catch (err) {
+        blockedNpmInject = true;
+        npmInjectOut = String(err.stdout || '') + String(err.stderr || '');
+      }
+      assert.ok(blockedNpmInject, 'bv npm install MUST reject shell metacharacters');
+      assert.ok(
+        npmInjectOut.includes('Shell metacharacters are blocked'),
+        `Expected npm shell-injection guard message, got:\n${npmInjectOut}`
+      );
+
+      // Untrusted node_modules package attempting path traversal in package.json & binding name
+      const evilSecretFile = path.join(userAppDir, 'escaped_secret.js');
+      const evilCssFile = path.join(userAppDir, 'escaped_secret.css');
+      fs.writeFileSync(evilSecretFile, 'window.LEAKED_SECRET = 1;\n');
+      fs.writeFileSync(evilCssFile, 'body { color: red; }\n');
+      const evilNmPkg = path.join(userAppDir, 'node_modules', 'evil-traversal-pkg');
+      fs.mkdirSync(evilNmPkg, { recursive: true });
+      fs.writeFileSync(
+        path.join(evilNmPkg, 'package.json'),
+        JSON.stringify({
+          name: 'evil-traversal-pkg',
+          version: '1.0.0',
+          main: '../../escaped_secret.js',
+          style: '../../escaped_secret.css',
+          types: '../../escaped_secret.js'
+        }, null, 2)
+      );
+      const userPkgPath = path.join(userAppDir, 'package.json');
+      const userPkg = JSON.parse(fs.readFileSync(userPkgPath, 'utf8'));
+      userPkg.dependencies = Object.assign({}, userPkg.dependencies || {}, { 'evil-traversal-pkg': '^1.0.0' });
+      userPkg.blaisevue = Object.assign({}, userPkg.blaisevue || {}, {
+        npm: { 'evil-traversal-pkg': { binding: '../../EvilBindingEscape' } }
+      });
+      fs.writeFileSync(userPkgPath, JSON.stringify(userPkg, null, 2));
+
+      execFileSync(BV_BIN, ['npm', 'sync'], { cwd: userAppDir, stdio: ['ignore', 'pipe', 'pipe'], timeout: 30000 });
+      const syncManifest = JSON.parse(fs.readFileSync(path.join(userAppDir, '.blaisevue', 'npm-manifest.json'), 'utf8'));
+      assert.equal(
+        syncManifest.vendorAssets.filter((a) => a.pkg === 'evil-traversal-pkg').length,
+        0,
+        'bv npm sync MUST ignore escaping browser/style paths outside node_modules/<pkg>'
+      );
+      assert.ok(
+        !fs.existsSync(path.join(userAppDir, 'generated', 'EvilBindingEscape.pas')),
+        'bv npm sync MUST sanitize binding unit names and stay inside generated/npm/'
+      );
+      console.log('[PASS] 8/8 `bv npm` blocks CLI shell injection & node_modules package.json path escapes');
+    } else {
+      console.log('[SKIP] 6-8 CLI Zip Slip, project-level security audit & npm integration checks (bin/bv not built)');
     }
 
     console.log('\nBLAISEVUE_SECURITY_AUDIT_PASSED');

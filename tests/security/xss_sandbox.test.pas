@@ -137,6 +137,47 @@ begin
           Expect(SafeDataPng).ToBe('data:image/png;base64,iVBORw0KGgo=');
         end);
 
+      It('blocks dynamic inline event handler attributes (on*) and iframe srcdoc in :attr and b-bind', procedure
+        var
+          OnErrAttr, OnClickAttr, Srcdoc1, Srcdoc2, SafeDataAttr: string;
+        begin
+          asm
+            var host = document.createElement('div');
+            host.innerHTML =
+              '<img id="img-ev" :onerror="evJs">' +
+              '<iframe id="frm-1" :srcdoc="badHtml"></iframe>' +
+              '<iframe id="frm-2" b-bind="spreadObj"></iframe>';
+
+            var pData = window.__BV_CORE__.defineReactive({
+              evJs: 'window.__attrXss=1',
+              badHtml: '<script>window.__attrXss=1</script>',
+              spreadObj: {
+                onclick: 'window.__attrXss=1',
+                srcdoc: '<script>window.__attrXss=1</script>',
+                'data-safe': 'ok'
+              }
+            });
+            var dataCtx = {
+              FData: pData,
+              Evaluate: function(e) { return window.__BV_CORE__.fastEval(this.FData, e); },
+              SetValue: function(k, v) { window.__BV_CORE__.setDeepValue(this.FData, k, v); }
+            };
+            window.__BV_CORE__.compile(host, dataCtx, {});
+
+            OnErrAttr = String(host.querySelector('#img-ev').getAttribute('onerror') || '');
+            Srcdoc1 = String(host.querySelector('#frm-1').getAttribute('srcdoc') || '');
+            OnClickAttr = String(host.querySelector('#frm-2').getAttribute('onclick') || '');
+            Srcdoc2 = String(host.querySelector('#frm-2').getAttribute('srcdoc') || '');
+            SafeDataAttr = String(host.querySelector('#frm-2').getAttribute('data-safe') || '');
+          end;
+
+          Expect(OnErrAttr).ToBe('');
+          Expect(Srcdoc1).ToBe('');
+          Expect(OnClickAttr).ToBe('');
+          Expect(Srcdoc2).ToBe('');
+          Expect(SafeDataAttr).ToBe('ok');
+        end);
+
       It('escapes error messages in BVRouting async failures and blocks malicious tag names in bv-remote', procedure
         var
           RouterImgCount, FedScriptCount: Integer;

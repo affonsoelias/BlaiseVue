@@ -111,6 +111,7 @@ BlaiseVue delivers full-stack mORMot 2 and DelSafe/Zephyr integration, native mo
 61. [61. Micro-Frontends & Dynamic Module Federation (bv mf)](61-micro-frontends-module-federation.md) — Shared-Kernel `remoteEntry.js` bundles, `--mf-host` / `--mf-remote` scaffolding, `<bv-remote>`, and federated BlaiseX slices.
 62. [62. Serverless Edge Computing (bv edge / BlaiseEdge)](62-serverless-edge-blaiseedge.md) — Compiling Pascal endpoints to `wasm32-wasi` (with native fallback), `node:wasi` HTTP gateway, and Cloudflare/Fastly deployment.
 63. [63. Bidirectional npm Integration (`bv npm` & `bv install`)](63-npm-integration.md) — Consuming npm JS/TS packages with typed bindings + `<script type="importmap">`, hybrid `.pas`/`.dels` npm discovery, and compiling RTL-isolated `dist/index.mjs`, `.cjs` & `.d.ts` packages for npm.
+64. [64. Security & Production Hardening Guide](64-security-and-production-hardening.md) — Template sandbox, URL sanitization, PBKDF2 `AuthService`, `bv mormot crud --protected`, Zephyr SSRF/Open-Redirect/Slowloris guards, and pre-release security audits.
 
 ### 🛠️ 7. Tooling, Optimization & Developer Experience
 12. [12. Debugging & Error Handling](12-debugging.md) — Source maps, runtime error boundaries, and console inspection.

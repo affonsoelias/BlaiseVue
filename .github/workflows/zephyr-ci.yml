@@ -104,6 +104,12 @@ jobs:
           "${DELSAFEC_BIN}" check
           "${DELSAFEC_BIN}" test --target=all --no-cache
           "${DELSAFEC_BIN}" test --diff
+          if [ "$(uname -s)" = "Linux" ]; then
+            echo "Running C99 AddressSanitizer + UBSan pass on Zephyr security suites..."
+            "${DELSAFEC_BIN}" emit c tests/zephyr_security_offensive_test.dels -I src -o build/sec_off_asan.c
+            gcc -std=c99 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -pthread -I build -I src -I ../../_delsafe/std build/sec_off_asan.c -lsqlite3 -lssl -lcrypto -lm -o build/sec_off_asan
+            ./build/sec_off_asan
+          fi
           "${DELSAFEC_BIN}" build --backend=pascal -o bin/zephyr_demo_pas
           ./bin/zephyr_demo_pas --self-test
           "${DELSAFEC_BIN}" build --release -o bin/zephyr_demo_rel
