@@ -16,10 +16,6 @@
   methods:
     procedure toggleTheme;
     begin
-      asm
-        if (window.$theme) {
-          window.$theme.toggleDarkLight();
-        }
-      end;
+      ThemeToggle;
     end;
 </script>

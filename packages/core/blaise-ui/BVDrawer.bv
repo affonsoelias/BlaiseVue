@@ -41,10 +41,6 @@
 
   data:
     isOpen: boolean = false;
-    position: string = 'left';
-    width: string = '280px';
-    overlay: boolean = true;
-    hasFooter: boolean = false;
 
   created:
     begin
@@ -58,26 +54,22 @@
     procedure open;
     begin
       this['isOpen'] := true;
-      asm this.$emit('open'); end;
+      Emit(this, 'open');
     end;
 
     procedure close;
     begin
       this['isOpen'] := false;
-      asm this.$emit('close'); end;
+      Emit(this, 'close');
     end;
 
     procedure toggle;
     begin
       this['isOpen'] := not Boolean(this['isOpen']);
       if Boolean(this['isOpen']) then
-      begin
-        asm this.$emit('open'); end;
-      end
+        Emit(this, 'open')
       else
-      begin
-        asm this.$emit('close'); end;
-      end;
+        Emit(this, 'close');
     end;
 </script>
 

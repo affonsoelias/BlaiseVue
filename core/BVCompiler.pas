@@ -1013,7 +1013,7 @@ initialization
           if (from[k]) res[k] = Object.assign({}, from[k], to[k] || {}); // to overrides from
        });
 
-       ['created', 'mounted', 'updated', 'unmounted'].forEach(k => {
+       ['created', 'mounted', 'updated', 'beforeUnmount', 'unmounted'].forEach(k => {
           if (from[k]) {
              const toHook = to[k];
              const fromHook = from[k];
@@ -2571,6 +2571,7 @@ initialization
                window.__BV_DEVTOOLS_HOOK__.emit('component:mount', { tag: tagName, instance: pRef });
             }
             let unmountFn = function() {
+               if (opts.beforeUnmount) opts.beforeUnmount.call(pRef, pRef);
                if (stopEffect && typeof stopEffect === 'function') stopEffect();
                if (opts.unmounted) opts.unmounted.call(pRef, pRef);
                if (window.__BV_DEVTOOLS_HOOK__) {

@@ -868,6 +868,87 @@ Begin
     Result := GetSDKPath + 'pas2js' + DirectorySeparator;
 End;
 
+{ Resolves the platform/architecture Pas2JS distribution folder under BaseDir,
+  matching the host OS and CPU architecture (x86_64 / aarch64) and scanning for
+  pas2js-<os>-<arch>-* directories (with macOS Rosetta fallback if needed). }
+Function GetPas2JSPlatformFolder(Const BaseDir: String): string;
+
+  Function FindMatchingSubdir(Const Root, Prefix: String): string;
+  Var
+    SR: TSearchRec;
+    Best: string;
+  Begin
+    Best := '';
+    If (Root <> '') And DirectoryExists(Root) Then
+      Begin
+        If FindFirst(IncludeTrailingPathDelimiter(Root) + Prefix + '*',
+           faDirectory, SR) = 0 Then
+          Begin
+            Try
+              Repeat
+                If (SR.Name <> '.') And (SR.Name <> '..') And
+                   ((SR.Attr And faDirectory) <> 0) Then
+                  Begin
+                    If (Best = '') Or (SR.Name > Best) Then
+                      Best := SR.Name;
+                  End;
+              Until FindNext(SR) <> 0;
+            Finally
+              FindClose(SR);
+            End;
+          End;
+      End;
+    Result := Best;
+  End;
+
+Var
+  OSPrefix, ArchStr, AltArchStr, DefaultFolder, NormBase, Found: string;
+Begin
+  {$IFDEF WINDOWS}
+  OSPrefix := 'pas2js-win64-';
+  ArchStr := 'x86_64';
+  AltArchStr := '';
+  {$ELSE}
+    {$IFDEF LINUX}
+  OSPrefix := 'pas2js-linux-';
+    {$ELSE}
+  OSPrefix := 'pas2js-darwin-';
+    {$ENDIF}
+    {$IFDEF CPUAARCH64}
+  ArchStr := 'aarch64';
+  AltArchStr := 'x86_64';
+    {$ELSE}
+  ArchStr := 'x86_64';
+  AltArchStr := 'aarch64';
+    {$ENDIF}
+  {$ENDIF}
+
+  DefaultFolder := OSPrefix + ArchStr + '-3.2.0';
+  If (BaseDir <> '') And DirectoryExists(BaseDir) Then
+    Begin
+      NormBase := IncludeTrailingPathDelimiter(BaseDir);
+      If DirectoryExists(NormBase + DefaultFolder) Then
+        Exit(DefaultFolder);
+
+      Found := FindMatchingSubdir(NormBase, OSPrefix + ArchStr + '-');
+      If Found <> '' Then
+        Exit(Found);
+
+      {$IFDEF DARWIN}
+      If AltArchStr <> '' Then
+        Begin
+          If DirectoryExists(NormBase + OSPrefix + AltArchStr + '-3.2.0') Then
+            Exit(OSPrefix + AltArchStr + '-3.2.0');
+          Found := FindMatchingSubdir(NormBase, OSPrefix + AltArchStr + '-');
+          If Found <> '' Then
+            Exit(Found);
+        End;
+      {$ENDIF}
+    End;
+
+  Result := DefaultFolder;
+End;
+
 { Returns the absolute path to the pas2js compiler executable based on OS }
 Function GetPas2JSPath: string;
 
@@ -878,17 +959,10 @@ Begin
 
   {$IFDEF WINDOWS}
   ExeName := 'pas2js.exe';
-  OSFolder := 'pas2js-win64-x86_64-3.2.0';
   {$ELSE}
   ExeName := 'pas2js';
-    {$IFDEF LINUX}
-  OSFolder := 'pas2js-linux-x86_64-3.2.0';
-  // Default to x64
-    {$ELSE}
-  OSFolder := 'pas2js-darwin-x86_64-3.2.0';
-  // Default to x64
-    {$ENDIF}
   {$ENDIF}
+  OSFolder := GetPas2JSPlatformFolder(Base);
 
   // 1. Direct bin/pas2js[.exe] in Base
   Cand := Base + 'bin' + DirectorySeparator + ExeName;
@@ -912,19 +986,10 @@ End;
 Function GetPas2JSLibPath: string;
 
 Var 
-  OSFolder, Base, Cand: string;
+  OSFolder, Base, VendorBase, HostVendorBase, Cand: string;
 Begin
   Base := GetPas2JSRoot;
-
-  {$IFDEF WINDOWS}
-  OSFolder := 'pas2js-win64-x86_64-3.2.0';
-  {$ELSE}
-    {$IFDEF LINUX}
-  OSFolder := 'pas2js-linux-x86_64-3.2.0';
-    {$ELSE}
-  OSFolder := 'pas2js-darwin-x86_64-3.2.0';
-    {$ENDIF}
-  {$ENDIF}
+  OSFolder := GetPas2JSPlatformFolder(Base);
 
   // 1. packages/rtl/src directly in Base
   Cand := Base + 'packages' + DirectorySeparator + 'rtl' + DirectorySeparator +
@@ -940,16 +1005,20 @@ Begin
 
 
 // 3. Fallback to bundled vendor packages if user version only contains the compiler binary
-  Cand := GetSDKPath + 'vendor' + DirectorySeparator + 'pas2js' +
-          DirectorySeparator + OSFolder + DirectorySeparator + 'packages' +
-          DirectorySeparator + 'rtl' + DirectorySeparator + 'src';
+  VendorBase := GetSDKPath + 'vendor' + DirectorySeparator + 'pas2js' +
+                DirectorySeparator;
+  Cand := VendorBase + GetPas2JSPlatformFolder(VendorBase) + DirectorySeparator
+          + 'packages' + DirectorySeparator + 'rtl' + DirectorySeparator +
+          'src';
   If DirectoryExists(Cand) Then Exit(Cand);
 
   If GetHostSDKPath <> GetSDKPath Then
     Begin
-      Cand := GetHostSDKPath + 'vendor' + DirectorySeparator + 'pas2js' +
-              DirectorySeparator + OSFolder + DirectorySeparator + 'packages' +
-              DirectorySeparator + 'rtl' + DirectorySeparator + 'src';
+      HostVendorBase := GetHostSDKPath + 'vendor' + DirectorySeparator +
+                        'pas2js' + DirectorySeparator;
+      Cand := HostVendorBase + GetPas2JSPlatformFolder(HostVendorBase) +
+              DirectorySeparator + 'packages' + DirectorySeparator + 'rtl' +
+              DirectorySeparator + 'src';
       If DirectoryExists(Cand) Then Exit(Cand);
     End;
 
@@ -961,19 +1030,10 @@ End;
 Function GetPas2JSPackagesRoot: string;
 
 Var 
-  OSFolder, Base, Cand: string;
+  OSFolder, Base, VendorBase, HostVendorBase, Cand: string;
 Begin
   Base := GetPas2JSRoot;
-
-  {$IFDEF WINDOWS}
-  OSFolder := 'pas2js-win64-x86_64-3.2.0';
-  {$ELSE}
-    {$IFDEF LINUX}
-  OSFolder := 'pas2js-linux-x86_64-3.2.0';
-    {$ELSE}
-  OSFolder := 'pas2js-darwin-x86_64-3.2.0';
-    {$ENDIF}
-  {$ENDIF}
+  OSFolder := GetPas2JSPlatformFolder(Base);
 
   // 1. packages directly in Base
   Cand := Base + 'packages' + DirectorySeparator;
@@ -985,16 +1045,18 @@ Begin
   If DirectoryExists(Cand) Then Exit(Cand);
 
   // 3. Fallback to bundled vendor packages
-  Cand := GetSDKPath + 'vendor' + DirectorySeparator + 'pas2js' +
-          DirectorySeparator + OSFolder + DirectorySeparator + 'packages' +
-          DirectorySeparator;
+  VendorBase := GetSDKPath + 'vendor' + DirectorySeparator + 'pas2js' +
+                DirectorySeparator;
+  Cand := VendorBase + GetPas2JSPlatformFolder(VendorBase) + DirectorySeparator
+          + 'packages' + DirectorySeparator;
   If DirectoryExists(Cand) Then Exit(Cand);
 
   If GetHostSDKPath <> GetSDKPath Then
     Begin
-      Cand := GetHostSDKPath + 'vendor' + DirectorySeparator + 'pas2js' +
-              DirectorySeparator + OSFolder + DirectorySeparator + 'packages' +
-              DirectorySeparator;
+      HostVendorBase := GetHostSDKPath + 'vendor' + DirectorySeparator +
+                        'pas2js' + DirectorySeparator;
+      Cand := HostVendorBase + GetPas2JSPlatformFolder(HostVendorBase) +
+              DirectorySeparator + 'packages' + DirectorySeparator;
       If DirectoryExists(Cand) Then Exit(Cand);
     End;
 
@@ -1180,26 +1242,7 @@ Var
 Begin
   SDK := GetSDKPath;
   Base := GetPas2JSRoot;
-
-  {$IFDEF WINDOWS}
-
-  OSFolder := 'pas2js-win64-x86_64-3.2.0';
-
-  {$ELSE}
-
-    {$IFDEF LINUX}
-
-  OSFolder := 'pas2js-linux-x86_64-3.2.0';
-
-    {$ELSE}
-
-  OSFolder := 'pas2js-darwin-x86_64-3.2.0';
-
-    {$ENDIF}
-
-  {$ENDIF}
-
-
+  OSFolder := GetPas2JSPlatformFolder(Base);
 
   // 1. Prioritize the platform-specific RTL bundled with the transpiler
 
@@ -1209,8 +1252,6 @@ Begin
     Exit(Base + OSFolder + DirectorySeparator + 'packages' + DirectorySeparator
          + 'rtl' + DirectorySeparator + 'src' + DirectorySeparator + 'rtl.js');
 
-
-
   // 2. Fallback to the Pas2JS bin folder
 
   If FileExists(Base + OSFolder + DirectorySeparator + 'bin' +
@@ -1218,12 +1259,13 @@ Begin
     Exit(Base + OSFolder + DirectorySeparator + 'bin' + DirectorySeparator +
          'rtl.js');
 
+  // 3. Direct packages/rtl/src/rtl.js under Base (custom/extracted install)
+  If FileExists(Base + 'packages' + DirectorySeparator + 'rtl' +
+     DirectorySeparator + 'src' + DirectorySeparator + 'rtl.js') Then
+    Exit(Base + 'packages' + DirectorySeparator + 'rtl' + DirectorySeparator +
+         'src' + DirectorySeparator + 'rtl.js');
 
-
-
-
-
-// 3. Last fallback: check the SDK root if a standalone version was placed there
+  // 4. Last fallback: check the SDK root if a standalone version was placed there
 
   If FileExists(SDK + 'rtl.js') Then Exit(SDK + 'rtl.js');
   Result := '';
@@ -1351,32 +1393,126 @@ Begin
     ForceDirectories(D);
 End;
 
-{ Recursively deletes a directory, all its subdirectories, and files. }
-Procedure DeleteDir(Path: String);
+{ Recursively deletes a directory, all its subdirectories, and files.
+  Handles read-only/hidden attributes, reparse points (without following targets),
+  and Windows long paths (\\?\ prefix) accurately. Returns True when removed. }
+Function DeleteDirStrict(Const Path: String): Boolean;
 
-Var 
+{$IFDEF WINDOWS}
+  Function ToWinLongPath(Const P: String): WideString;
+  Var
+    FullP: string;
+  Begin
+    FullP := ExpandFileName(ExcludeTrailingPathDelimiter(P));
+    If Copy(FullP, 1, 4) = '\\?\' Then
+      Result := WideString(FullP)
+    Else If Copy(FullP, 1, 2) = '\\' Then
+      Result := WideString('\\?\UNC\' + Copy(FullP, 3, MaxInt))
+    Else
+      Result := WideString('\\?\' + FullP);
+  End;
+
+  Function DeleteDirWinLong(Const WDir: WideString): Boolean;
+  Var
+    FD: TWin32FindDataW;
+    H: THandle;
+    ChildName, FullChild: WideString;
+  Begin
+    H := FindFirstFileW(PWideChar(WDir + '\*'), FD);
+    If H <> INVALID_HANDLE_VALUE Then
+      Begin
+        Try
+          Repeat
+            ChildName := WideString(FD.cFileName);
+            If (ChildName <> '.') And (ChildName <> '..') Then
+              Begin
+                FullChild := WDir + '\' + ChildName;
+                If (FD.dwFileAttributes And FILE_ATTRIBUTE_DIRECTORY) <> 0 Then
+                  Begin
+                    If (FD.dwFileAttributes And FILE_ATTRIBUTE_REPARSE_POINT) <> 0 Then
+                      Begin
+                        SetFileAttributesW(PWideChar(FullChild), FILE_ATTRIBUTE_NORMAL);
+                        RemoveDirectoryW(PWideChar(FullChild));
+                      End
+                    Else
+                      DeleteDirWinLong(FullChild);
+                  End
+                Else
+                  Begin
+                    SetFileAttributesW(PWideChar(FullChild), FILE_ATTRIBUTE_NORMAL);
+                    DeleteFileW(PWideChar(FullChild));
+                  End;
+              End;
+          Until Not FindNextFileW(H, FD);
+        Finally
+          Windows.FindClose(H);
+        End;
+      End;
+    SetFileAttributesW(PWideChar(WDir), FILE_ATTRIBUTE_NORMAL);
+    Result := RemoveDirectoryW(PWideChar(WDir));
+  End;
+
+Var
+  WTarget: WideString;
+  Attrs: DWORD;
+Begin
+  If Trim(Path) = '' Then Exit(True);
+  WTarget := ToWinLongPath(Path);
+  Attrs := GetFileAttributesW(PWideChar(WTarget));
+  If Attrs = INVALID_FILE_ATTRIBUTES Then Exit(True);
+  If (Attrs And FILE_ATTRIBUTE_REPARSE_POINT) <> 0 Then
+    Begin
+      SetFileAttributesW(PWideChar(WTarget), FILE_ATTRIBUTE_NORMAL);
+      Result := RemoveDirectoryW(PWideChar(WTarget));
+      Exit;
+    End;
+  DeleteDirWinLong(WTarget);
+  Result := (GetFileAttributesW(PWideChar(WTarget)) = INVALID_FILE_ATTRIBUTES);
+End;
+{$ELSE}
+Var
+  CleanP, ChildP: string;
   SR: TSearchRec;
 Begin
-  If Path[Length(Path)] <> DirectorySeparator Then Path := Path +
-                                                           DirectorySeparator;
-  If FindFirst(Path + '*', faAnyFile, SR) = 0 Then
+  If Trim(Path) = '' Then Exit(True);
+  CleanP := ExcludeTrailingPathDelimiter(Path);
+  If Not DirectoryExists(CleanP) Then Exit(True);
+  If FindFirst(CleanP + DirectorySeparator + '*', faAnyFile, SR) = 0 Then
     Begin
-      Repeat
-
-        If (SR.Name <> '.') And (SR.Name <> '..') Then
-          Begin
-            If (SR.Attr And faDirectory) <> 0 Then
-              DeleteDir(Path + SR.Name)
-
-            Else
-              DeleteFile(Path + SR.Name);
-          End;
-
-      Until FindNext(SR) <> 0;
-      FindClose(SR);
+      Try
+        Repeat
+          If (SR.Name <> '.') And (SR.Name <> '..') Then
+            Begin
+              ChildP := CleanP + DirectorySeparator + SR.Name;
+              If ((SR.Attr And faDirectory) <> 0) And
+                 ((SR.Attr And faSymLink) = 0) Then
+                DeleteDirStrict(ChildP)
+              Else
+                Begin
+                  If Not DeleteFile(ChildP) Then
+                    Begin
+                      fpChmod(ChildP, &600);
+                      DeleteFile(ChildP);
+                    End;
+                End;
+            End;
+        Until FindNext(SR) <> 0;
+      Finally
+        SysUtils.FindClose(SR);
+      End;
     End;
+  If Not RemoveDir(CleanP) Then
+    Begin
+      fpChmod(CleanP, &700);
+      RemoveDir(CleanP);
+    End;
+  Result := Not DirectoryExists(CleanP);
+End;
+{$ENDIF}
 
-  RemoveDir(Path);
+Procedure DeleteDir(Path: String);
+Begin
+  DeleteDirStrict(Path);
 End;
 
 { Recursively computes total directory size in bytes. }
@@ -1947,6 +2083,8 @@ Type
     CreatedCode: string;
     MountedCode: string;
     UpdatedCode: string;
+    BeforeUnmountCode: string;
+    UnmountedCode: string;
     WatchCode: string;
     ComputedCode: string;
     ProvideCode: string;
@@ -2158,7 +2296,8 @@ forward;
 Function FindAndroidEmulatorInfo(out EmuExe, SourceDesc: String; out AvdCount:
                                  Integer; out AvdListStr: String): Boolean;
 forward;
-Function EnsureAndroidGradleCompatibility(Const AAndroidDir: String): Boolean;
+Function EnsureAndroidGradleCompatibility(Const AAndroidDir: String;
+                                          DryRun: Boolean = False): Boolean;
 forward;
 Procedure CmdRemoveMobile(ForceFlag: Boolean);
 forward;
@@ -2355,6 +2494,8 @@ Begin
 
   Parsed.UpdatedCode := '';
   // Lifecycle hook: updated
+  Parsed.BeforeUnmountCode := '';
+  Parsed.UnmountedCode := '';
 
   Parsed.ProvideCode := '';
   // Dependency injection: provide
@@ -2559,6 +2700,16 @@ Begin
             SubSection := 11;
             Continue;
           End;
+        If LowerCase(Trimmed) = 'beforeunmount:' Then
+          Begin
+            SubSection := 13;
+            Continue;
+          End;
+        If LowerCase(Trimmed) = 'unmounted:' Then
+          Begin
+            SubSection := 14;
+            Continue;
+          End;
         If Trimmed = 'watch:' Then
           Begin
             SubSection := 7;
@@ -2701,6 +2852,16 @@ Begin
           11: // UPDATED
               Begin
                 Parsed.UpdatedCode := Parsed.UpdatedCode + Lines[i] + #10;
+              End;
+
+          13: // BEFOREUNMOUNT
+              Begin
+                Parsed.BeforeUnmountCode := Parsed.BeforeUnmountCode + Lines[i] + #10;
+              End;
+
+          14: // UNMOUNTED
+              Begin
+                Parsed.UnmountedCode := Parsed.UnmountedCode + Lines[i] + #10;
               End;
         End;
       End;
@@ -4406,6 +4567,8 @@ Begin
     Parsed.CreatedCode + #10 +
     Parsed.MountedCode + #10 +
     Parsed.UpdatedCode + #10 +
+    Parsed.BeforeUnmountCode + #10 +
+    Parsed.UnmountedCode + #10 +
     Parsed.WatchCode + #10 +
     Parsed.ComputedCode + #10 +
     Parsed.ProvideCode + #10 +
@@ -4570,6 +4733,8 @@ Begin
     GenerateLifecycleCodeTyped('created', Parsed.CreatedCode, Parsed.DataFields) +
     GenerateLifecycleCodeTyped('mounted', Parsed.MountedCode, Parsed.DataFields) +
     GenerateLifecycleCodeTyped('updated', Parsed.UpdatedCode, Parsed.DataFields) +
+    GenerateLifecycleCodeTyped('beforeUnmount', Parsed.BeforeUnmountCode, Parsed.DataFields) +
+    GenerateLifecycleCodeTyped('unmounted', Parsed.UnmountedCode, Parsed.DataFields) +
     GenerateWatchCode(Parsed.WatchCode) +
     GenerateComputedCodeTyped(Parsed.ComputedCode, Parsed.DataFields) +
     GenerateProvideCode(Parsed.ProvideCode) +
@@ -4710,6 +4875,8 @@ Begin
       GenerateLifecycleCodeTyped('created', Parsed.CreatedCode, Parsed.DataFields) +
       GenerateLifecycleCodeTyped('mounted', Parsed.MountedCode, Parsed.DataFields) +
       GenerateLifecycleCodeTyped('updated', Parsed.UpdatedCode, Parsed.DataFields) +
+      GenerateLifecycleCodeTyped('beforeUnmount', Parsed.BeforeUnmountCode, Parsed.DataFields) +
+      GenerateLifecycleCodeTyped('unmounted', Parsed.UnmountedCode, Parsed.DataFields) +
       GenerateWatchCode(Parsed.WatchCode) +
       GenerateComputedCodeTyped(Parsed.ComputedCode, Parsed.DataFields) +
       GenerateProvideCode(Parsed.ProvideCode) +
@@ -7053,6 +7220,14 @@ Begin
     If Not FileExists(Base + 'app.cfg') Then
       Begin
         Content := GetTemplate('TPL_APP_CFG', 'app.cfg');
+        If (Pos(#10 + '-Fusrc' + #10, #10 + StringReplace(Content, #13#10, #10, [rfReplaceAll]) + #10) = 0) And
+           (Pos(#10 + '-Fu"src"' + #10, #10 + StringReplace(Content, #13#10, #10, [rfReplaceAll]) + #10) = 0) Then
+          Begin
+            If Pos('-Fugenerated', Content) > 0 Then
+              Content := StringReplace(Content, '-Fugenerated', '-Fugenerated' + #10 + '-Fusrc', [])
+            Else
+              Content := Content + #10 + '-Fusrc';
+          End;
         If Pos('-Fusrc/services', Content) = 0 Then
           Content := Content + #10 + '-Fusrc/services';
         If IsMFRemote And (Pos('-Fusrc/stores', Content) = 0) Then
@@ -9961,7 +10136,8 @@ Try
           Continue;
         End;
       If (LowTrim = 'created:') Or (LowTrim = 'mounted:') Or (LowTrim =
-         'updated:') Or (LowTrim = 'watch:') Or (LowTrim = 'router:') Or
+         'updated:') Or (LowTrim = 'beforeunmount:') Or (LowTrim = 'unmounted:')
+         Or (LowTrim = 'watch:') Or (LowTrim = 'router:') Or
          (LowTrim = 'routes:') Or (LowTrim = 'provide:') Or (LowTrim = 'inject:'
          ) Then
         Begin
@@ -11605,6 +11781,198 @@ End;
 
 
 
+{ Maps official core package aliases or local lib/ folder names to canonical packages/core/ directory names. }
+Function GetCanonicalCorePackageName(Const Name: String): string;
+Var
+  L: string;
+Begin
+  L := LowerCase(Trim(Name));
+  If StartsText('@', L) Then L := Copy(L, 2, Length(L) - 1);
+  If (L = 'themes') Or (L = 'blaise-themes') Then
+    Result := 'blaise-themes'
+  Else If (L = 'icons') Or (L = 'blaise-icons') Then
+    Result := 'blaise-icons'
+  Else If (L = 'ui') Or (L = 'blaise-ui') Then
+    Result := 'blaise-ui'
+  Else If (L = 'mobile') Or (L = 'blaise-ui-mobile') Then
+    Result := 'blaise-ui-mobile'
+  Else If (L = 'charts') Or (L = 'blaise-charts') Then
+    Result := 'blaise-charts'
+  Else If (L = 'reports') Or (L = 'blaise-reports') Then
+    Result := 'blaise-reports'
+  Else If (L = 'studio') Or (L = 'blaise-studio') Then
+    Result := 'blaise-studio'
+  Else If DirectoryExists(GetPackagesPath + L) Then
+    Result := L
+  Else
+    Result := '';
+End;
+
+{ Compares two files byte-for-byte via streaming buffers. }
+Function FilesContentIdentical(Const FileA, FileB: String): Boolean;
+Const
+  BUF_SZ = 16384;
+Var
+  FA, FB: TFileStream;
+  BufA, BufB: array[0..BUF_SZ - 1] Of Byte;
+  ReadA, ReadB: LongInt;
+Begin
+  Result := False;
+  If (Not FileExists(FileA)) Or (Not FileExists(FileB)) Then Exit;
+  Try
+    FA := TFileStream.Create(FileA, fmOpenRead Or fmShareDenyNone);
+    Try
+      FB := TFileStream.Create(FileB, fmOpenRead Or fmShareDenyNone);
+      Try
+        If FA.Size <> FB.Size Then Exit(False);
+        While True Do
+          Begin
+            ReadA := FA.Read(BufA[0], BUF_SZ);
+            ReadB := FB.Read(BufB[0], BUF_SZ);
+            If ReadA <> ReadB Then Exit(False);
+            If ReadA = 0 Then Break;
+            If Not CompareMem(@BufA[0], @BufB[0], ReadA) Then Exit(False);
+          End;
+        Result := True;
+      Finally
+        FB.Free;
+      End;
+    Finally
+      FA.Free;
+    End;
+  Except
+    Result := False;
+  End;
+End;
+
+{ Recursively checks that every file in SdkDir exists and matches byte-for-byte in LocalDir. }
+Procedure DiffDirAgainstSDK(Const SdkDir, LocalDir: String;
+                            Var MissingCnt, ChangedCnt: Integer);
+Var
+  SR: TSearchRec;
+  SrcBase, DstBase, SrcItem, DstItem, LowName: string;
+Begin
+  SrcBase := IncludeTrailingPathDelimiter(SdkDir);
+  DstBase := IncludeTrailingPathDelimiter(LocalDir);
+  If Not DirectoryExists(SrcBase) Then Exit;
+  If FindFirst(SrcBase + '*', faAnyFile, SR) = 0 Then
+    Begin
+      Try
+        Repeat
+          If (SR.Name <> '.') And (SR.Name <> '..') Then
+            Begin
+              LowName := LowerCase(SR.Name);
+              SrcItem := SrcBase + SR.Name;
+              DstItem := DstBase + SR.Name;
+              If (SR.Attr And faDirectory) <> 0 Then
+                Begin
+                  If (LowName <> '.git') And (LowName <> 'node_modules') Then
+                    DiffDirAgainstSDK(SrcItem, DstItem, MissingCnt, ChangedCnt);
+                End
+              Else
+                Begin
+                  If Not FileExists(DstItem) Then
+                    Inc(MissingCnt)
+                  Else If Not FilesContentIdentical(SrcItem, DstItem) Then
+                    Inc(ChangedCnt);
+                End;
+            End;
+        Until FindNext(SR) <> 0;
+      Finally
+        SysUtils.FindClose(SR);
+      End;
+    End;
+End;
+
+{ Returns True if an installed official core package in lib/ matches the SDK copy.
+  Populates InstalledVer, SdkVer, and Reason when outdated/missing files/changed. }
+Function CheckCorePackageSync(Const LocalFolderName, LocalDir: String;
+                              out InstalledVer, SdkVer, Reason: String): Boolean;
+Var
+  CanonName, SdkPkgDir, CleanLocal, SingleSrc, SingleDst: string;
+  MissingCnt, ChangedCnt: Integer;
+Begin
+  InstalledVer := GetPackageVersionFromFolder(LocalDir);
+  SdkVer := '';
+  Reason := '';
+  Result := True;
+
+  CanonName := GetCanonicalCorePackageName(LocalFolderName);
+  If CanonName = '' Then Exit(True);
+
+  SdkPkgDir := ExcludeTrailingPathDelimiter(GetPackagesPath + CanonName);
+  If Not DirectoryExists(SdkPkgDir) Then Exit(True);
+
+  SdkVer := GetPackageVersionFromFolder(SdkPkgDir);
+  CleanLocal := IncludeTrailingPathDelimiter(LocalDir);
+  MissingCnt := 0;
+  ChangedCnt := 0;
+
+  If CanonName = 'blaise-themes' Then
+    Begin
+      DiffDirAgainstSDK(SdkPkgDir + DirectorySeparator + 'themes', CleanLocal, MissingCnt, ChangedCnt);
+      SingleSrc := SdkPkgDir + DirectorySeparator + 'BVThemeSelect.bv';
+      SingleDst := CleanLocal + 'BVThemeSelect.bv';
+      If FileExists(SingleSrc) Then
+        Begin
+          If Not FileExists(SingleDst) Then Inc(MissingCnt)
+          Else If Not FilesContentIdentical(SingleSrc, SingleDst) Then Inc(ChangedCnt);
+        End;
+      SingleSrc := SdkPkgDir + DirectorySeparator + 'BVThemeToggle.bv';
+      SingleDst := CleanLocal + 'BVThemeToggle.bv';
+      If FileExists(SingleSrc) Then
+        Begin
+          If Not FileExists(SingleDst) Then Inc(MissingCnt)
+          Else If Not FilesContentIdentical(SingleSrc, SingleDst) Then Inc(ChangedCnt);
+        End;
+      SingleSrc := SdkPkgDir + DirectorySeparator + 'package.json';
+      SingleDst := CleanLocal + 'package.json';
+      If FileExists(SingleSrc) Then
+        Begin
+          If Not FileExists(SingleDst) Then Inc(MissingCnt)
+          Else If Not FilesContentIdentical(SingleSrc, SingleDst) Then Inc(ChangedCnt);
+        End;
+    End
+  Else If CanonName = 'blaise-icons' Then
+    Begin
+      DiffDirAgainstSDK(SdkPkgDir + DirectorySeparator + 'css', CleanLocal, MissingCnt, ChangedCnt);
+      SingleSrc := SdkPkgDir + DirectorySeparator + 'package.json';
+      SingleDst := CleanLocal + 'package.json';
+      If FileExists(SingleSrc) Then
+        Begin
+          If Not FileExists(SingleDst) Then Inc(MissingCnt)
+          Else If Not FilesContentIdentical(SingleSrc, SingleDst) Then Inc(ChangedCnt);
+        End;
+    End
+  Else
+    DiffDirAgainstSDK(SdkPkgDir, CleanLocal, MissingCnt, ChangedCnt);
+
+  If InstalledVer = '' Then
+    Begin
+      Reason := 'missing package.json';
+      If (MissingCnt > 0) Or (ChangedCnt > 0) Then
+        Reason := Reason + ', ' + IntToStr(MissingCnt) + ' missing/' + IntToStr(ChangedCnt) + ' changed';
+      Exit(False);
+    End;
+
+  If (SdkVer <> '') And (InstalledVer <> SdkVer) Then
+    Begin
+      Reason := 'v' + InstalledVer + ' -> v' + SdkVer;
+      Exit(False);
+    End;
+
+  If (MissingCnt > 0) Or (ChangedCnt > 0) Then
+    Begin
+      If (MissingCnt > 0) And (ChangedCnt > 0) Then
+        Reason := IntToStr(MissingCnt) + ' missing, ' + IntToStr(ChangedCnt) + ' changed'
+      Else If MissingCnt > 0 Then
+        Reason := IntToStr(MissingCnt) + ' missing file(s)'
+      Else
+        Reason := IntToStr(ChangedCnt) + ' changed file(s)';
+      Exit(False);
+    End;
+End;
+
 { Returns True if the package name belongs to the official @blaise-ui / @blaise-* namespace. }
 Function IsOfficialCorePackage(Const Name: String): Boolean;
 
@@ -13066,11 +13434,24 @@ Begin
       If (Not IsGlobal) And (TargetRepo = '') And IsOfficialCorePackage(PkgName)
         Then
         Begin
-          WriteLn('Package "' + PkgName +
-
-
-'" is an official core framework package. It updates automatically with BlaiseVue framework updates (bv self-update).'
-          );
+          PkgDir := TargetBase + PkgName;
+          If (Not DirectoryExists(PkgDir)) And (GetCanonicalCorePackageName(PkgName) = 'blaise-themes') Then
+            PkgDir := TargetBase + 'themes'
+          Else If (Not DirectoryExists(PkgDir)) And (GetCanonicalCorePackageName(PkgName) = 'blaise-icons') Then
+            PkgDir := TargetBase + 'icons';
+          If Not DirectoryExists(PkgDir) Then
+            Begin
+              InstallCorePackage(GetCanonicalCorePackageName(PkgName));
+              Exit;
+            End;
+          If CheckCorePackageSync(ExtractFileName(ExcludeTrailingPathDelimiter(PkgDir)), PkgDir,
+                                  CurrentVer, FoundVer, Checksum) Then
+            WriteLn('Official core package "' + PkgName + '" is already in sync with SDK (v' + FoundVer + ').')
+          Else
+            Begin
+              WriteLn('Synchronizing official core package "' + PkgName + '" (' + Checksum + ')...');
+              InstallCorePackage(GetCanonicalCorePackageName(PkgName));
+            End;
           Exit;
         End;
 
@@ -13123,8 +13504,15 @@ Begin
             CurrentVer := GetPackageVersionFromFolder(TargetBase + SR.Name);
             If (Not IsGlobal) And IsOfficialCorePackage(SR.Name) Then
               Begin
-                WriteLn('  [OK] ' + SR.Name + ' (v' + CurrentVer +
-                        ') is an official core package.');
+                If CheckCorePackageSync(SR.Name, TargetBase + SR.Name, CurrentVer, FoundVer, Checksum) Then
+                  WriteLn('  [OK] ' + SR.Name + ' (v' + CurrentVer +
+                          ') is in sync with SDK core.')
+                Else
+                  Begin
+                    WriteLn('  [Syncing] ' + SR.Name + ' (' + Checksum + ') -> SDK v' + FoundVer);
+                    InstallCorePackage(GetCanonicalCorePackageName(SR.Name));
+                    Inc(UpdatedCount);
+                  End;
               End
             Else If FindPackageInEcosystem(SR.Name, 'latest', FoundVer,
                     DownloadURL, Checksum, RepoName) Then
@@ -13157,8 +13545,8 @@ End;
 Procedure CmdLibOutdated(IsGlobal: Boolean = False);
 
 Var 
-  TargetBase, InstalledVer, FoundVer, DownloadURL, Checksum, RepoName, RowStatus
-  : string;
+  TargetBase, InstalledVer, FoundVer, DownloadURL, Checksum, RepoName, RowStatus,
+  SyncReason: string;
   SR: TSearchRec;
   TotalCount, OutdatedCount: Integer;
   IsCore: Boolean;
@@ -13175,11 +13563,11 @@ Begin
     WriteLn('Scope: User Global Cache (~/.blaisevue/packages)')
   Else
     WriteLn('Scope: Local Project (/lib)');
-  WriteLn(StringOfChar('-', 78));
+  WriteLn(StringOfChar('-', 88));
   WriteLn(PadRight('Package', 22), PadRight('Installed', 14), PadRight('Latest',
                                                                        16),
-  PadRight('Status', 26));
-  WriteLn(StringOfChar('-', 78));
+  PadRight('Status', 36));
+  WriteLn(StringOfChar('-', 88));
   TotalCount := 0;
   OutdatedCount := 0;
   If DirectoryExists(TargetBase) And (FindFirst(TargetBase + '*', faDirectory,
@@ -13194,10 +13582,24 @@ Begin
             IsCore := (Not IsGlobal) And IsOfficialCorePackage(SR.Name);
             If IsCore Then
               Begin
-                If InstalledVer = '' Then InstalledVer := '0.1.0';
-                FoundVer := InstalledVer;
-                WriteLn(PadRight(SR.Name, 22), PadRight('v' + InstalledVer, 14),
-                PadRight('v' + FoundVer, 16), 'Official Core (Up to date)');
+                If CheckCorePackageSync(SR.Name, TargetBase + SR.Name,
+                                        InstalledVer, FoundVer, SyncReason) Then
+                  Begin
+                    If InstalledVer = '' Then InstalledVer := 'unknown';
+                    If FoundVer = '' Then FoundVer := InstalledVer;
+                    WriteLn(PadRight(SR.Name, 22), PadRight('v' + InstalledVer, 14),
+                            PadRight('v' + FoundVer, 16), 'Official Core (Up to date)');
+                  End
+                Else
+                  Begin
+                    Inc(OutdatedCount);
+                    If InstalledVer = '' Then InstalledVer := 'missing'
+                    Else InstalledVer := 'v' + InstalledVer;
+                    If FoundVer = '' Then FoundVer := 'SDK'
+                    Else FoundVer := 'v' + FoundVer;
+                    WriteLn(PadRight(SR.Name, 22), PadRight(InstalledVer, 14),
+                            PadRight(FoundVer, 16), 'Outdated (' + SyncReason + ')');
+                  End;
               End
             Else
               Begin
@@ -15418,22 +15820,90 @@ Begin
   If DirectoryExists(MobileDir) Then
     Begin
       WriteLn('  [-] Deleting mobile/ directory ...');
-      DeleteDir(MobileDir);
+      If Not DeleteDirStrict(MobileDir) Or DirectoryExists(MobileDir) Then
+        Begin
+          WriteLn('  [ERROR] Failed to completely remove mobile/ directory (remaining files may be locked or inaccessible).');
+          WriteLn('          Close Android Studio / Gradle daemons and retry "bv capacitor remove -y".');
+          Halt(1);
+        End;
       DeletedAny := True;
     End;
 
   If FileExists(CapConfigFile) Then
     Begin
       WriteLn('  [-] Deleting capacitor.config.json ...');
-      DeleteFile(CapConfigFile);
+      {$IFDEF WINDOWS}
+      SetFileAttributesW(PWideChar(WideString(CapConfigFile)), FILE_ATTRIBUTE_NORMAL);
+      {$ENDIF}
+      If (Not DeleteFile(CapConfigFile)) Or FileExists(CapConfigFile) Then
+        Begin
+          WriteLn('  [ERROR] Failed to delete capacitor.config.json.');
+          Halt(1);
+        End;
       DeletedAny := True;
     End;
 
   If DirectoryExists(BinMobileDir) Then
     Begin
       WriteLn('  [-] Deleting binaries in bin/mobile/ ...');
-      DeleteDir(BinMobileDir);
+      If Not DeleteDirStrict(BinMobileDir) Or DirectoryExists(BinMobileDir) Then
+        Begin
+          WriteLn('  [ERROR] Failed to completely remove bin/mobile/ directory.');
+          Halt(1);
+        End;
       DeletedAny := True;
+    End;
+
+  // Clean @capacitor/* packages from package.json
+  If FileExists(GetCurrentDir + DirectorySeparator + 'package.json') Then
+    Begin
+      Try
+        Ans := ReadFileToString(GetCurrentDir + DirectorySeparator + 'package.json');
+        If Pos('@capacitor/', Ans) > 0 Then
+          Begin
+            With TJSONParser.Create(Ans, True) Do
+              Try
+                With TJSONObject(Parse) Do
+                  Try
+                    If Find('dependencies') is TJSONObject Then
+                      Begin
+                        With TJSONObject(Find('dependencies')) Do
+                          Begin
+                            If IndexOfName('@capacitor/core') >= 0 Then Delete('@capacitor/core');
+                            If IndexOfName('@capacitor/cli') >= 0 Then Delete('@capacitor/cli');
+                            If IndexOfName('@capacitor/android') >= 0 Then Delete('@capacitor/android');
+                            If IndexOfName('@capacitor/ios') >= 0 Then Delete('@capacitor/ios');
+                          End;
+                        If TJSONObject(Find('dependencies')).Count = 0 Then
+                          Delete('dependencies');
+                      End;
+                    If Find('devDependencies') is TJSONObject Then
+                      Begin
+                        With TJSONObject(Find('devDependencies')) Do
+                          Begin
+                            If IndexOfName('@capacitor/core') >= 0 Then Delete('@capacitor/core');
+                            If IndexOfName('@capacitor/cli') >= 0 Then Delete('@capacitor/cli');
+                            If IndexOfName('@capacitor/android') >= 0 Then Delete('@capacitor/android');
+                            If IndexOfName('@capacitor/ios') >= 0 Then Delete('@capacitor/ios');
+                          End;
+                        If TJSONObject(Find('devDependencies')).Count = 0 Then
+                          Delete('devDependencies');
+                      End;
+                    WriteStringToFile(GetCurrentDir + DirectorySeparator + 'package.json',
+                                      FormatJSON([], 2));
+                    WriteLn('  [-] Cleaned @capacitor/* dependencies from package.json.');
+                    DeletedAny := True;
+                  Finally
+                    Free;
+                  End;
+              Finally
+                Free;
+              End;
+          End;
+      Except
+        on E: Exception Do
+          WriteLn('  [WARNING] Could not clean @capacitor/* from package.json: ' + E.Message);
+      End;
     End;
 
   If DeletedAny Then
@@ -18193,8 +18663,9 @@ Procedure SyncServerLazarusProject(Const ServerDir: String; DryRun: Boolean;
 
 Var 
   CleanServerDir, ServerLpiFile, TplServerLpi, LpiContent, OldContent, UnitsXml,
-  RelFile: string;
+  RelFile, ExtLow: string;
   UnitsList: TStringList;
+  SR: TSearchRec;
   StartPos, EndPos, i: Integer;
 Begin
   ServerLpiCreated := False;
@@ -18219,11 +18690,24 @@ Begin
 
   UnitsList := TStringList.Create;
   Try
-    CollectProjectUnits(CleanServerDir, '', UnitsList, False);
-    // Remove server.lpr if present (already Unit0)
-    For i := UnitsList.Count - 1 Downto 0 Do
-      If LowerCase(UnitsList[i]) = 'server.lpr' Then
-        UnitsList.Delete(i);
+    // Only index top-level Pascal source files in server/ (never user subfolders like packages/, kernel/, workspace/)
+    If FindFirst(IncludeTrailingPathDelimiter(CleanServerDir) + '*', faAnyFile, SR) = 0 Then
+      Begin
+        Try
+          Repeat
+            If (SR.Name <> '.') And (SR.Name <> '..') And
+               ((SR.Attr And faDirectory) = 0) Then
+              Begin
+                ExtLow := LowerCase(ExtractFileExt(SR.Name));
+                If ((ExtLow = '.pas') Or (ExtLow = '.pp') Or (ExtLow = '.inc')) And
+                   (LowerCase(SR.Name) <> 'server.lpr') Then
+                  UnitsList.Add(SR.Name);
+              End;
+          Until FindNext(SR) <> 0;
+        Finally
+          SysUtils.FindClose(SR);
+        End;
+      End;
     UnitsList.Sort;
     ServerUnitsCount := UnitsList.Count + 1;
 
@@ -25746,7 +26230,8 @@ End;
 
 
 { Ensures Android Gradle compatibility with Java 17 LTS and configures signingConfig for local release testing. }
-Function EnsureAndroidGradleCompatibility(Const AAndroidDir: String): Boolean;
+Function EnsureAndroidGradleCompatibility(Const AAndroidDir: String;
+                                          DryRun: Boolean = False): Boolean;
 
 Var 
   BuildGradlePath, AppBuildGradlePath, CapBuildGradlePath, KeystoreExamplePath,
@@ -25768,8 +26253,8 @@ Begin
           EscapedSdkPath := StringReplace(SdkPath, '\', '\\', [rfReplaceAll]);
           EscapedSdkPath := StringReplace(EscapedSdkPath, ':', '\:', [
                             rfReplaceAll]);
-          WriteStringToFile(LocalPropsPath, 'sdk.dir=' + EscapedSdkPath + #13#10
-          );
+          If Not DryRun Then
+            WriteStringToFile(LocalPropsPath, 'sdk.dir=' + EscapedSdkPath + #13#10);
           Result := True;
         End;
     End;
@@ -25822,7 +26307,8 @@ Begin
         End;
       If Updated Then
         Begin
-          WriteStringToFile(BuildGradlePath, Content);
+          If Not DryRun Then
+            WriteStringToFile(BuildGradlePath, Content);
           Result := True;
         End;
     End;
@@ -25914,7 +26400,8 @@ Begin
 
       If Updated Then
         Begin
-          WriteStringToFile(AppBuildGradlePath, Content);
+          If Not DryRun Then
+            WriteStringToFile(AppBuildGradlePath, Content);
           Result := True;
         End;
     End;
@@ -25929,7 +26416,8 @@ Begin
         Begin
           Content := StringReplace(Content, 'VERSION_21', 'VERSION_17', [
                      rfReplaceAll]);
-          WriteStringToFile(CapBuildGradlePath, Content);
+          If Not DryRun Then
+            WriteStringToFile(CapBuildGradlePath, Content);
           Result := True;
         End;
     End;
@@ -25939,24 +26427,20 @@ Begin
                          'keystore.properties.example';
   If Not FileExists(KeystoreExamplePath) Then
     Begin
-      WriteStringToFile(KeystoreExamplePath,
-                        '# BlaiseVue Production Android Keystore Configuration'
-                        + #13#10 +
-
-
-
-'# Copy this file to keystore.properties and fill in your production credentials.'
-                        + #13#10 +
-
-
-
-   '# NEVER commit keystore.properties or your private .jks / .keystore to Git!'
-                        + #13#10 +
-                        '#' + #13#10 +
-                        '# storeFile=my-release-key.jks' + #13#10 +
-                        '# storePassword=YourStorePassword' + #13#10 +
-                        '# keyAlias=my-key-alias' + #13#10 +
-                        '# keyPassword=YourKeyPassword' + #13#10);
+      If Not DryRun Then
+        WriteStringToFile(KeystoreExamplePath,
+                          '# BlaiseVue Production Android Keystore Configuration'
+                          + #13#10 +
+                          '# Copy this file to keystore.properties and fill in your production credentials.'
+                          + #13#10 +
+                          '# NEVER commit keystore.properties or your private .jks / .keystore to Git!'
+                          + #13#10 +
+                          '#' + #13#10 +
+                          '# storeFile=my-release-key.jks' + #13#10 +
+                          '# storePassword=YourStorePassword' + #13#10 +
+                          '# keyAlias=my-key-alias' + #13#10 +
+                          '# keyPassword=YourKeyPassword' + #13#10);
+      Result := True;
     End;
 
   // 5. Ensure .gitignore protects keystore secrets
@@ -25971,7 +26455,9 @@ Begin
                      'keystore.properties' + #13#10 +
                      '*.jks' + #13#10 +
                      '*.keystore' + #13#10;
-          WriteStringToFile(GitIgnorePath, Content);
+          If Not DryRun Then
+            WriteStringToFile(GitIgnorePath, Content);
+          Result := True;
         End;
     End;
 End;
@@ -26747,7 +27233,21 @@ Begin
   Else
     PkgContent := '';
 
-  // Smart migration for projects cloned from demo-app template
+  If (SubCmd = 'remove') Or (SubCmd = 'rm') Or (SubCmd = 'del') Then
+    Begin
+      CmdRemoveMobile(IsRelease Or (Arg1 = '-y') Or (Arg1 = '--yes') Or (Arg1 = '-f')
+        Or (Arg1 = '--force') Or (Arg2 = '-y') Or (Arg2 = '--yes') Or (Arg2 = '-f')
+        Or (Arg2 = '--force'));
+      Exit;
+    End;
+
+  If SubCmd = 'kill' Then
+    Begin
+      KillAndroidEmulator;
+      Exit;
+    End;
+
+  // Smart migration for projects cloned from demo-app template (never runs for remove/kill)
   If (LowerCase(ExtractFileName(GetCurrentDir)) <> 'demo-app') And
      ((PkgContent = '') Or (ExtractJsonField(PkgContent, 'name') <> 'demo-app'))
     Then
@@ -26885,20 +27385,7 @@ Begin
         End;
     End;
 
-  If (SubCmd = 'remove') Or (SubCmd = 'rm') Or (SubCmd = 'del') Then
-    Begin
-      CmdRemoveMobile(IsRelease Or (Arg1 = '-y') or (Arg1 = '--yes') or (Arg1 =
-                                                                         '-f')
-      or (Arg1 = '--force') or (Arg2 = '-y') or (Arg2 = '--yes') or (Arg2 = '-f'
-      ) or (Arg2 = '--force'));
-      Exit;
-    End
-  Else If SubCmd = 'kill' Then
-         Begin
-           KillAndroidEmulator;
-           Exit;
-         End
-  Else If (SubCmd = 'versions') Or (SubCmd = 'version') Or (SubCmd =
+  If (SubCmd = 'versions') Or (SubCmd = 'version') Or (SubCmd =
           'list-versions') Or (SubCmd = 'list') Then
          Begin
            WriteLn(
@@ -46568,11 +47055,16 @@ Var
   RtlSrc: string;
   BackupDir, CurTimestamp, ProjName, ProjVer, LprContent, PkgContent,
   LazCleanName: string;
-  DryRun, OnlyServer, OnlyFrontend, NoBackup, Force: Boolean;
-  HasServer, HasFrontend, ServerUpdated, PkgUpdated, RtlUpdated: Boolean;
+  DryRun, OnlyServer, OnlyFrontend, NoBackup, Force, SyncLibs: Boolean;
+  HasServer, HasFrontend, ServerUpdated, PkgUpdated, RtlUpdated, AppCfgUpdated: Boolean;
   LazCreated, LazUpdated, ServerLpiCreated, ServerLpiUpdated: Boolean;
-  i, BackupCount, LazUnitsCount, ServerUnitsCount: Integer;
+  i, BackupCount, LazUnitsCount, ServerUnitsCount, CoreOutdatedCount, CoreSyncedCount: Integer;
   UsesPos, VarPos, BeginPos, PosMarker, MainPortPos, MainBeginPos, p: Integer;
+  LibSR: TSearchRec;
+  CoreCanon, CoreInstVer, CoreSdkVer, CoreReason: string;
+  AppCfgLines: TStringList;
+  HasSrcFu: Boolean;
+  GenLineIdx: Integer;
 
 
 
@@ -46598,6 +47090,7 @@ Begin
   OnlyFrontend := False;
   NoBackup := False;
   Force := False;
+  SyncLibs := False;
   For i := 2 To ParamCount Do
     Begin
       If (ParamStr(i) = '--dry-run') Or (ParamStr(i) = '-d') Then
@@ -46606,6 +47099,8 @@ Begin
              OnlyServer := True
       Else If ParamStr(i) = '--frontend' Then
              OnlyFrontend := True
+      Else If ParamStr(i) = '--libs' Then
+             SyncLibs := True
       Else If ParamStr(i) = '--no-backup' Then
              NoBackup := True
       Else If (ParamStr(i) = '--force') Or (ParamStr(i) = '-f') Then
@@ -46631,6 +47126,9 @@ Begin
                WriteLn('    --frontend      Update only frontend infrastructure'
                );
                WriteLn(
+                 '    --libs          Synchronize outdated official core packages in lib/'
+               );
+               WriteLn(
 
 
                    '    --no-backup     Skip creating automatic backup snapshot'
@@ -46650,7 +47148,7 @@ Begin
   ServerDir := IncludeTrailingPathDelimiter(ResolveMormotServerDir(
                ExcludeTrailingPathDelimiter(BaseDir), False));
   ServerLprFile := ServerDir + 'server.lpr';
-  AppCfgFile := ServerDir + 'app.cfg';
+  AppCfgFile := BaseDir + 'app.cfg';
   PkgFile := BaseDir + 'package.json';
   DistJsDir := BaseDir + 'dist' + DirectorySeparator + 'js' + DirectorySeparator
   ;
@@ -46719,6 +47217,9 @@ Begin
   ServerUpdated := False;
   PkgUpdated := False;
   RtlUpdated := False;
+  AppCfgUpdated := False;
+  CoreOutdatedCount := 0;
+  CoreSyncedCount := 0;
   LazCreated := False;
   LazUpdated := False;
   ServerLpiCreated := False;
@@ -47110,6 +47611,89 @@ Begin
           Else
             WriteLn('  [OK] dist/js/rtl.js is present.');
         End;
+
+      // 2.3: Ensure app.cfg includes standalone -Fusrc after -Fugenerated so project units (e.g. src/uAppVersion.pas) take precedence over core/
+      If FileExists(AppCfgFile) Then
+        Begin
+          AppCfgLines := TStringList.Create;
+          Try
+            AppCfgLines.LoadFromFile(AppCfgFile);
+            HasSrcFu := False;
+            GenLineIdx := -1;
+            For i := 0 To AppCfgLines.Count - 1 Do
+              Begin
+                CoreReason := LowerCase(Trim(AppCfgLines[i]));
+                If (CoreReason = '-fusrc') Or (CoreReason = '-fu"src"') Then
+                  HasSrcFu := True;
+                If (CoreReason = '-fugenerated') Or (CoreReason = '-fu"generated"') Then
+                  GenLineIdx := i;
+              End;
+            If Not HasSrcFu Then
+              Begin
+                If Not DryRun Then
+                  Begin
+                    CreateFileBackup('app.cfg');
+                    If GenLineIdx >= 0 Then
+                      AppCfgLines.Insert(GenLineIdx + 1, '-Fusrc')
+                    Else
+                      AppCfgLines.Add('-Fusrc');
+                    AppCfgLines.SaveToFile(AppCfgFile);
+                    AppCfgUpdated := True;
+                    WriteLn('  [+] Updated app.cfg (added -Fusrc after -Fugenerated for project unit precedence).');
+                  End
+                Else
+                  WriteLn('  [*] [DRY-RUN] Would update app.cfg (add -Fusrc after -Fugenerated for project unit precedence).');
+              End
+            Else
+              WriteLn('  [OK] app.cfg search path precedence (-Fusrc) is up to date.');
+          Finally
+            AppCfgLines.Free;
+          End;
+        End;
+
+      // 2.4: Inspect (and optionally synchronize with --libs) official core packages in lib/
+      If DirectoryExists(BaseDir + 'lib') Then
+        Begin
+          If FindFirst(BaseDir + 'lib' + DirectorySeparator + '*', faDirectory, LibSR) = 0 Then
+            Begin
+              Try
+                Repeat
+                  If (LibSR.Name <> '.') And (LibSR.Name <> '..') And
+                     ((LibSR.Attr And faDirectory) <> 0) And
+                     IsOfficialCorePackage(LibSR.Name) Then
+                    Begin
+                      If Not CheckCorePackageSync(LibSR.Name,
+                                                  BaseDir + 'lib' + DirectorySeparator + LibSR.Name,
+                                                  CoreInstVer, CoreSdkVer, CoreReason) Then
+                        Begin
+                          Inc(CoreOutdatedCount);
+                          CoreCanon := GetCanonicalCorePackageName(LibSR.Name);
+                          If SyncLibs Then
+                            Begin
+                              If Not DryRun Then
+                                Begin
+                                  InstallCorePackage(CoreCanon);
+                                  Inc(CoreSyncedCount);
+                                  WriteLn('  [+] Synchronized core package lib/', LibSR.Name,
+                                          ' -> SDK v', CoreSdkVer, '.');
+                                End
+                              Else
+                                WriteLn('  [*] [DRY-RUN] Would synchronize core package lib/', LibSR.Name,
+                                        ' (', CoreReason, ') -> SDK v', CoreSdkVer, '.');
+                            End
+                          Else
+                            WriteLn('  [!] Core package lib/', LibSR.Name, ' is outdated (',
+                                    CoreReason, ') — run "bv update --libs" or "bv lib update" to sync.');
+                        End;
+                    End;
+                Until FindNext(LibSR) <> 0;
+              Finally
+                SysUtils.FindClose(LibSR);
+              End;
+            End;
+          If (CoreOutdatedCount = 0) Then
+            WriteLn('  [OK] Official core packages in lib/ are in sync with SDK.');
+        End;
     End;
 
   // -------------------------------------------------------------------
@@ -47148,23 +47732,33 @@ Begin
   If DirectoryExists(BaseDir + 'mobile' + DirectorySeparator + 'android') Then
     Begin
       If EnsureAndroidGradleCompatibility(BaseDir + 'mobile' +
-         DirectorySeparator + 'android') Then
-        WriteLn(
-
-
+         DirectorySeparator + 'android', DryRun) Then
+        Begin
+          If Not DryRun Then
+            WriteLn(
 '  [+] Auto-repaired Mobile Android Gradle configuration (Java 17 LTS / Release signing).'
-        )
+            )
+          Else
+            WriteLn(
+'  [*] [DRY-RUN] Would auto-repair Mobile Android Gradle configuration (Java 17 LTS / Release signing).'
+            );
+        End
       Else
         WriteLn('  [OK] Mobile Android Gradle configuration is up to date.');
     End
   Else If DirectoryExists(BaseDir + 'android') Then
          Begin
-           If EnsureAndroidGradleCompatibility(BaseDir + 'android') Then
-             WriteLn(
-
-
+           If EnsureAndroidGradleCompatibility(BaseDir + 'android', DryRun) Then
+             Begin
+               If Not DryRun Then
+                 WriteLn(
 '  [+] Auto-repaired Android Gradle configuration (Java 17 LTS / Release signing).'
-             )
+                 )
+               Else
+                 WriteLn(
+'  [*] [DRY-RUN] Would auto-repair Android Gradle configuration (Java 17 LTS / Release signing).'
+                 );
+             End
            Else
              WriteLn('  [OK] Android Gradle configuration is up to date.');
          End;
@@ -47206,8 +47800,10 @@ Begin
 
   If HasFrontend Then
     Begin
-      If PkgUpdated Or RtlUpdated Then
-        WriteLn('  Frontend:      UPDATED (scripts and/or runtime assets)')
+      If PkgUpdated Or RtlUpdated Or AppCfgUpdated Or (CoreSyncedCount > 0) Then
+        WriteLn('  Frontend:      UPDATED (scripts, app.cfg, runtime assets and/or core libs)')
+      Else If (CoreOutdatedCount > 0) And (Not SyncLibs) Then
+        WriteLn('  Frontend:      OUTDATED CORE LIBS (run "bv update --libs" to sync)')
       Else
         WriteLn('  Frontend:      ALREADY UP TO DATE');
     End;

@@ -208,12 +208,12 @@ async function main() {
       verOut.includes(`BlaiseVue CLI v${EXPECTED_VER}`),
       `Expected CLI v${EXPECTED_VER}, got: ${verOut.trim()}`
     );
-    console.log(`[PASS] 1/11 bv --version -> BlaiseVue CLI v${EXPECTED_VER}`);
+    console.log(`[PASS] 1/12 bv --version -> BlaiseVue CLI v${EXPECTED_VER}`);
 
     // 2. CLI channel
     const chOut = runBv(['channel']);
     assert.match(chOut, /(stable|nightly)/i, `Unexpected bv channel output: ${chOut}`);
-    console.log('[PASS] 2/11 bv channel');
+    console.log('[PASS] 2/12 bv channel');
 
     // 3. Clean project scaffold + dev build + release build
     runBv(['create', 'smoke_app'], tmpBase);
@@ -258,7 +258,7 @@ async function main() {
     assert.match(relHtml, /js\/main\.[a-f0-9]+\.js/i, 'Release dist/index.html missing hashed main.<hash>.js');
     // Rebuild dev mode so dev-server serves BVDevTools bundle cleanly
     runBv(['build'], appDir);
-    console.log('[PASS] 3/11 Clean bv create + bv build + bv build --release');
+    console.log('[PASS] 3/12 Clean bv create + bv build + bv build --release');
 
     // 4. Native dev-server.js HTTP + RFC 6455 WebSocket
     const httpPort = await getFreePort();
@@ -281,7 +281,7 @@ async function main() {
     assert.equal(pong.opcode, 0xA, 'dev-server WebSocket did not answer Ping with Pong');
     devWs.close();
     await stopChild(devSrv);
-    console.log('[PASS] 4/11 bin/dev-server.js HTTP + native WebSocket');
+    console.log('[PASS] 4/12 bin/dev-server.js HTTP + native WebSocket');
 
     // 5. Native studio-server.js HTTP + RFC 6455 WebSocket welcome
     const studioPort = await getFreePort();
@@ -305,7 +305,7 @@ async function main() {
     );
     studioWs.close();
     await stopChild(studioSrv);
-    console.log(`[PASS] 5/11 bin/studio-server.js HTTP + native WebSocket (v${EXPECTED_VER})`);
+    console.log(`[PASS] 5/12 bin/studio-server.js HTTP + native WebSocket (v${EXPECTED_VER})`);
 
     // 6. PWA engine: bv pwa init + bv pwa status + stamped dist/sw.js + clean remove
     const cleanMainSize = fs.statSync(path.join(appDir, 'dist', 'js', 'main.js')).size;
@@ -339,7 +339,7 @@ async function main() {
     runBv(['pwa', 'remove', '-y'], appDir);
     assert.ok(!fs.existsSync(manifestPath), 'bv pwa remove did not delete public/manifest.json');
     assert.ok(cleanMainSize > 0, 'clean bundle baseline verified');
-    console.log('[PASS] 6/11 bv pwa init / status / stamped release build / remove');
+    console.log('[PASS] 6/12 bv pwa init / status / stamped release build / remove');
 
     // 7. Module Federation: bv create --mf-remote & --mf-host + live Shared-Kernel remoteEntry execution
     runBv(['create', 'billing_mf', '--mf-remote'], tmpBase);
@@ -438,7 +438,7 @@ async function main() {
     assert.ok(exposedComp && typeof exposedComp.template === 'string' && exposedComp.template.includes('billing_mf'), 'Exposed BillingMfDashboard missing template');
     const sharedSlice = sandbox.__BLAISEX_STORE__ && sandbox.__BLAISEX_STORE__.Slice('billing_mf');
     assert.ok(sharedSlice && sharedSlice.FState && sharedSlice.FState.itemsCount === 3, 'Remote store slice billing_mf not registered onto Host __BLAISEX_STORE__');
-    console.log('[PASS] 7/11 bv create --mf-remote / --mf-host + Shared-Kernel remoteEntry.js runtime');
+    console.log('[PASS] 7/12 bv create --mf-remote / --mf-host + Shared-Kernel remoteEntry.js runtime');
 
     // 8. Serverless Edge (BlaiseEdge / WASI + native Pascal fallback)
     runBv(['edge', 'init', 'smoke-edge'], appDir);
@@ -535,7 +535,7 @@ async function main() {
     runBv(['edge', 'remove', '-y'], appDir);
     assert.ok(!fs.existsSync(path.join(appDir, 'server-edge')), 'bv edge remove did not delete server-edge/');
     assert.ok(!fs.existsSync(path.join(appDir, 'dist', 'edge')), 'bv edge remove did not delete dist/edge/');
-    console.log('[PASS] 8/11 bv edge <init|build|run|deploy|status|remove> + live WASI/native gateway');
+    console.log('[PASS] 8/12 bv edge <init|build|run|deploy|status|remove> + live WASI/native gateway');
 
     // 9. Pascal -> npm (`bv create --lib --npm`, `bv npm build`) with isolated RTL ESM & CJS runtime
     const npmPasDir = path.join(tmpBase, 'npm-pas-a');
@@ -598,7 +598,7 @@ async function main() {
       { encoding: 'utf8' }
     );
     assert.ok(esmCheckOut.includes('DUAL_OK'), 'Simultaneous ESM/CJS isolated-RTL check failed');
-    console.log('[PASS] 9/11 Pascal -> npm (`bv create --lib --npm`, `bv npm build`) isolated ESM/CJS & index.d.ts');
+    console.log('[PASS] 9/12 Pascal -> npm (`bv create --lib --npm`, `bv npm build`) isolated ESM/CJS & index.d.ts');
 
     // 10. npm -> Pascal + Hybrid Pascal npm + `bv install`
     const esmVendorSrc = path.join(tmpBase, 'esm-vendor-lib');
@@ -670,7 +670,7 @@ async function main() {
     assert.ok(consumerHtml.includes('cjs-math-lib'), 'dist/index.html importmap missing cjs-math-lib shim');
     assert.ok(consumerHtml.includes('css/vendor/esm-vendor-lib/vendor.css'), 'dist/index.html missing vendor css');
     assert.ok(consumerHtml.includes('window.__BV_NPM__'), 'dist/index.html missing window.__BV_NPM__ bootstrap');
-    console.log('[PASS] 10/11 bv install + npm -> Pascal bindings (.d.ts) + CJS->ESM shim + hybrid npm discovery');
+    console.log('[PASS] 10/12 bv install + npm -> Pascal bindings (.d.ts) + CJS->ESM shim + hybrid npm discovery');
 
     // 11. Custom toolchain path management (`bv path toolchains|set|get|unset [--global]`)
     const fakeHome = path.join(tmpBase, 'fake-home');
@@ -730,7 +730,132 @@ async function main() {
     runBv(['path', 'unset', 'delsafec'], appDir, homeEnv);
     const bvJsonFinal = JSON.parse(fs.readFileSync(bvJsonPath, 'utf8'));
     assert.equal(bvJsonFinal.toolchains, undefined, 'Empty toolchains object should be removed from blaisevue.json');
-    console.log('[PASS] 11/11 bv path toolchains / set / get / unset (--global & project-scoped)');
+    console.log('[PASS] 11/12 bv path toolchains / set / get / unset (--global & project-scoped)');
+
+    // 12. BlaiseNotebook regressions: app.cfg -Fusrc, bv update --dry-run, server.lpi isolation, lib sync, capacitor remove, lifecycle hooks
+    const regDir = path.join(tmpBase, 'nb_regress_app');
+    runBv(['create', 'nb_regress_app', '--no-git'], tmpBase, homeEnv);
+
+    // 12a. New projects include standalone -Fusrc immediately after -Fugenerated
+    const createdCfgLines = fs.readFileSync(path.join(regDir, 'app.cfg'), 'utf8').split(/\r?\n/).map((l) => l.trim());
+    const genIdx = createdCfgLines.indexOf('-Fugenerated');
+    assert.ok(genIdx >= 0 && createdCfgLines[genIdx + 1] === '-Fusrc', `Expected -Fusrc right after -Fugenerated in app.cfg, got: ${createdCfgLines.join(', ')}`);
+
+    // Strip -Fusrc to verify bv update detects and restores it
+    fs.writeFileSync(path.join(regDir, 'app.cfg'), createdCfgLines.filter((l) => l !== '-Fusrc').join('\n') + '\n', 'utf8');
+
+    // 12b. Simulate server/ with top-level unit + custom subfolder unit
+    fs.mkdirSync(path.join(regDir, 'server', 'packages'), { recursive: true });
+    fs.writeFileSync(path.join(regDir, 'server', 'server.lpr'), 'program server;\nbegin\nend.\n', 'utf8');
+    fs.writeFileSync(path.join(regDir, 'server', 'ServerApp.pas'), 'unit ServerApp;\ninterface\nimplementation\nend.\n', 'utf8');
+    fs.writeFileSync(path.join(regDir, 'server', 'packages', 'CustomUser.pas'), 'unit CustomUser;\ninterface\nimplementation\nend.\n', 'utf8');
+
+    // 12c. Simulate legacy mobile/android/ Gradle & .gitignore without keystore entry
+    const androidDir = path.join(regDir, 'mobile', 'android');
+    const androidAppDir = path.join(androidDir, 'app');
+    fs.mkdirSync(androidAppDir, { recursive: true });
+    const buildGradleRaw = 'android { compileOptions { sourceCompatibility JavaVersion.VERSION_21 } }\n';
+    const gitIgnoreRaw = '*.iml\n';
+    fs.writeFileSync(path.join(androidDir, 'build.gradle'), buildGradleRaw, 'utf8');
+    fs.writeFileSync(path.join(androidAppDir, 'capacitor.build.gradle'), buildGradleRaw, 'utf8');
+    fs.writeFileSync(path.join(androidDir, '.gitignore'), gitIgnoreRaw, 'utf8');
+
+    // 12d. Simulate outdated official core lib in lib/themes (missing package.json + outdated CSS)
+    const libThemesDir = path.join(regDir, 'lib', 'themes');
+    fs.mkdirSync(libThemesDir, { recursive: true });
+    fs.writeFileSync(path.join(libThemesDir, 'BVThemeToggle.bv'), '<template></template>\n', 'utf8');
+
+    // Run bv update --dry-run and confirm ZERO disk mutations
+    const dryOut = runBv(['update', '--dry-run', '--libs'], regDir, homeEnv);
+    assert.ok(dryOut.includes('[DRY-RUN] Would update app.cfg'), 'dry-run should report app.cfg -Fusrc update');
+    assert.ok(dryOut.includes('[DRY-RUN] Would auto-repair Mobile Android Gradle'), 'dry-run should report Android Gradle repair');
+    assert.ok(dryOut.includes('[DRY-RUN] Would synchronize core package lib/themes'), 'dry-run should report outdated core lib/themes');
+    assert.equal(fs.readFileSync(path.join(androidDir, 'build.gradle'), 'utf8'), buildGradleRaw, 'dry-run MUST NOT mutate build.gradle');
+    assert.equal(fs.readFileSync(path.join(androidAppDir, 'capacitor.build.gradle'), 'utf8'), buildGradleRaw, 'dry-run MUST NOT mutate capacitor.build.gradle');
+    assert.equal(fs.readFileSync(path.join(androidDir, '.gitignore'), 'utf8'), gitIgnoreRaw, 'dry-run MUST NOT mutate .gitignore');
+    assert.ok(!fs.existsSync(path.join(androidDir, 'keystore.properties.example')), 'dry-run MUST NOT create keystore.properties.example');
+    assert.ok(!fs.existsSync(path.join(regDir, 'server', 'server.lpi')), 'dry-run MUST NOT create server/server.lpi');
+    assert.ok(!fs.readFileSync(path.join(regDir, 'app.cfg'), 'utf8').includes('\n-Fusrc\n'), 'dry-run MUST NOT mutate app.cfg');
+
+    // bv lib outdated must detect lib/themes as outdated (missing package.json / files)
+    const outdatedBefore = runBv(['lib', 'outdated'], regDir, homeEnv);
+    assert.ok(outdatedBefore.includes('themes') && outdatedBefore.includes('Outdated'), `Expected themes Outdated, got:\n${outdatedBefore}`);
+
+    // Run live bv update --libs --no-backup
+    runBv(['update', '--libs', '--no-backup'], regDir, homeEnv);
+    const updatedCfgLines = fs.readFileSync(path.join(regDir, 'app.cfg'), 'utf8').split(/\r?\n/).map((l) => l.trim());
+    const genIdx2 = updatedCfgLines.indexOf('-Fugenerated');
+    assert.ok(genIdx2 >= 0 && updatedCfgLines[genIdx2 + 1] === '-Fusrc', 'bv update should insert -Fusrc right after -Fugenerated');
+    const serverLpi = fs.readFileSync(path.join(regDir, 'server', 'server.lpi'), 'utf8');
+    assert.ok(serverLpi.includes('ServerApp.pas'), 'server.lpi should index top-level ServerApp.pas');
+    assert.ok(!serverLpi.includes('CustomUser.pas'), 'server.lpi MUST NOT index server/packages/CustomUser.pas');
+
+    const outdatedAfter = runBv(['lib', 'outdated'], regDir, homeEnv);
+    assert.ok(outdatedAfter.includes('themes') && outdatedAfter.includes('Up to date'), `Expected themes Up to date after bv update --libs, got:\n${outdatedAfter}`);
+
+    // 12e. bv capacitor remove -y cleans read-only files + @capacitor/* from package.json without legacy demo auto-sync
+    fs.writeFileSync(path.join(regDir, 'capacitor.config.json'), JSON.stringify({ appId: 'com.blaisevue.demoapp', appName: 'BlaiseVue Demo', webDir: 'dist' }, null, 2));
+    const regPkg = JSON.parse(fs.readFileSync(path.join(regDir, 'package.json'), 'utf8'));
+    regPkg.devDependencies = { ...(regPkg.devDependencies || {}), '@capacitor/core': '^8.5.3', '@capacitor/cli': '^8.5.3', '@capacitor/android': '^8.5.3' };
+    regPkg.dependencies = { ...(regPkg.dependencies || {}), '@capacitor/filesystem': '^8.1.5' };
+    fs.writeFileSync(path.join(regDir, 'package.json'), JSON.stringify(regPkg, null, 2));
+    const deepDir = path.join(regDir, 'mobile', 'android', 'capacitor-cordova-android-plugins', 'build', 'intermediates', 'nested');
+    fs.mkdirSync(deepDir, { recursive: true });
+    const roFile = path.join(deepDir, 'readonly.tmp');
+    fs.writeFileSync(roFile, 'locked');
+    fs.chmodSync(roFile, 0o444);
+
+    const rmOut = runBv(['capacitor', 'remove', '-y'], regDir, homeEnv);
+    assert.ok(!rmOut.includes('Auto-synchronizing legacy demo configuration'), 'bv capacitor remove MUST NOT auto-sync legacy demo config');
+    assert.ok(!fs.existsSync(path.join(regDir, 'mobile')), 'mobile/ must be completely deleted (including read-only files)');
+    assert.ok(!fs.existsSync(path.join(regDir, 'capacitor.config.json')), 'capacitor.config.json must be deleted');
+    const regPkgAfter = JSON.parse(fs.readFileSync(path.join(regDir, 'package.json'), 'utf8'));
+    assert.equal(regPkgAfter.devDependencies?.['@capacitor/core'], undefined, '@capacitor/core must be removed from devDependencies');
+    assert.equal(regPkgAfter.devDependencies?.['@capacitor/cli'], undefined, '@capacitor/cli must be removed from devDependencies');
+    assert.equal(regPkgAfter.devDependencies?.['@capacitor/android'], undefined, '@capacitor/android must be removed from devDependencies');
+    assert.equal(regPkgAfter.dependencies?.['@capacitor/filesystem'], '^8.1.5', 'non-core @capacitor plugins should be preserved');
+
+    // 12f. beforeUnmount: and unmounted: compile from .bv component
+    const hookBv = path.join(regDir, 'src', 'components', 'HookProbe.bv');
+    fs.mkdirSync(path.dirname(hookBv), { recursive: true });
+    fs.writeFileSync(
+      hookBv,
+      '<template><div>ok</div></template>\n<script>\n  data:\n    cleaned: boolean = false;\n  beforeUnmount:\n    begin\n      this.cleaned := true;\n    end;\n  unmounted:\n    begin\n      this[\'cleaned\'] := true;\n    end;\n</script>\n',
+      'utf8'
+    );
+    runBv(['build'], regDir, homeEnv);
+    const hookPas = fs.readFileSync(path.join(regDir, 'generated', 'uHookProbe.pas'), 'utf8');
+    assert.ok(hookPas.includes("comp['beforeUnmount']") && hookPas.includes("comp['unmounted']"), 'Generated component unit missing beforeUnmount/unmounted hooks');
+
+    // 12g. scripts/install.ps1 handles [byte[]] .sha256 responses safely and parses cleanly
+    const installPs1Path = path.join(REPO_ROOT, 'scripts', 'install.ps1');
+    const installPs1 = fs.readFileSync(installPs1Path, 'utf8');
+    assert.ok(
+      installPs1.includes('[System.Text.Encoding]::UTF8.GetString($raw)'),
+      'scripts/install.ps1 must decode [byte[]] .sha256 content as UTF-8 before ToLowerInvariant()'
+    );
+    if (process.platform === 'win32') {
+      const psScript = [
+        "$errs = $null",
+        `[System.Management.Automation.Language.Parser]::ParseFile('${installPs1Path.replace(/'/g, "''")}', [ref]$null, [ref]$errs) | Out-Null`,
+        "if ($errs -and $errs.Count -gt 0) { throw ($errs | Out-String) }",
+        "$hash = 'deadbeef0123456789abcdef'",
+        "$line = \"$hash  blaisevue.zip`n\"",
+        "foreach ($raw in @([System.Text.Encoding]::UTF8.GetBytes($line), $line)) {",
+        "  $sumText = if ($raw -is [byte[]]) { [System.Text.Encoding]::UTF8.GetString($raw) } else { [string]$raw }",
+        "  if ($sumText.ToLowerInvariant() -notmatch [regex]::Escape($hash)) { throw 'Checksum decode mismatch' }",
+        "}",
+      ].join('; ');
+      execFileSync('pwsh', ['-NoProfile', '-Command', psScript], { encoding: 'utf8' });
+    }
+
+    // 12h. bin/bv.pas dynamically resolves Pas2JS platform/arch folders including macOS aarch64
+    const bvPas = fs.readFileSync(path.join(REPO_ROOT, 'bin', 'bv.pas'), 'utf8');
+    assert.ok(bvPas.includes('Function GetPas2JSPlatformFolder('), 'bin/bv.pas must define GetPas2JSPlatformFolder');
+    assert.ok(bvPas.includes('CPUAARCH64') && bvPas.includes("OSPrefix := 'pas2js-darwin-'"), 'GetPas2JSPlatformFolder must support macOS aarch64');
+    assert.ok(!bvPas.includes("'pas2js-darwin-x86_64-3.2.0'"), 'bin/bv.pas must not hardcode pas2js-darwin-x86_64-3.2.0');
+
+    console.log('[PASS] 12/12 BlaiseNotebook regressions (-Fusrc, dry-run, server.lpi, lib sync, cap remove, unmount hooks, install.ps1, darwin-aarch64)');
   } finally {
     await Promise.all(children.map(stopChild));
     fs.rmSync(tmpBase, { recursive: true, force: true });

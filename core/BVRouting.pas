@@ -455,8 +455,11 @@ begin
   if not Assigned(rootPageEl) then Exit;
   asm 
     rootPageEl['bvManaged'] = true; 
-    if (ViewEl.firstElementChild && window.__BV_CORE__ && window.__BV_CORE__.unmount) {
-      window.__BV_CORE__.unmount(ViewEl.firstElementChild);
+    if (window.__BV_CORE__ && window.__BV_CORE__.unmount) {
+      let existingNodes = Array.from(ViewEl.childNodes || []);
+      for (let i = 0; i < existingNodes.length; i++) {
+        window.__BV_CORE__.unmount(existingNodes[i]);
+      }
     }
   end;
   ViewEl.innerHTML := '';
@@ -574,6 +577,7 @@ begin
     if (CompOpt.mounted) CompOpt.mounted.call(pRef, pRef);
 
     rootPageEl['bvUnmount'] = function() {
+       if (CompOpt.beforeUnmount) CompOpt.beforeUnmount.call(pRef, pRef);
        if (stopEffect && typeof stopEffect === 'function') stopEffect();
        if (CompOpt.unmounted) CompOpt.unmounted.call(pRef, pRef);
     };
@@ -613,6 +617,14 @@ begin
 
   matchedRoute := MatchRoute(cleanP);
   if not Assigned(matchedRoute) then begin 
+    asm
+      if (this.FRouterViewEl && window.__BV_CORE__ && window.__BV_CORE__.unmount) {
+        let existingNodes = Array.from(this.FRouterViewEl.childNodes || []);
+        for (let i = 0; i < existingNodes.length; i++) {
+          window.__BV_CORE__.unmount(existingNodes[i]);
+        }
+      }
+    end;
     FRouterViewEl.innerHTML := '404 - Not Found'; 
     Exit; 
   end;

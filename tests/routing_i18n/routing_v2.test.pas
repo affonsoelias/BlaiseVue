@@ -12,12 +12,21 @@ var
   HomeComp, UserComp, AdminComp, LoginComp: TJSObject;
   AfterEachCalls: Integer;
   LastAfterRoute: string;
+  UnmountLog: TJSArray;
 
 procedure SetupRoutingEnvironment;
 begin
   // Registra componentes de teste
   HomeComp := TJSObject.new;
   HomeComp['template'] := '<div class="home-page">Home Page View</div>';
+  HomeComp['beforeUnmount'] := procedure
+  begin
+    UnmountLog.push('home:beforeUnmount');
+  end;
+  HomeComp['unmounted'] := procedure
+  begin
+    UnmountLog.push('home:unmounted');
+  end;
   RegisterComponent('home-page', HomeComp);
 
   UserComp := TJSObject.new;
@@ -69,6 +78,7 @@ begin
 
   AfterEachCalls := 0;
   LastAfterRoute := '';
+  UnmountLog := TJSArray.new;
 
   RouterOpts := TJSObject.new;
   RouterOpts['mode'] := 'history';
@@ -149,6 +159,22 @@ begin
             Expect(AfterEachCalls).toBeDefined;
             Router.Push('/home');
             Expect(LastAfterRoute).ToBe('/home');
+         end);
+
+       It('deve disparar beforeUnmount e unmounted em ordem ao trocar rota ou navegar para 404', procedure
+         begin
+            Router.Push('/home');
+            UnmountLog := TJSArray.new;
+            Router.Push('/users/42');
+            Expect(UnmountLog.length).ToBe(2);
+            Expect(UnmountLog[0]).ToBe('home:beforeUnmount');
+            Expect(UnmountLog[1]).ToBe('home:unmounted');
+            Router.Push('/home');
+            UnmountLog := TJSArray.new;
+            Router.Push('/rota-inexistente-404');
+            Expect(UnmountLog.length).ToBe(2);
+            Expect(UnmountLog[0]).ToBe('home:beforeUnmount');
+            Expect(UnmountLog[1]).ToBe('home:unmounted');
          end);
     end);
 end.
