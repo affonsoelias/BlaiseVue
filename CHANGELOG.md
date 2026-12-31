@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-31
+
+### Added
+- Lifecycle hooks `beforeUnmount:` and `unmounted:` in `.bv` components and router runtime (`bin/bv.pas`, `core/BVCompiler.pas`, `core/BVRouting.pas`), firing in order when switching routes or navigating to 404.
+- File-content core package diff and sync (`CheckCorePackageSync`, `FilesContentIdentical`, `DiffDirAgainstSDK`) in `bv lib outdated`, `bv lib update`, and `bv update --libs` (respecting `--dry-run`).
+- Node.js `22+ LTS` engine constraint (`>=22.0.0`) across root, `demo-app`, and starter `package.json`, plus `bv doctor` Node version validation.
+
+### Changed
+- Marked Zephyr `v1.0.1` as experimental / under active testing across README, stability docs, and roadmap.
+- Cleaned up `packages/core/blaise-ui/BVDrawer.bv` (removed duplicate `props:`/`data:` fields, replaced `asm` `$emit` calls with `Emit(...)`) and `packages/core/blaise-themes/BVThemeToggle.bv` (replaced `asm` toggle with `ThemeToggle;`).
+- Synchronized monorepo package versions to `0.3.1` (`package.json`, `core/uAppVersion.pas`, `demo-app`, `packages/core/*`, `packages/tools/*`).
+
+### Fixed
+- Respected `DryRun` inside `EnsureAndroidGradleCompatibility` so `bv update --dry-run` no longer writes `mobile/android/*` files.
+- Restricted `SyncServerLazarusProject` to top-level units in `server/` (`.pas`, `.pp`, `.inc`), ignoring user subdirectories such as `packages/`, `kernel/`, and `workspace/`.
+- Added `-Fusrc` immediately after `-Fugenerated` in `app.cfg` templates, `demo-app/app.cfg`, `bv create` (including embedded `bin/templates.res`), and `bv update` so project `src/uAppVersion.pas` is no longer shadowed by `core/uAppVersion.pas`.
+- Hardened `bv capacitor remove -y` with `DeleteDirStrict` (Windows `\\?\` long paths, read-only attribute clearing, reparse-point safety, real exit-code verification), skipped legacy demo auto-sync before removal, and pruned `@capacitor/{core,cli,android,ios}` from `package.json` while keeping non-core plugins.
+- Decoded `[byte[]]` `.sha256` download responses as UTF-8 before `.ToLowerInvariant()` and added `-UseBasicParsing` in `scripts/install.ps1` (fixing Windows CI / PowerShell 5.1 & 7 installs).
+- Dynamically detected OS and CPU architecture Pas2JS folders via `GetPas2JSPlatformFolder` in `bin/bv.pas`, fixing macOS ARM64 (`pas2js-darwin-aarch64-*`) and Linux ARM64 resolution.
+- Added `-D_DEFAULT_SOURCE` for Zephyr C99 ASan CI and passed full `DELSAFEC_BIN` in Zephyr benchmarks.
+
 ## [0.3.0] - 2026-12-24
 
 ### Added

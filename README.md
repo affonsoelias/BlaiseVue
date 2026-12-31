@@ -20,7 +20,7 @@
 > [!NOTE]
 > ### 🚀 Project Status: Public Pre-Release (`v0.3.x`)
 >
-> BlaiseVue is currently in active public pre-release (**`v0.3.0`** / **`v0.3.x`** series). The platform is **fully functional, battle-tested, and ready to install in one command via prebuilt binaries (`install.ps1` / `install.sh` — no Git or Free Pascal compiler required to build SPAs)**, create instant projects with native **npm integration** (`bv npm`, `bv install`, `--lib --npm`), run the on-demand `demo-app`, test with Vitest, and evaluate full-stack architectures.
+> BlaiseVue is currently in active public pre-release (**`v0.3.1`** / **`v0.3.x`** series). The platform is **fully functional, battle-tested, and ready to install in one command via prebuilt binaries (`install.ps1` / `install.sh` — no Git or Free Pascal compiler required to build SPAs)**, create instant projects with native **npm integration** (`bv npm`, `bv install`, `--lib --npm`), run the on-demand `demo-app`, test with Vitest, and evaluate full-stack architectures.
 >
 > BlaiseVue continues evolving within the **`v0.3.x`** series with **no scheduled release date yet for `v1.0.0`**. See [CHANGELOG.md](CHANGELOG.md) for detailed release notes across versions.
 >
@@ -266,7 +266,7 @@ bv enter
 
 # Manage multiple BlaiseVue versions per project (.blaisevue-version):
 bv framework upgrade            # Downloads prebuilt GitHub release (--from-source optional)
-bv framework use 0.3.0          # Pin current project to v0.3.0
+bv framework use 0.3.1          # Pin current project to v0.3.1
 bv framework use channel        # Follow your global channel again
 
 # Update safely with SHA-256 verification & atomic .bak backup (revert anytime with bv rollback):

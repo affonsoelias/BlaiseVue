@@ -6,10 +6,10 @@ interface
 
 const
   APP_NAME = 'blaisevue';
-  APP_VERSION = '0.3.0';
+  APP_VERSION = '0.3.1';
   APP_AUTHOR = 'BlaiseVue Core Team';
   APP_LICENSE = 'GPL-2.0-only AND LGPL-2.1-only WITH Static-linking-exception';
-  APP_BUILD_DATE = '2026-12-24';
+  APP_BUILD_DATE = '2026-12-31';
 
 implementation
 
