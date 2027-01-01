@@ -673,7 +673,12 @@ bv lib update
 
 # Upgrade a specific package:
 bv lib update test
+
+# Verify installed packages against bv.lock / registry/index.json SHA-256 digests:
+bv lib audit
+bv lib audit --global
 ```
+`bv lib audit` recomputes canonical LF-normalized directory SHA-256 checksums across installed packages (reporting `[CORE OK]` / `[CORE OUTDATED]` for official core packages in `lib/`), flags `[TAMPERED]` or `[UNTRACKED]` entries, and exits non-zero if any tampering is detected.
 
 ### 4. Removal & Listing (`bv lib remove` & `bv lib list`)
 ```bash
@@ -713,10 +718,11 @@ Manages built-in framework developer tools (`packages/tools/`), co-official ecos
 
 #### Subcommands
 - **`bv tool list`**: Displays a formatted table of all installed tools across both built-in and user directories, showing name, category, version, classification, and runtime status.
-- **`bv tool search [term]`**: Searches the synchronized ecosystem catalog (`*-ecosystem.json`) for available tools matching a keyword or category.
+- **`bv tool search [term]`**: Searches synchronized ecosystem catalogs (`*-registry.json` from Registry `v1.0` `registry/index.json`, with transparent `*-ecosystem.json` fallback) for available tools matching a keyword or category.
 - **`bv tool info <name>`**: Displays a comprehensive technical card for a tool (installed version, latest ecosystem version, classification, repository, directory path, author, homepage, and configured lifecycle scripts).
-- **`bv tool install [<repo>:]<name[@version]>`**: Resolves the tool in registered ecosystem repositories supporting exact and flexible SemVer ranges (`^1.0.0`, `~1.2.0`, `latest`, `*`), verifies integrity via SHA-256, extracts it into `~/.blaisevue/tools/<name>/`, and executes its `install` script. For built-in tools, it runs the official IDE setup hook.
+- **`bv tool install [<repo>:]<name[@version]>`**: Resolves the tool in registered ecosystem repositories supporting exact and flexible SemVer ranges (`^1.0.0`, `~1.2.0`, `latest`, `*`), verifies integrity via canonical SHA-256, extracts it into `~/.blaisevue/tools/<name>/`, records it in `~/.blaisevue/bv.lock`, and executes its `install` script. For built-in tools, it runs the official IDE setup hook.
 - **`bv tool install <url|archive.zip>`**: Directly installs a tool package from a local `.zip` file or download URL into `~/.blaisevue/tools/<name>/`.
+- **`bv tool audit`**: Verifies all user tools in `~/.blaisevue/tools/` against canonical LF-normalized SHA-256 checksums in `~/.blaisevue/bv.lock` / `registry/index.json`, exiting non-zero if any tool is `[TAMPERED]`.
 - **`bv tool run <name> [args...]`** (or `bv tool exec`): Directly invokes an installed developer tool CLI, binary, or entry script (`bin` / `exec` / `main` in `tool.json`, native `.exe`, `run.py`, `run.pas`, or `cli.js`), seamlessly forwarding arguments.
 - **`bv tool outdated`**: Inspects all installed tools against registered ecosystem catalogs, reporting which tools have newer versions available.
 - **`bv tool update [<name>]`**: Updates a specific user tool (or all user tools in `~/.blaisevue/tools/`) to the latest version found in the ecosystem.

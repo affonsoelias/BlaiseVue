@@ -164,6 +164,30 @@ bv lib update --global
 
 ---
 
+## 🔒 Cryptographic Integrity (`registry/index.json`, `bv.lock` & `audit`)
+
+BlaiseVue supports the unified **Registry `v1.0`** catalog (`registry/index.json`) used across `BlaiseVue-ecosystem`, `BlaiseNotebook-ecosystem`, and `DelSafe-ecosystem` while keeping transparent fallback compatibility with legacy `ecosystem.json`:
+
+- **Sync priority (`bv repo sync`)**: Fetches `registry/index.json` (`<repo>-registry.json`) first and also fetches `ecosystem.json` (`<repo>-ecosystem.json`) for backward compatibility.
+- **Local ecosystem override**: Set `BLAISEVUE_ECOSYSTEM_DIR` (or place a sibling `BlaiseVue-ecosystem/` checkout next to the SDK) to resolve `registry/index.json` locally during development.
+- **Lockfile (`bv.lock`)**: Project-local `bv.lock` tracks packages installed into `lib/`, while `~/.blaisevue/bv.lock` tracks global packages and developer tools (`~/.blaisevue/tools/`).
+- **Canonical LF-normalized SHA-256**: Matches `BlaiseVue-ecosystem/scripts/verify_registry_entry.py` bit-for-bit across Windows, Linux, and macOS (normalizing CRLF → LF on text files and skipping build/cache folders).
+
+```bash
+# Audit local project libraries (exits non-zero if any package is tampered):
+bv lib audit
+
+# Audit user global package cache (~/.blaisevue/packages/):
+bv lib audit --global
+
+# Audit installed developer tools (~/.blaisevue/tools/):
+bv tool audit
+```
+
+Official core packages in `lib/` are checked via file-content diff against the active SDK (`[CORE OK]` / `[CORE OUTDATED]`), while ecosystem packages and tools report `[OK]`, `[TAMPERED]`, or `[UNTRACKED]`.
+
+---
+
 ## 🛡️ Core Reserved Names & Collision Prevention
 
 To ensure enterprise stability and eliminate typosquatting or namespace hijacking:
@@ -235,19 +259,10 @@ This produces `dist/my-chart-lib-1.0.0.zip` and `dist/my-chart-lib-1.0.0.zip.sha
 ### 4. Publish to Ecosystem
 1. Create a GitHub Release in your repository tagged as `my-chart-lib@1.0.0`.
 2. Upload `my-chart-lib-1.0.0.zip` as the release asset.
-3. Submit a Pull Request to `blaisevue-ecosystem` adding your package to `ecosystem.json`:
-   ```json
-   {
-     "packages": {
-       "my-chart-lib": {
-         "name": "my-chart-lib",
-         "description": "High-performance reactive chart components for BlaiseVue",
-         "latest": "1.0.0",
-         "versions": ["1.0.0"],
-         "download": "https://github.com/my-org/my-chart-lib/releases/download/{tag}/{package}-{version}.zip"
-       }
-     }
-   }
+3. Submit a Pull Request to `blaisevue-ecosystem` adding your package to `registry/index.json` (Schema `1.0`) — and optionally mirror it in `ecosystem.json` for older CLIs. Stamp and verify checksums locally before opening the PR:
+   ```bash
+   python scripts/verify_registry_entry.py --index registry/index.json --local-root . --stamp-checksums
+   python scripts/verify_registry_entry.py --index registry/index.json --local-root . --all
    ```
 
 ### 5. Providing Documentation & Runnable Examples

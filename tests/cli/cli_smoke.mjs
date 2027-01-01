@@ -208,12 +208,12 @@ async function main() {
       verOut.includes(`BlaiseVue CLI v${EXPECTED_VER}`),
       `Expected CLI v${EXPECTED_VER}, got: ${verOut.trim()}`
     );
-    console.log(`[PASS] 1/12 bv --version -> BlaiseVue CLI v${EXPECTED_VER}`);
+    console.log(`[PASS] 1/13 bv --version -> BlaiseVue CLI v${EXPECTED_VER}`);
 
     // 2. CLI channel
     const chOut = runBv(['channel']);
     assert.match(chOut, /(stable|nightly)/i, `Unexpected bv channel output: ${chOut}`);
-    console.log('[PASS] 2/12 bv channel');
+    console.log('[PASS] 2/13 bv channel');
 
     // 3. Clean project scaffold + dev build + release build
     runBv(['create', 'smoke_app'], tmpBase);
@@ -258,7 +258,7 @@ async function main() {
     assert.match(relHtml, /js\/main\.[a-f0-9]+\.js/i, 'Release dist/index.html missing hashed main.<hash>.js');
     // Rebuild dev mode so dev-server serves BVDevTools bundle cleanly
     runBv(['build'], appDir);
-    console.log('[PASS] 3/12 Clean bv create + bv build + bv build --release');
+    console.log('[PASS] 3/13 Clean bv create + bv build + bv build --release');
 
     // 4. Native dev-server.js HTTP + RFC 6455 WebSocket
     const httpPort = await getFreePort();
@@ -281,7 +281,7 @@ async function main() {
     assert.equal(pong.opcode, 0xA, 'dev-server WebSocket did not answer Ping with Pong');
     devWs.close();
     await stopChild(devSrv);
-    console.log('[PASS] 4/12 bin/dev-server.js HTTP + native WebSocket');
+    console.log('[PASS] 4/13 bin/dev-server.js HTTP + native WebSocket');
 
     // 5. Native studio-server.js HTTP + RFC 6455 WebSocket welcome
     const studioPort = await getFreePort();
@@ -305,7 +305,7 @@ async function main() {
     );
     studioWs.close();
     await stopChild(studioSrv);
-    console.log(`[PASS] 5/12 bin/studio-server.js HTTP + native WebSocket (v${EXPECTED_VER})`);
+    console.log(`[PASS] 5/13 bin/studio-server.js HTTP + native WebSocket (v${EXPECTED_VER})`);
 
     // 6. PWA engine: bv pwa init + bv pwa status + stamped dist/sw.js + clean remove
     const cleanMainSize = fs.statSync(path.join(appDir, 'dist', 'js', 'main.js')).size;
@@ -339,7 +339,7 @@ async function main() {
     runBv(['pwa', 'remove', '-y'], appDir);
     assert.ok(!fs.existsSync(manifestPath), 'bv pwa remove did not delete public/manifest.json');
     assert.ok(cleanMainSize > 0, 'clean bundle baseline verified');
-    console.log('[PASS] 6/12 bv pwa init / status / stamped release build / remove');
+    console.log('[PASS] 6/13 bv pwa init / status / stamped release build / remove');
 
     // 7. Module Federation: bv create --mf-remote & --mf-host + live Shared-Kernel remoteEntry execution
     runBv(['create', 'billing_mf', '--mf-remote'], tmpBase);
@@ -438,7 +438,7 @@ async function main() {
     assert.ok(exposedComp && typeof exposedComp.template === 'string' && exposedComp.template.includes('billing_mf'), 'Exposed BillingMfDashboard missing template');
     const sharedSlice = sandbox.__BLAISEX_STORE__ && sandbox.__BLAISEX_STORE__.Slice('billing_mf');
     assert.ok(sharedSlice && sharedSlice.FState && sharedSlice.FState.itemsCount === 3, 'Remote store slice billing_mf not registered onto Host __BLAISEX_STORE__');
-    console.log('[PASS] 7/12 bv create --mf-remote / --mf-host + Shared-Kernel remoteEntry.js runtime');
+    console.log('[PASS] 7/13 bv create --mf-remote / --mf-host + Shared-Kernel remoteEntry.js runtime');
 
     // 8. Serverless Edge (BlaiseEdge / WASI + native Pascal fallback)
     runBv(['edge', 'init', 'smoke-edge'], appDir);
@@ -535,7 +535,7 @@ async function main() {
     runBv(['edge', 'remove', '-y'], appDir);
     assert.ok(!fs.existsSync(path.join(appDir, 'server-edge')), 'bv edge remove did not delete server-edge/');
     assert.ok(!fs.existsSync(path.join(appDir, 'dist', 'edge')), 'bv edge remove did not delete dist/edge/');
-    console.log('[PASS] 8/12 bv edge <init|build|run|deploy|status|remove> + live WASI/native gateway');
+    console.log('[PASS] 8/13 bv edge <init|build|run|deploy|status|remove> + live WASI/native gateway');
 
     // 9. Pascal -> npm (`bv create --lib --npm`, `bv npm build`) with isolated RTL ESM & CJS runtime
     const npmPasDir = path.join(tmpBase, 'npm-pas-a');
@@ -598,7 +598,7 @@ async function main() {
       { encoding: 'utf8' }
     );
     assert.ok(esmCheckOut.includes('DUAL_OK'), 'Simultaneous ESM/CJS isolated-RTL check failed');
-    console.log('[PASS] 9/12 Pascal -> npm (`bv create --lib --npm`, `bv npm build`) isolated ESM/CJS & index.d.ts');
+    console.log('[PASS] 9/13 Pascal -> npm (`bv create --lib --npm`, `bv npm build`) isolated ESM/CJS & index.d.ts');
 
     // 10. npm -> Pascal + Hybrid Pascal npm + `bv install`
     const esmVendorSrc = path.join(tmpBase, 'esm-vendor-lib');
@@ -670,7 +670,7 @@ async function main() {
     assert.ok(consumerHtml.includes('cjs-math-lib'), 'dist/index.html importmap missing cjs-math-lib shim');
     assert.ok(consumerHtml.includes('css/vendor/esm-vendor-lib/vendor.css'), 'dist/index.html missing vendor css');
     assert.ok(consumerHtml.includes('window.__BV_NPM__'), 'dist/index.html missing window.__BV_NPM__ bootstrap');
-    console.log('[PASS] 10/12 bv install + npm -> Pascal bindings (.d.ts) + CJS->ESM shim + hybrid npm discovery');
+    console.log('[PASS] 10/13 bv install + npm -> Pascal bindings (.d.ts) + CJS->ESM shim + hybrid npm discovery');
 
     // 11. Custom toolchain path management (`bv path toolchains|set|get|unset [--global]`)
     const fakeHome = path.join(tmpBase, 'fake-home');
@@ -730,7 +730,7 @@ async function main() {
     runBv(['path', 'unset', 'delsafec'], appDir, homeEnv);
     const bvJsonFinal = JSON.parse(fs.readFileSync(bvJsonPath, 'utf8'));
     assert.equal(bvJsonFinal.toolchains, undefined, 'Empty toolchains object should be removed from blaisevue.json');
-    console.log('[PASS] 11/12 bv path toolchains / set / get / unset (--global & project-scoped)');
+    console.log('[PASS] 11/13 bv path toolchains / set / get / unset (--global & project-scoped)');
 
     // 12. BlaiseNotebook regressions: app.cfg -Fusrc, bv update --dry-run, server.lpi isolation, lib sync, capacitor remove, lifecycle hooks
     const regDir = path.join(tmpBase, 'nb_regress_app');
@@ -855,7 +855,146 @@ async function main() {
     assert.ok(bvPas.includes('CPUAARCH64') && bvPas.includes("OSPrefix := 'pas2js-darwin-'"), 'GetPas2JSPlatformFolder must support macOS aarch64');
     assert.ok(!bvPas.includes("'pas2js-darwin-x86_64-3.2.0'"), 'bin/bv.pas must not hardcode pas2js-darwin-x86_64-3.2.0');
 
-    console.log('[PASS] 12/12 BlaiseNotebook regressions (-Fusrc, dry-run, server.lpi, lib sync, cap remove, unmount hooks, install.ps1, darwin-aarch64)');
+    console.log('[PASS] 12/13 BlaiseNotebook regressions (-Fusrc, dry-run, server.lpi, lib sync, cap remove, unmount hooks, install.ps1, darwin-aarch64)');
+
+    // 13/13 Self-contained Registry v1.0, canonical SHA-256, bv.lock & bv lib/tool audit
+    const ecoDir = path.join(tmpBase, 'eco_fixture');
+    const ecoPkgDir = path.join(ecoDir, 'packages', 'demo-eco-pkg');
+    const ecoToolDir = path.join(ecoDir, 'tools', 'demo-eco-tool');
+    const ecoAppDir = path.join(tmpBase, 'eco_consumer');
+    const ecoHomeDir = path.join(tmpBase, 'eco_home');
+    fs.mkdirSync(ecoPkgDir, { recursive: true });
+    fs.mkdirSync(ecoToolDir, { recursive: true });
+    fs.mkdirSync(ecoAppDir, { recursive: true });
+    fs.mkdirSync(ecoHomeDir, { recursive: true });
+    fs.mkdirSync(path.join(ecoDir, 'registry'), { recursive: true });
+    fs.writeFileSync(
+      path.join(ecoPkgDir, 'package.json'),
+      JSON.stringify({ name: 'demo-eco-pkg', version: '1.0.0', description: 'Demo eco pkg', license: 'MIT', main: 'DemoEco.pas' }, null, 2) + '\n',
+      'utf8'
+    );
+    fs.writeFileSync(path.join(ecoPkgDir, 'DemoEco.pas'), "unit DemoEco;\ninterface\nimplementation\nend.\n", 'utf8');
+    fs.writeFileSync(
+      path.join(ecoToolDir, 'tool.json'),
+      JSON.stringify({ name: 'demo-eco-tool', version: '1.0.0', category: 'Test', description: 'Demo eco tool', license: 'MIT', type: 'community', bin: 'run.py' }, null, 2) + '\n',
+      'utf8'
+    );
+    fs.writeFileSync(path.join(ecoToolDir, 'run.py'), "print('demo-eco-tool ok')\n", 'utf8');
+
+    const skipDirs = new Set(['.git', 'bin', 'build', 'dist', 'generated', '__pycache__', '.delsafe', 'node_modules']);
+    const skipExts = new Set(['.o', '.ppu', '.exe', '.pyc', '.pyo', '.pyd', '.zip', '.sha256']);
+    const computeEcoChecksum = (dir) => {
+      const files = [];
+      const walk = (cur) => {
+        for (const ent of fs.readdirSync(cur, { withFileTypes: true })) {
+          const full = path.join(cur, ent.name);
+          if (ent.isDirectory()) {
+            if (!skipDirs.has(ent.name.toLowerCase())) walk(full);
+          } else {
+            const ext = path.extname(ent.name).toLowerCase();
+            if (!skipExts.has(ext)) {
+              files.push({ rel: path.relative(dir, full).split(path.sep).join('/'), full });
+            }
+          }
+        }
+      };
+      walk(dir);
+      files.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
+      let combined = '';
+      for (const f of files) {
+        let buf = fs.readFileSync(f.full);
+        if (!buf.includes(0)) buf = Buffer.from(buf.toString('binary').replace(/\r\n/g, '\n'), 'binary');
+        const h = crypto.createHash('sha256').update(buf).digest('hex');
+        combined += `${f.rel}:${h};`;
+      }
+      return crypto.createHash('sha256').update(combined, 'utf8').digest('hex');
+    };
+
+    const pkgHash = computeEcoChecksum(ecoPkgDir);
+    const toolHash = computeEcoChecksum(ecoToolDir);
+    fs.writeFileSync(
+      path.join(ecoDir, 'registry', 'index.json'),
+      JSON.stringify({
+        schema_version: '1.0',
+        updated_at: '2026-12-31T00:00:00Z',
+        packages: [{
+          name: 'demo-eco-pkg',
+          version: '1.0.0',
+          description: 'Demo eco pkg',
+          author: 'Test',
+          license: 'MIT',
+          language: 'pascal',
+          classification: 'community',
+          entry: 'DemoEco.pas',
+          subdir: 'packages/demo-eco-pkg',
+          checksum: pkgHash,
+        }],
+        tools: [{
+          name: 'demo-eco-tool',
+          version: '1.0.0',
+          category: 'Test',
+          description: 'Demo eco tool',
+          author: 'Test',
+          license: 'MIT',
+          language: 'python',
+          classification: 'community',
+          bin: 'run.py',
+          subdir: 'tools/demo-eco-tool',
+          checksum: toolHash,
+        }],
+      }, null, 2) + '\n',
+      'utf8'
+    );
+
+    const ecoEnv = {
+      BLAISEVUE_ECOSYSTEM_DIR: ecoDir,
+      HOME: ecoHomeDir,
+      USERPROFILE: ecoHomeDir,
+    };
+
+    const pkgSearchOut = runBv(['lib', 'search', 'demo-eco'], ecoAppDir, ecoEnv);
+    assert.ok(pkgSearchOut.includes('demo-eco-pkg'), `Expected demo-eco-pkg in search output:\n${pkgSearchOut}`);
+
+    runBv(['lib', 'install', 'demo-eco-pkg'], ecoAppDir, ecoEnv);
+    const projLockPath = path.join(ecoAppDir, 'bv.lock');
+    assert.ok(fs.existsSync(projLockPath), 'bv.lock must be created in project root after bv lib install');
+    const projLock = JSON.parse(fs.readFileSync(projLockPath, 'utf8'));
+    assert.equal(projLock.packages['demo-eco-pkg'].checksum, pkgHash, 'bv.lock package checksum must match canonical SHA-256');
+
+    const libAuditOk = runBv(['lib', 'audit'], ecoAppDir, ecoEnv);
+    assert.ok(libAuditOk.includes('[OK]') && libAuditOk.includes('demo-eco-pkg'), `Expected [OK] in bv lib audit:\n${libAuditOk}`);
+
+    fs.appendFileSync(path.join(ecoAppDir, 'lib', 'demo-eco-pkg', 'DemoEco.pas'), '// tampered\n');
+    let libAuditFailed = false;
+    try {
+      runBv(['lib', 'audit'], ecoAppDir, ecoEnv);
+    } catch (err) {
+      libAuditFailed = err.status !== 0 && String(err.stdout || '').includes('[TAMPERED]');
+    }
+    assert.ok(libAuditFailed, 'bv lib audit must exit non-zero and flag [TAMPERED] after modification');
+
+    const toolSearchOut = runBv(['tool', 'search', 'demo-eco'], ecoAppDir, ecoEnv);
+    assert.ok(toolSearchOut.includes('demo-eco-tool'), `Expected demo-eco-tool in search output:\n${toolSearchOut}`);
+
+    runBv(['tool', 'install', 'demo-eco-tool'], ecoAppDir, ecoEnv);
+    const globalLockPath = path.join(ecoHomeDir, '.blaisevue', 'bv.lock');
+    assert.ok(fs.existsSync(globalLockPath), 'global bv.lock must be created after bv tool install');
+    const globalLock = JSON.parse(fs.readFileSync(globalLockPath, 'utf8'));
+    assert.equal(globalLock.tools['demo-eco-tool'].checksum, toolHash, 'global bv.lock tool checksum must match canonical SHA-256');
+
+    const toolAuditOk = runBv(['tool', 'audit'], ecoAppDir, ecoEnv);
+    assert.ok(toolAuditOk.includes('[OK]') && toolAuditOk.includes('demo-eco-tool'), `Expected [OK] in bv tool audit:\n${toolAuditOk}`);
+
+    fs.appendFileSync(path.join(ecoHomeDir, '.blaisevue', 'tools', 'demo-eco-tool', 'run.py'), '# tampered\n');
+    let toolAuditFailed = false;
+    try {
+      runBv(['tool', 'audit'], ecoAppDir, ecoEnv);
+    } catch (err) {
+      toolAuditFailed = err.status !== 0 && String(err.stdout || '').includes('[TAMPERED]');
+    }
+    assert.ok(toolAuditFailed, 'bv tool audit must exit non-zero and flag [TAMPERED] after modification');
+
+    console.log('[PASS] 13/13 Registry v1.0, canonical SHA-256, bv.lock & bv lib/tool audit');
   } finally {
     await Promise.all(children.map(stopChild));
     fs.rmSync(tmpBase, { recursive: true, force: true });

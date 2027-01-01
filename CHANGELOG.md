@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Registry `v1.0` (`registry/index.json`) support in `bin/bv.pas` (`bv repo sync`, `bv lib search/install`, `bv tool search/install`) with transparent `ecosystem.json` fallback, `BLAISEVUE_ECOSYSTEM_DIR` / sibling checkout discovery, and Git subdir fallback installation.
+- Canonical LF-normalized directory SHA-256 checksums (`SHA256FileCanonical`, `ComputePackageChecksum`) matching `BlaiseVue-ecosystem/scripts/verify_registry_entry.py` bit-for-bit, plus `bv.lock` lockfile tracking (`<project>/bv.lock` for local `lib/`, `~/.blaisevue/bv.lock` for global packages and tools).
+- Integrity audit commands `bv lib audit [--global|-g]` and `bv tool audit` reporting `[OK]`, `[TAMPERED]`, `[UNTRACKED]`, and `[CORE OK]`/`[CORE OUTDATED]` (exiting non-zero on tampering), plus CLI smoke test `13/13`.
+
 ## [0.3.1] - 2026-12-31
 
 ### Added

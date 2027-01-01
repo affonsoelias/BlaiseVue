@@ -5490,7 +5490,354 @@ Begin
     Result := SHA256FinalHex(Ctx);
   Finally
     FS.Free;
+  End;
 End;
+
+// =====================================================================
+//  REGISTRY v1.0, CANONICAL CHECKSUMS & bv.lock HELPERS
+// =====================================================================
+
+{ Computes SHA-256 hex digest over a raw byte string. }
+Function SHA256RawBytes(Const Raw: RawByteString): string;
+Var
+  Ctx: TSHA256Context;
+Begin
+  SHA256Init(Ctx);
+  If Length(Raw) > 0 Then
+    SHA256Update(Ctx, Raw[1], Length(Raw));
+  Result := SHA256FinalHex(Ctx);
+End;
+
+{ Computes canonical LF-normalized SHA-256 digest matching scripts/verify_registry_entry.py bit-for-bit. }
+Function SHA256FileCanonical(Const AFilePath: String): string;
+Var
+  FS: TFileStream;
+  Raw, Norm: RawByteString;
+  IsBinary: Boolean;
+  i, OutLen: SizeInt;
+Begin
+  Raw := '';
+  If Not FileExists(AFilePath) Then Exit('');
+  FS := TFileStream.Create(AFilePath, fmOpenRead Or fmShareDenyNone);
+  Try
+    If FS.Size > 0 Then
+      Begin
+        SetLength(Raw, FS.Size);
+        FS.ReadBuffer(Raw[1], FS.Size);
+      End;
+  Finally
+    FS.Free;
+  End;
+
+  IsBinary := False;
+  For i := 1 To Length(Raw) Do
+    If Raw[i] = #0 Then
+      Begin
+        IsBinary := True;
+        Break;
+      End;
+
+  If IsBinary Or (Length(Raw) = 0) Then
+    Result := SHA256RawBytes(Raw)
+  Else
+    Begin
+      SetLength(Norm, Length(Raw));
+      OutLen := 0;
+      i := 1;
+      While i <= Length(Raw) Do
+        Begin
+          If (Raw[i] = #13) And (i < Length(Raw)) And (Raw[i + 1] = #10) Then
+            Begin
+              Inc(OutLen);
+              Norm[OutLen] := #10;
+              Inc(i, 2);
+            End
+          Else
+            Begin
+              Inc(OutLen);
+              Norm[OutLen] := Raw[i];
+              Inc(i);
+            End;
+        End;
+      SetLength(Norm, OutLen);
+      Result := SHA256RawBytes(Norm);
+    End;
+End;
+
+Function CompareOrdinalStrings(List: TStringList; Index1, Index2: Integer): Integer;
+Begin
+  Result := CompareStr(List[Index1], List[Index2]);
+End;
+
+{ Computes canonical LF-normalized directory SHA-256 matching BlaiseVue-ecosystem/scripts/verify_registry_entry.py. }
+Function ComputePackageChecksum(Const APkgDir: String): string;
+Var
+  RelList: TStringList;
+  RootDir, Combined: string;
+  i: Integer;
+
+  Function ShouldSkipDir(Const DName: String): Boolean;
+  Var
+    L: string;
+  Begin
+    L := LowerCase(DName);
+    Result := (L = '.git') Or (L = 'bin') Or (L = 'build') Or (L = 'dist') Or
+              (L = 'generated') Or (L = '__pycache__') Or (L = '.delsafe') Or
+              (L = 'node_modules');
+  End;
+
+  Function ShouldSkipFile(Const FName: String): Boolean;
+  Var
+    E: string;
+  Begin
+    E := LowerCase(ExtractFileExt(FName));
+    Result := (E = '.o') Or (E = '.ppu') Or (E = '.exe') Or (E = '.pyc') Or
+              (E = '.pyo') Or (E = '.pyd') Or (E = '.zip') Or (E = '.sha256');
+  End;
+
+  Procedure WalkDir(Const CurDir, RelPrefix: String);
+  Var
+    SR: TSearchRec;
+    FullP, RelP: string;
+  Begin
+    If FindFirst(IncludeTrailingPathDelimiter(CurDir) + '*', faAnyFile, SR) = 0 Then
+      Begin
+        Try
+          Repeat
+            If (SR.Name = '.') Or (SR.Name = '..') Then Continue;
+            FullP := IncludeTrailingPathDelimiter(CurDir) + SR.Name;
+            If RelPrefix = '' Then RelP := SR.Name Else RelP := RelPrefix + '/' + SR.Name;
+            If (SR.Attr And faDirectory) <> 0 Then
+              Begin
+                If Not ShouldSkipDir(SR.Name) Then
+                  WalkDir(FullP, RelP);
+              End
+            Else
+              Begin
+                If Not ShouldSkipFile(SR.Name) Then
+                  RelList.Add(RelP);
+              End;
+          Until FindNext(SR) <> 0;
+        Finally
+          FindClose(SR);
+        End;
+      End;
+  End;
+
+Begin
+  Result := '';
+  RootDir := ExcludeTrailingPathDelimiter(ExpandFileName(APkgDir));
+  If Not DirectoryExists(RootDir) Then Exit;
+  RelList := TStringList.Create;
+  Try
+    WalkDir(RootDir, '');
+    RelList.CustomSort(@CompareOrdinalStrings);
+    Combined := '';
+    For i := 0 To RelList.Count - 1 Do
+      Combined := Combined + RelList[i] + ':' +
+                  SHA256FileCanonical(RootDir + DirectorySeparator +
+                    StringReplace(RelList[i], '/', DirectorySeparator, [rfReplaceAll])) + ';';
+    Result := SHA256RawBytes(RawByteString(Combined));
+  Finally
+    RelList.Free;
+  End;
+End;
+
+{ Returns a local BlaiseVue-ecosystem checkout directory containing registry/index.json, or ''. }
+Function FindLocalEcosystemRepo: string;
+Var
+  EnvDir, ParentDir, Cand: string;
+Begin
+  Result := '';
+  EnvDir := Trim(GetEnvironmentVariable('BLAISEVUE_ECOSYSTEM_DIR'));
+  If EnvDir <> '' Then
+    Begin
+      Cand := ExcludeTrailingPathDelimiter(ExpandFileName(EnvDir));
+      If FileExists(Cand + DirectorySeparator + 'registry' + DirectorySeparator + 'index.json') Then
+        Exit(Cand);
+    End;
+
+  ParentDir := ExcludeTrailingPathDelimiter(ExtractFileDir(ExcludeTrailingPathDelimiter(GetHostSDKPath)));
+  If ParentDir <> '' Then
+    Begin
+      Cand := ParentDir + DirectorySeparator + 'BlaiseVue-ecosystem';
+      If FileExists(Cand + DirectorySeparator + 'registry' + DirectorySeparator + 'index.json') Then
+        Exit(Cand);
+      Cand := ParentDir + DirectorySeparator + 'blaisevue-ecosystem';
+      If FileExists(Cand + DirectorySeparator + 'registry' + DirectorySeparator + 'index.json') Then
+        Exit(Cand);
+    End;
+End;
+
+{ Returns the bv.lock path (project-local for local lib/, ~/.blaisevue/bv.lock for global packages & tools). }
+Function GetLockFilePath(IsGlobal: Boolean = False; IsTool: Boolean = False): string;
+Begin
+  If IsGlobal Or IsTool Then
+    Result := IncludeTrailingPathDelimiter(GetUserBlaiseVueDir) + 'bv.lock'
+  Else
+    Result := IncludeTrailingPathDelimiter(GetCurrentDir) + 'bv.lock';
+End;
+
+{ Records or updates an installed package/tool entry in bv.lock. }
+Procedure RecordLockEntry(Const Kind, Name, Version, Checksum, Source: String;
+                          IsGlobal: Boolean = False);
+Var
+  LockPath, Section, RawJson: string;
+  Data: TJSONData;
+  RootObj, SecObj, EntryObj: TJSONObject;
+  Parser: TJSONParser;
+Begin
+  Section := IfThen(SameText(Kind, 'tool'), 'tools', 'packages');
+  LockPath := GetLockFilePath(IsGlobal, SameText(Kind, 'tool'));
+  ForceDir(ExtractFileDir(LockPath));
+
+  RootObj := Nil;
+  If FileExists(LockPath) Then
+    Begin
+      RawJson := ReadFileToString(LockPath);
+      If Trim(RawJson) <> '' Then
+        Begin
+          Try
+            Parser := TJSONParser.Create(RawJson, True);
+            Try
+              Data := Parser.Parse;
+              If Assigned(Data) And (Data.JSONType = jtObject) Then
+                RootObj := TJSONObject(Data)
+              Else If Assigned(Data) Then
+                Data.Free;
+            Finally
+              Parser.Free;
+            End;
+          Except
+            RootObj := Nil;
+          End;
+        End;
+    End;
+
+  If RootObj = Nil Then
+    Begin
+      RootObj := TJSONObject.Create;
+      RootObj.Add('lockfile_version', '1.0');
+    End;
+  Try
+    If (RootObj.IndexOfName(Section) < 0) Or Not (RootObj.Elements[Section] Is TJSONObject) Then
+      Begin
+        If RootObj.IndexOfName(Section) >= 0 Then RootObj.Delete(Section);
+        SecObj := TJSONObject.Create;
+        RootObj.Add(Section, SecObj);
+      End
+    Else
+      SecObj := TJSONObject(RootObj.Elements[Section]);
+
+    If SecObj.IndexOfName(Name) >= 0 Then SecObj.Delete(Name);
+    EntryObj := TJSONObject.Create;
+    EntryObj.Add('version', Version);
+    EntryObj.Add('checksum', LowerCase(Trim(Checksum)));
+    EntryObj.Add('source', Source);
+    SecObj.Add(Name, EntryObj);
+
+    WriteStringToFile(LockPath, RootObj.FormatJSON + LineEnding);
+  Finally
+    RootObj.Free;
+  End;
+End;
+
+{ Removes a package/tool entry from bv.lock if present. }
+Procedure RemoveLockEntry(Const Kind, Name: String; IsGlobal: Boolean = False);
+Var
+  LockPath, Section, RawJson: string;
+  Data: TJSONData;
+  RootObj, SecObj: TJSONObject;
+  Parser: TJSONParser;
+  Changed: Boolean;
+  i: Integer;
+Begin
+  Section := IfThen(SameText(Kind, 'tool'), 'tools', 'packages');
+  LockPath := GetLockFilePath(IsGlobal, SameText(Kind, 'tool'));
+  If Not FileExists(LockPath) Then Exit;
+
+  RawJson := ReadFileToString(LockPath);
+  If Trim(RawJson) = '' Then Exit;
+  RootObj := Nil;
+  Try
+    Parser := TJSONParser.Create(RawJson, True);
+    Try
+      Data := Parser.Parse;
+      If Assigned(Data) And (Data.JSONType = jtObject) Then
+        RootObj := TJSONObject(Data)
+      Else If Assigned(Data) Then
+        Data.Free;
+    Finally
+      Parser.Free;
+    End;
+  Except
+    Exit;
+  End;
+
+  If RootObj = Nil Then Exit;
+  Try
+    Changed := False;
+    If (RootObj.IndexOfName(Section) >= 0) And (RootObj.Elements[Section] Is TJSONObject) Then
+      Begin
+        SecObj := TJSONObject(RootObj.Elements[Section]);
+        For i := SecObj.Count - 1 Downto 0 Do
+          If SameText(SecObj.Names[i], Name) Then
+            Begin
+              SecObj.Delete(i);
+              Changed := True;
+            End;
+      End;
+    If Changed Then
+      WriteStringToFile(LockPath, RootObj.FormatJSON + LineEnding);
+  Finally
+    RootObj.Free;
+  End;
+End;
+
+{ Reads the expected canonical SHA-256 checksum for a package/tool from bv.lock. }
+Function ReadLockChecksum(Const Kind, Name: String; IsGlobal: Boolean = False): string;
+Var
+  LockPath, Section, RawJson: string;
+  Data: TJSONData;
+  RootObj, SecObj: TJSONObject;
+  Parser: TJSONParser;
+  i: Integer;
+Begin
+  Result := '';
+  Section := IfThen(SameText(Kind, 'tool'), 'tools', 'packages');
+  LockPath := GetLockFilePath(IsGlobal, SameText(Kind, 'tool'));
+  If Not FileExists(LockPath) Then Exit;
+
+  RawJson := ReadFileToString(LockPath);
+  If Trim(RawJson) = '' Then Exit;
+  Try
+    Parser := TJSONParser.Create(RawJson, True);
+    Try
+      Data := Parser.Parse;
+      Try
+        If Assigned(Data) And (Data.JSONType = jtObject) Then
+          Begin
+            RootObj := TJSONObject(Data);
+            If (RootObj.IndexOfName(Section) >= 0) And (RootObj.Elements[Section] Is TJSONObject) Then
+              Begin
+                SecObj := TJSONObject(RootObj.Elements[Section]);
+                For i := 0 To SecObj.Count - 1 Do
+                  If SameText(SecObj.Names[i], Name) And (SecObj.Items[i] Is TJSONObject) Then
+                    Begin
+                      Result := LowerCase(Trim(TJSONObject(SecObj.Items[i]).Get('checksum', '')));
+                      Exit;
+                    End;
+              End;
+          End;
+      Finally
+        If Assigned(Data) Then Data.Free;
+      End;
+    Finally
+      Parser.Free;
+    End;
+  Except
+    Result := '';
+  End;
 End;
 
 // =====================================================================
@@ -13050,6 +13397,292 @@ End;
 
 
 
+{ Looks up a package or tool in Registry v1.0 (registry/index.json): local ecosystem repo + cached *-registry.json. }
+Function FindInRegistryIndex(Const Section, Name, ReqVer, TargetRepo: String;
+                             out FoundVer, DownloadURL, GitURL, GitTag, Subdir,
+                                 Checksum, RepoName, FoundType, LocalSrcDir: String): Boolean;
+Var
+  CacheDir, CacheFile, RawJson, CurrentRepo, LocalRepo, EnvEco: string;
+  RepoList: TStringList;
+  rIdx, i: Integer;
+  Parser: TJSONParser;
+  Data: TJSONData;
+  RootObj, ItemObj: TJSONObject;
+  Arr: TJSONArray;
+  ItemName, ItemVer, ItemCmd, ItemClass, CandSubdir, CandLocal: string;
+  IsMatch, IsOfficialRepo, PreferLocal: Boolean;
+
+  Procedure CheckRegistryFile(Const FilePath, RepoLabel, LocalBase: String);
+  Var
+    i: Integer;
+  Begin
+    If Not FileExists(FilePath) Then Exit;
+    RawJson := ReadFileToString(FilePath);
+    If Trim(RawJson) = '' Then Exit;
+    IsOfficialRepo := SameText(RepoLabel, 'official') Or SameText(RepoLabel, 'blaisevue-ecosystem');
+    Parser := TJSONParser.Create(RawJson, True);
+    Try
+      Try
+        Data := Parser.Parse;
+        Try
+          If Assigned(Data) And (Data.JSONType = jtObject) Then
+            Begin
+              RootObj := TJSONObject(Data);
+              If (RootObj.IndexOfName(Section) < 0) Or Not (RootObj.Elements[Section] Is TJSONArray) Then
+                Exit;
+              Arr := TJSONArray(RootObj.Elements[Section]);
+              For i := 0 To Arr.Count - 1 Do
+                Begin
+                  If Not (Arr.Items[i] Is TJSONObject) Then Continue;
+                  ItemObj := TJSONObject(Arr.Items[i]);
+                  ItemName := Trim(ItemObj.Get('name', ''));
+                  ItemVer := Trim(ItemObj.Get('version', ''));
+                  ItemCmd := Trim(ItemObj.Get('command', ''));
+                  ItemClass := LowerCase(Trim(ItemObj.Get('classification', 'community')));
+
+                  If SameText(Section, 'packages') And (Not IsOfficialRepo) And IsReservedCorePackageName(ItemName) Then
+                    Continue;
+
+                  If SameText(Section, 'tools') Then
+                    IsMatch := SameText(ItemName, Name) Or
+                               SameText(ItemName, 'blaise-' + Name) Or
+                               ((ItemCmd <> '') And SameText(ItemCmd, Name))
+                  Else
+                    IsMatch := SameText(ItemName, Name);
+
+                  If IsMatch And MatchSemVerRange(ItemVer, ReqVer) Then
+                    Begin
+                      If (Not Result) Or (CompareSemVer(ItemVer, FoundVer) > 0) Then
+                        Begin
+                          Result := True;
+                          FoundVer := ItemVer;
+                          DownloadURL := Trim(ItemObj.Get('download_url', ''));
+                          GitURL := Trim(ItemObj.Get('git', ItemObj.Get('repository', '')));
+                          GitTag := Trim(ItemObj.Get('tag', ''));
+                          Subdir := Trim(ItemObj.Get('subdir', ''));
+                          Checksum := LowerCase(Trim(ItemObj.Get('checksum', '')));
+                          RepoName := RepoLabel;
+                          If ItemClass <> '' Then FoundType := ItemClass Else FoundType := 'community';
+                          LocalSrcDir := '';
+                          If LocalBase <> '' Then
+                            Begin
+                              CandSubdir := StringReplace(Subdir, '/', DirectorySeparator, [rfReplaceAll]);
+                              If CandSubdir <> '' Then
+                                CandLocal := IncludeTrailingPathDelimiter(LocalBase) + CandSubdir
+                              Else
+                                CandLocal := LocalBase;
+                              If DirectoryExists(CandLocal) Then
+                                LocalSrcDir := CandLocal;
+                            End;
+                        End;
+                    End;
+                End;
+            End;
+        Finally
+          If Assigned(Data) Then Data.Free;
+        End;
+      Except
+      End;
+    Finally
+      Parser.Free;
+    End;
+  End;
+
+Begin
+  Result := False;
+  FoundVer := '';
+  DownloadURL := '';
+  GitURL := '';
+  GitTag := '';
+  Subdir := '';
+  Checksum := '';
+  RepoName := '';
+  FoundType := '';
+  LocalSrcDir := '';
+
+  EnvEco := Trim(GetEnvironmentVariable('BLAISEVUE_ECOSYSTEM_DIR'));
+  LocalRepo := FindLocalEcosystemRepo;
+  PreferLocal := (EnvEco <> '') And (LocalRepo <> '');
+
+  If PreferLocal And ((TargetRepo = '') Or SameText(TargetRepo, 'official') Or SameText(TargetRepo, 'blaisevue-ecosystem')) Then
+    Begin
+      CheckRegistryFile(LocalRepo + DirectorySeparator + 'registry' + DirectorySeparator + 'index.json', 'official', LocalRepo);
+      If Result Then Exit;
+    End;
+
+  CacheDir := ExtractFileDir(GetReposConfigPath) + DirectorySeparator + 'cache';
+  RepoList := Nil;
+  Try
+    If TargetRepo <> '' Then
+      Begin
+        RepoList := TStringList.Create;
+        If FileExists(CacheDir + DirectorySeparator + TargetRepo + '-registry.json') Then
+          RepoList.Add(TargetRepo)
+        Else If SameText(TargetRepo, 'official') Or SameText(TargetRepo, 'blaisevue-ecosystem') Then
+          RepoList.Add('official')
+        Else
+          RepoList.Add(TargetRepo);
+      End
+    Else If DirectoryExists(CacheDir) Then
+      GetOrderedRepoNames(RepoList);
+
+    If Assigned(RepoList) Then
+      Begin
+        For rIdx := 0 To RepoList.Count - 1 Do
+          Begin
+            CurrentRepo := RepoList[rIdx];
+            CacheFile := CacheDir + DirectorySeparator + CurrentRepo + '-registry.json';
+            If FileExists(CacheFile) Then
+              CheckRegistryFile(CacheFile, CurrentRepo, '');
+            If Result Then Exit;
+          End;
+      End;
+  Finally
+    If Assigned(RepoList) Then RepoList.Free;
+  End;
+
+  If (Not Result) And (LocalRepo <> '') And
+     ((TargetRepo = '') Or SameText(TargetRepo, 'official') Or SameText(TargetRepo, 'blaisevue-ecosystem')) Then
+    CheckRegistryFile(LocalRepo + DirectorySeparator + 'registry' + DirectorySeparator + 'index.json', 'official', LocalRepo);
+End;
+
+{ Clones a Git repo subdir into DestDir for Registry v1.0 fallback installation. }
+Function InstallFromGitSubdir(Const GitURL, GitTag, Subdir, DestDir: String): Boolean;
+Var
+  TmpRoot, CloneDir, SrcDir, LogOut: string;
+  RC: Integer;
+Begin
+  Result := False;
+  If Trim(GitURL) = '' Then Exit;
+  TmpRoot := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'bv_git_' + IntToStr(Random(999999)) + IntToStr(GetTickCount64 mod 100000);
+  CloneDir := IncludeTrailingPathDelimiter(TmpRoot) + 'repo';
+  ForceDir(TmpRoot);
+  Try
+    If GitTag <> '' Then
+      RC := ExecProcessCaptureExit('git', ['clone', '--depth', '1', '--branch', GitTag, GitURL, CloneDir], LogOut)
+    Else
+      RC := ExecProcessCaptureExit('git', ['clone', '--depth', '1', GitURL, CloneDir], LogOut);
+    If RC <> 0 Then
+      Begin
+        RC := ExecProcessCaptureExit('git', ['clone', '--depth', '1', GitURL, CloneDir], LogOut);
+        If (RC = 0) And (GitTag <> '') Then
+          ExecProcessCaptureExitInDir('git', CloneDir, ['checkout', '--quiet', GitTag], LogOut);
+      End;
+    If RC <> 0 Then Exit;
+    If Subdir <> '' Then
+      SrcDir := IncludeTrailingPathDelimiter(CloneDir) + StringReplace(Subdir, '/', DirectorySeparator, [rfReplaceAll])
+    Else
+      SrcDir := CloneDir;
+    If Not DirectoryExists(SrcDir) Then Exit;
+    If DirectoryExists(DestDir) Then DeleteDir(DestDir);
+    ForceDir(DestDir);
+    CopyDir(SrcDir, DestDir, ['.git', 'bin', 'build', 'dist', 'generated', '__pycache__', '.delsafe', 'node_modules']);
+    Result := True;
+  Finally
+    If DirectoryExists(TmpRoot) Then DeleteDir(TmpRoot);
+  End;
+End;
+
+{ Audits installed packages or tools against bv.lock and registry/index.json canonical SHA-256 digests. }
+Function AuditWorkspaceDir(Const Kind, BaseDir: String; IsGlobal: Boolean): Boolean;
+Var
+  Section, LockPath, ItemDir, Actual, Expected, RegVer, DummyS, LocalSrc, InstalledVer, SdkVer, Reason: string;
+  SR: TSearchRec;
+  OkCount, TamperedCount, UntrackedCount, CoreOkCount, CoreOutdatedCount: Integer;
+  IsTool: Boolean;
+Begin
+  Result := True;
+  OkCount := 0;
+  TamperedCount := 0;
+  UntrackedCount := 0;
+  CoreOkCount := 0;
+  CoreOutdatedCount := 0;
+  IsTool := SameText(Kind, 'tool');
+  Section := IfThen(IsTool, 'tools', 'packages');
+  LockPath := GetLockFilePath(IsGlobal, IsTool);
+
+  WriteLn('');
+  WriteLn('======================================================================');
+  If IsTool Then
+    WriteLn('  BlaiseVue Tool Integrity Audit (bv tool audit)')
+  Else
+    WriteLn('  BlaiseVue Package Integrity Audit (bv lib audit)');
+  WriteLn('======================================================================');
+  WriteLn('  Workspace Dir:  ', BaseDir);
+  WriteLn('  Lockfile:       ', LockPath);
+  WriteLn('======================================================================');
+  WriteLn('');
+
+  If Not DirectoryExists(BaseDir) Then
+    Begin
+      WriteLn('  (No installed ' + Section + ' in ' + BaseDir + ')');
+      WriteLn('');
+      Exit;
+    End;
+
+  If FindFirst(IncludeTrailingPathDelimiter(BaseDir) + '*', faAnyFile, SR) = 0 Then
+    Begin
+      Try
+        Repeat
+          If ((SR.Attr And faDirectory) <> 0) And (SR.Name <> '.') And (SR.Name <> '..') And (SR.Name[1] <> '.') Then
+            Begin
+              ItemDir := IncludeTrailingPathDelimiter(BaseDir) + SR.Name;
+              If (Not IsTool) And (Not IsGlobal) And IsOfficialCorePackage(SR.Name) Then
+                Begin
+                  If CheckCorePackageSync(SR.Name, ItemDir, InstalledVer, SdkVer, Reason) Then
+                    Begin
+                      WriteLn('  [CORE OK]       ' + PadRight(SR.Name, 24) + ' v' + InstalledVer);
+                      Inc(CoreOkCount);
+                    End
+                  Else
+                    Begin
+                      WriteLn('  [CORE OUTDATED] ' + PadRight(SR.Name, 24) + ' ' + Reason);
+                      Inc(CoreOutdatedCount);
+                    End;
+                  Continue;
+                End;
+
+              Actual := ComputePackageChecksum(ItemDir);
+              Expected := ReadLockChecksum(Kind, SR.Name, IsGlobal);
+              If Expected = '' Then
+                Begin
+                  If FindInRegistryIndex(Section, SR.Name, '', '', RegVer, DummyS, DummyS, DummyS, DummyS, Expected, DummyS, DummyS, LocalSrc) Then
+                    Expected := LowerCase(Trim(Expected));
+                End;
+
+              If Expected = '' Then
+                Begin
+                  WriteLn('  [UNTRACKED]     ' + PadRight(SR.Name, 24) + ' sha256:' + Copy(Actual, 1, 12) + '...');
+                  Inc(UntrackedCount);
+                End
+              Else If Actual = Expected Then
+                Begin
+                  WriteLn('  [OK]            ' + PadRight(SR.Name, 24) + ' sha256:' + Copy(Actual, 1, 12) + '...');
+                  Inc(OkCount);
+                End
+              Else
+                Begin
+                  WriteLn('  [TAMPERED]      ' + PadRight(SR.Name, 24) + ' expected:' + Copy(Expected, 1, 12) + '... got:' + Copy(Actual, 1, 12) + '...');
+                  Inc(TamperedCount);
+                  Result := False;
+                End;
+            End;
+        Until FindNext(SR) <> 0;
+      Finally
+        FindClose(SR);
+      End;
+    End;
+
+  WriteLn('');
+  If (CoreOkCount > 0) Or (CoreOutdatedCount > 0) Then
+    WriteLn('  Summary: ', OkCount, ' ok | ', TamperedCount, ' tampered | ', UntrackedCount,
+            ' untracked | ', CoreOkCount, ' core ok | ', CoreOutdatedCount, ' core outdated')
+  Else
+    WriteLn('  Summary: ', OkCount, ' ok | ', TamperedCount, ' tampered | ', UntrackedCount, ' untracked');
+  WriteLn('======================================================================');
+  WriteLn('');
+End;
+
 { Uninstalls a package and removes its source code and assets from the project (bv lib remove). }
 Procedure CmdLibRemove(Const LibName: String; IsGlobal: Boolean = False);
 
@@ -13089,6 +13722,7 @@ Begin
       If DirectoryExists(Path) Then
         Begin
           DeleteDir(Path);
+          RemoveLockEntry('package', CanonicalName, True);
           WriteLn('Global package "' + LibName +
                   '" removed successfully from ~/.blaisevue/packages/.');
         End
@@ -13137,6 +13771,7 @@ Begin
               RunSetupScript(LibName, 'remove');
             End;
           DeleteDir(Path);
+          RemoveLockEntry('package', LibName, False);
           WriteLn('Library "' + LibName + '" removed from /lib successfully.');
         End
       Else
@@ -13155,6 +13790,8 @@ Var
   AtPos, ColonPos: Integer;
   LibPath, GlobalPath, TempZip: string;
   FoundVer, DownloadURL, Checksum, RepoName, CachedVer: string;
+  GitURL, GitTag, Subdir, DummyType, LocalSrcDir, ActualCS: string;
+  FromRegV1, InstalledOk: Boolean;
   Client: TFPHTTPClient;
 Begin
   RawArg := Trim(TargetArg);
@@ -13280,6 +13917,98 @@ Begin
     WriteLn('Searching for package "' + PkgName +
             '" in ecosystem repositories...');
 
+  FromRegV1 := False;
+  GitURL := '';
+  GitTag := '';
+  Subdir := '';
+  LocalSrcDir := '';
+
+  If FindInRegistryIndex('packages', PkgName, ReqVersion, TargetRepo, FoundVer,
+     DownloadURL, GitURL, GitTag, Subdir, Checksum, RepoName, DummyType, LocalSrcDir) Then
+    Begin
+      FromRegV1 := True;
+      WriteLn('Found in [' + RepoName + ' / registry v1.0]: ' + PkgName + ' v' + FoundVer);
+      InstalledOk := False;
+      If (LocalSrcDir <> '') And DirectoryExists(LocalSrcDir) Then
+        Begin
+          WriteLn('Installing from local ecosystem repo: ' + LocalSrcDir);
+          If DirectoryExists(GlobalPath) Then DeleteDir(GlobalPath);
+          ForceDir(GlobalPath);
+          CopyDir(LocalSrcDir, GlobalPath, ['.git', 'bin', 'build', 'dist', 'generated', '__pycache__', '.delsafe', 'node_modules']);
+          InstalledOk := True;
+        End
+      Else
+        Begin
+          If DownloadURL <> '' Then
+            Begin
+              WriteLn('Downloading package: ' + DownloadURL);
+              TempZip := GetUserBlaiseVueDir + DirectorySeparator + 'cache' +
+                         DirectorySeparator + PkgName + '-' + FoundVer + '.zip';
+              ForceDir(ExtractFileDir(TempZip));
+              Client := TFPHTTPClient.Create(Nil);
+              Try
+                Try
+                  Client.AllowRedirect := True;
+                  Client.Get(DownloadURL, TempZip);
+                  If DirectoryExists(GlobalPath) Then DeleteDir(GlobalPath);
+                  ForceDir(GlobalPath);
+                  ExtractZipSmart(TempZip, GetGlobalPackagesPath, PkgName);
+                  InstalledOk := True;
+                Except
+                  on E: Exception Do
+                    WriteLn('Notice: ZIP download failed (' + E.Message + ').');
+                End;
+              Finally
+                Client.Free;
+              End;
+            End;
+          If (Not InstalledOk) And (GitURL <> '') Then
+            Begin
+              WriteLn('Fetching package from Git: ' + GitURL);
+              InstalledOk := InstallFromGitSubdir(GitURL, GitTag, Subdir, GlobalPath);
+            End;
+        End;
+
+      If Not InstalledOk Then
+        Begin
+          WriteLn('Error: Failed to install package "' + PkgName + '" from registry v1.0.');
+          Halt(1);
+        End;
+
+      ActualCS := ComputePackageChecksum(GlobalPath);
+      If (Length(Checksum) = 64) And (ActualCS <> Checksum) Then
+        Begin
+          WriteLn('ERROR: SHA-256 integrity check failed for "' + PkgName + '"!');
+          WriteLn('  Expected: ' + Checksum);
+          WriteLn('  Got:      ' + ActualCS);
+          DeleteDir(GlobalPath);
+          Halt(1);
+        End;
+
+      If Not IsGlobal Then
+        Begin
+          ForceDir(GetCurrentDir + DirectorySeparator + 'lib');
+          If DirectoryExists(LibPath) Then DeleteDir(LibPath);
+          ForceDir(LibPath);
+          CopyDir(GlobalPath, LibPath, []);
+          RecordLockEntry('package', PkgName, FoundVer, ActualCS, RepoName + ':registry', False);
+          WriteLn('Package "' + PkgName + '" (v' + FoundVer +
+                  ') installed successfully in lib/' + PkgName + '/ (bv.lock updated).');
+          If FileExists(LibPath + DirectorySeparator + 'setup.pas') Then
+            Begin
+              WriteLn('Executing package setup script...');
+              RunSetupScript(PkgName, 'install');
+            End;
+        End
+      Else
+        Begin
+          RecordLockEntry('package', PkgName, FoundVer, ActualCS, RepoName + ':registry', True);
+          WriteLn('Global package "' + PkgName + '" (v' + FoundVer +
+                  ') installed successfully (bv.lock updated)!');
+        End;
+      Exit;
+    End;
+
   If FindPackageInEcosystem(PkgName, ReqVersion, FoundVer, DownloadURL, Checksum
      , RepoName, TargetRepo) Then
     Begin
@@ -13294,6 +14023,7 @@ Begin
               If DirectoryExists(LibPath) Then DeleteDir(LibPath);
               ForceDir(LibPath);
               CopyDir(GlobalPath, LibPath, []);
+              RecordLockEntry('package', PkgName, CachedVer, ComputePackageChecksum(LibPath), RepoName + ':cache', False);
               WriteLn('Package "' + PkgName + '" installed successfully in lib/'
                       + PkgName + '/.');
               If FileExists(LibPath + DirectorySeparator + 'setup.pas') Then
@@ -13322,6 +14052,7 @@ Begin
               If DirectoryExists(LibPath) Then DeleteDir(LibPath);
               ForceDir(LibPath);
               CopyDir(GlobalPath, LibPath, []);
+              RecordLockEntry('package', PkgName, CachedVer, ComputePackageChecksum(LibPath), RepoName + ':cache', False);
               WriteLn('Package "' + PkgName + '" installed successfully in lib/'
                       + PkgName + '/.');
               Exit;
@@ -13377,6 +14108,7 @@ If Not IsGlobal Then
     If DirectoryExists(LibPath) Then DeleteDir(LibPath);
     ForceDir(LibPath);
     CopyDir(GlobalPath, LibPath, []);
+    RecordLockEntry('package', PkgName, FoundVer, ComputePackageChecksum(LibPath), RepoName + ':ecosystem', False);
     WriteLn('Package "' + PkgName + '" (v' + FoundVer +
             ') installed successfully in lib/' + PkgName + '/.');
     If FileExists(LibPath + DirectorySeparator + 'setup.pas') Then
@@ -13387,6 +14119,7 @@ If Not IsGlobal Then
   End
 Else
   Begin
+    RecordLockEntry('package', PkgName, FoundVer, ComputePackageChecksum(GlobalPath), RepoName + ':ecosystem', True);
     WriteLn('Global package "' + PkgName + '" (v' + FoundVer +
             ') installed successfully!');
   End;
@@ -13668,7 +14401,67 @@ Var
   Parser: TJSONParser;
   Data: TJSONData;
   RootObj, PackagesObj, PkgObj: TJSONObject;
+  RegArr: TJSONArray;
+  SeenKeys: TStringList;
+  LocalEco, KeyId: string;
   i, MatchCount: Integer;
+
+  Procedure ScanRegistryV1Packages(Const FilePath, RepoLabel: String);
+  Var
+    j: Integer;
+    ItemObj: TJSONObject;
+    ItemKey, ItemDesc, ItemVer, ItemAuthor: string;
+  Begin
+    If Not FileExists(FilePath) Then Exit;
+    RawJson := ReadFileToString(FilePath);
+    If Trim(RawJson) = '' Then Exit;
+    Parser := TJSONParser.Create(RawJson, True);
+    Try
+      Try
+        Data := Parser.Parse;
+        Try
+          If Assigned(Data) And (Data.JSONType = jtObject) Then
+            Begin
+              RootObj := TJSONObject(Data);
+              If (RootObj.IndexOfName('packages') >= 0) And (RootObj.Elements['packages'] Is TJSONArray) Then
+                Begin
+                  RegArr := TJSONArray(RootObj.Elements['packages']);
+                  For j := 0 To RegArr.Count - 1 Do
+                    Begin
+                      If Not (RegArr.Items[j] Is TJSONObject) Then Continue;
+                      ItemObj := TJSONObject(RegArr.Items[j]);
+                      ItemKey := ItemObj.Get('name', '');
+                      ItemDesc := ItemObj.Get('description', '');
+                      ItemVer := ItemObj.Get('version', '');
+                      ItemAuthor := ItemObj.Get('author', '');
+                      If (Not SameText(RepoLabel, 'official')) And
+                         (Not SameText(RepoLabel, 'blaisevue-ecosystem')) And
+                         IsReservedCorePackageName(ItemKey) Then
+                        Continue;
+                      KeyId := LowerCase(RepoLabel + ':' + ItemKey);
+                      If SeenKeys.IndexOf(KeyId) >= 0 Then Continue;
+                      If (SearchTerm = '') Or (Pos(SearchTerm, LowerCase(ItemKey)) > 0) Or
+                         (Pos(SearchTerm, LowerCase(ItemDesc)) > 0) Then
+                        Begin
+                          SeenKeys.Add(KeyId);
+                          Inc(MatchCount);
+                          WriteLn('  * [' + RepoLabel + '] ' + ItemKey + ' (v' + ItemVer + ')');
+                          If ItemDesc <> '' Then WriteLn('    Description: ' + ItemDesc);
+                          If ItemAuthor <> '' Then WriteLn('    Author:      ', ItemAuthor);
+                          WriteLn('');
+                        End;
+                    End;
+                End;
+            End;
+        Finally
+          If Assigned(Data) Then Data.Free;
+        End;
+      Except
+      End;
+    Finally
+      Parser.Free;
+    End;
+  End;
 Begin
   QueryLower := LowerCase(Trim(Query));
   TargetRepo := '';
@@ -13696,92 +14489,106 @@ Begin
     WriteLn('Listing all available ecosystem packages:');
   WriteLn(StringOfChar('-', 65));
   CacheDir := ExtractFileDir(GetReposConfigPath) + DirectorySeparator + 'cache';
-  If Not DirectoryExists(CacheDir) Then
+  LocalEco := FindLocalEcosystemRepo;
+  If (Not DirectoryExists(CacheDir)) And (LocalEco = '') Then
     CmdRepoSync;
 
   MatchCount := 0;
-  If FindFirst(CacheDir + DirectorySeparator + '*-ecosystem.json', faAnyFile, SR
-     ) = 0 Then
-    Begin
-      Repeat
-        If (SR.Name <> '.') And (SR.Name <> '..') Then
-          Begin
-            CacheFile := CacheDir + DirectorySeparator + SR.Name;
-            RawJson := ReadFileToString(CacheFile);
-            If Trim(RawJson) <> '' Then
-              Begin
-                Parser := TJSONParser.Create(RawJson, True);
-                Try
-                  Try
-                    Data := Parser.Parse;
-                    If Assigned(Data) And (Data.JSONType = jtObject) Then
-                      Begin
-                        RootObj := TJSONObject(Data);
-                        RepoName := RootObj.Get('name', StringReplace(SR.Name,
-                                    '-ecosystem.json', '', [rfReplaceAll]));
-                        If (TargetRepo = '') Or SameText(TargetRepo, RepoName)
-                           Or SameText(TargetRepo, StringReplace(SR.Name,
-                           '-ecosystem.json', '', [rfReplaceAll])) Then
-                          Begin
-                            PackagesObj := RootObj.Get('packages', TJSONObject(
-                                           Nil));
-                            If Assigned(PackagesObj) Then
-                              Begin
-                                For i := 0 To PackagesObj.Count - 1 Do
-                                  Begin
-                                    PkgKey := PackagesObj.Names[i];
-                                    PkgObj := TJSONObject(PackagesObj.Items[i]);
-                                    PkgDesc := PkgObj.Get('description', '');
-                                    PkgLatest := PkgObj.Get('latest', '');
-                                    PkgAuthor := PkgObj.Get('author', '');
+  SeenKeys := TStringList.Create;
+  Try
+    If (LocalEco <> '') And ((TargetRepo = '') Or SameText(TargetRepo, 'official') Or SameText(TargetRepo, 'blaisevue-ecosystem')) Then
+      ScanRegistryV1Packages(LocalEco + DirectorySeparator + 'registry' + DirectorySeparator + 'index.json', 'official');
 
-
-
-
-                     // Ignore third-party packages claiming reserved core names
-                                    If (Not SameText(RepoName, 'official')) And
-                                       IsReservedCorePackageName(PkgKey) Then
-                                      Continue;
-
-                                    If (SearchTerm = '') Or (Pos(SearchTerm,
-                                       LowerCase(PkgKey)) > 0) Or
-                                       (Pos(SearchTerm, LowerCase(PkgDesc)) > 0)
-                                      Then
-                                      Begin
-                                        Inc(MatchCount);
-                                        WriteLn('  * [' + RepoName + '] ' +
-                                                PkgKey + ' (v' + PkgLatest + ')'
-                                        );
-                                        If PkgDesc <> '' Then
-                                          WriteLn('    Description: ' + PkgDesc)
-                                        ;
-                                        If PkgAuthor <> '' Then
-                                          WriteLn('    Author:      ', PkgAuthor
-                                          );
-                                        WriteLn('');
-                                      End;
-                                  End;
-                              End;
-                          End;
-                      End;
-                    If Assigned(Data) Then Data.Free;
-                  Except
-              End;
-          Finally
-            Parser.Free;
+    If DirectoryExists(CacheDir) And (FindFirst(CacheDir + DirectorySeparator + '*-registry.json', faAnyFile, SR) = 0) Then
+      Begin
+        Repeat
+          If (SR.Name <> '.') And (SR.Name <> '..') Then
+            Begin
+              RepoName := StringReplace(SR.Name, '-registry.json', '', [rfReplaceAll]);
+              If (TargetRepo = '') Or SameText(TargetRepo, RepoName) Then
+                ScanRegistryV1Packages(CacheDir + DirectorySeparator + SR.Name, RepoName);
+            End;
+        Until FindNext(SR) <> 0;
+        FindClose(SR);
       End;
-    End;
-End;
-Until FindNext(SR) <> 0;
-FindClose(SR);
-End;
 
-If MatchCount = 0 Then
-  WriteLn('  No packages found matching search criteria.')
-Else
-  WriteLn(IntToStr(MatchCount),
-  ' package(s) found. To install, run: bv lib install [<repo>:]<name>');
-WriteLn(StringOfChar('-', 65));
+    If DirectoryExists(CacheDir) And (FindFirst(CacheDir + DirectorySeparator + '*-ecosystem.json', faAnyFile, SR
+       ) = 0) Then
+      Begin
+        Repeat
+          If (SR.Name <> '.') And (SR.Name <> '..') Then
+            Begin
+              CacheFile := CacheDir + DirectorySeparator + SR.Name;
+              RawJson := ReadFileToString(CacheFile);
+              If Trim(RawJson) <> '' Then
+                Begin
+                  Parser := TJSONParser.Create(RawJson, True);
+                  Try
+                    Try
+                      Data := Parser.Parse;
+                      If Assigned(Data) And (Data.JSONType = jtObject) Then
+                        Begin
+                          RootObj := TJSONObject(Data);
+                          RepoName := StringReplace(SR.Name, '-ecosystem.json', '', [rfReplaceAll]);
+                          If (TargetRepo = '') Or SameText(TargetRepo, RepoName)
+                             Or SameText(TargetRepo, RootObj.Get('name', RepoName)) Then
+                            Begin
+                              PackagesObj := RootObj.Get('packages', TJSONObject(Nil));
+                              If Assigned(PackagesObj) Then
+                                Begin
+                                  For i := 0 To PackagesObj.Count - 1 Do
+                                    Begin
+                                      PkgKey := PackagesObj.Names[i];
+                                      PkgObj := TJSONObject(PackagesObj.Items[i]);
+                                      PkgDesc := PkgObj.Get('description', '');
+                                      PkgLatest := PkgObj.Get('latest', '');
+                                      PkgAuthor := PkgObj.Get('author', '');
+                                      If (Not SameText(RepoName, 'official')) And
+                                         (Not SameText(RepoName, 'blaisevue-ecosystem')) And
+                                         IsReservedCorePackageName(PkgKey) Then
+                                        Continue;
+                                      KeyId := LowerCase(RepoName + ':' + PkgKey);
+                                      If SeenKeys.IndexOf(KeyId) >= 0 Then Continue;
+                                      If (SearchTerm = '') Or (Pos(SearchTerm,
+                                         LowerCase(PkgKey)) > 0) Or
+                                         (Pos(SearchTerm, LowerCase(PkgDesc)) > 0)
+                                        Then
+                                        Begin
+                                          SeenKeys.Add(KeyId);
+                                          Inc(MatchCount);
+                                          WriteLn('  * [' + RepoName + '] ' +
+                                                  PkgKey + ' (v' + PkgLatest + ')');
+                                          If PkgDesc <> '' Then
+                                            WriteLn('    Description: ' + PkgDesc);
+                                          If PkgAuthor <> '' Then
+                                            WriteLn('    Author:      ', PkgAuthor);
+                                          WriteLn('');
+                                        End;
+                                    End;
+                                End;
+                            End;
+                        End;
+                      If Assigned(Data) Then Data.Free;
+                    Except
+                End;
+            Finally
+              Parser.Free;
+        End;
+      End;
+  End;
+  Until FindNext(SR) <> 0;
+  FindClose(SR);
+  End;
+  Finally
+    SeenKeys.Free;
+  End;
+
+  If MatchCount = 0 Then
+    WriteLn('  No packages found matching search criteria.')
+  Else
+    WriteLn(IntToStr(MatchCount),
+    ' package(s) found. To install, run: bv lib install [<repo>:]<name>');
+  WriteLn(StringOfChar('-', 65));
 End;
 
 
@@ -24755,12 +25562,77 @@ Procedure CmdToolSearch(Const SearchTermArg: String);
 
 Var 
   CacheDir, CacheFile, RawJson, SearchTerm, RepoName, ToolKey, ToolDesc,
-  ToolLatest, ToolType: string;
+  ToolLatest, ToolType, LocalEco, KeyId: string;
   SR: TSearchRec;
   Parser: TJSONParser;
   Data: TJSONData;
   RootObj, ToolsObj, ToolObj: TJSONObject;
+  RegArr: TJSONArray;
+  SeenKeys: TStringList;
   i, MatchCount: Integer;
+
+  Procedure ScanRegistryV1Tools(Const FilePath, RepoLabel: String);
+  Var
+    j: Integer;
+    ItemObj: TJSONObject;
+    ItemKey, ItemDesc, ItemVer, ItemType: string;
+  Begin
+    If Not FileExists(FilePath) Then Exit;
+    RawJson := ReadFileToString(FilePath);
+    If Trim(RawJson) = '' Then Exit;
+    Parser := TJSONParser.Create(RawJson, True);
+    Try
+      Try
+        Data := Parser.Parse;
+        Try
+          If Assigned(Data) And (Data.JSONType = jtObject) Then
+            Begin
+              RootObj := TJSONObject(Data);
+              If (RootObj.IndexOfName('tools') >= 0) And (RootObj.Elements['tools'] Is TJSONArray) Then
+                Begin
+                  RegArr := TJSONArray(RootObj.Elements['tools']);
+                  For j := 0 To RegArr.Count - 1 Do
+                    Begin
+                      If Not (RegArr.Items[j] Is TJSONObject) Then Continue;
+                      ItemObj := TJSONObject(RegArr.Items[j]);
+                      ItemKey := ItemObj.Get('name', '');
+                      ItemDesc := ItemObj.Get('description', '');
+                      ItemVer := ItemObj.Get('version', '1.0.0');
+                      ItemType := LowerCase(ItemObj.Get('classification', ItemObj.Get('type', '')));
+                      If ItemType = '' Then
+                        Begin
+                          If SameText(RepoLabel, 'official') Or StartsText('blaise-', LowerCase(ItemKey)) Then
+                            ItemType := 'co-official'
+                          Else
+                            ItemType := 'community';
+                        End;
+                      KeyId := LowerCase(RepoLabel + ':' + ItemKey);
+                      If SeenKeys.IndexOf(KeyId) >= 0 Then Continue;
+                      If (SearchTerm = '') Or (Pos(SearchTerm, LowerCase(ItemKey)) > 0) Or
+                         (Pos(SearchTerm, LowerCase(ItemDesc)) > 0) Or
+                         (Pos(SearchTerm, LowerCase(ItemType)) > 0) Then
+                        Begin
+                          SeenKeys.Add(KeyId);
+                          Inc(MatchCount);
+                          If (ItemVer <> '') And (ItemVer[1] <> 'v') Then ItemVer := 'v' + ItemVer;
+                          WriteLn(PadRight(ItemKey, 22),
+                                  PadRight(ItemVer, 12),
+                                  PadRight('[' + ItemType + ']', 15),
+                                  PadRight(RepoLabel, 15),
+                                  ItemDesc);
+                        End;
+                    End;
+                End;
+            End;
+        Finally
+          If Assigned(Data) Then Data.Free;
+        End;
+      Except
+      End;
+    Finally
+      Parser.Free;
+    End;
+  End;
 Begin
   SearchTerm := LowerCase(Trim(SearchTermArg));
   WriteLn('');
@@ -24775,94 +25647,115 @@ Begin
   WriteLn(StringOfChar('-', 86));
 
   CacheDir := ExtractFileDir(GetReposConfigPath) + DirectorySeparator + 'cache';
-  If Not DirectoryExists(CacheDir) Then
+  LocalEco := FindLocalEcosystemRepo;
+  If (Not DirectoryExists(CacheDir)) And (LocalEco = '') Then
     CmdRepoSync;
 
   MatchCount := 0;
-  If FindFirst(CacheDir + DirectorySeparator + '*-ecosystem.json', faAnyFile, SR
-     ) = 0 Then
-    Begin
-      Repeat
-        If (SR.Name <> '.') And (SR.Name <> '..') Then
-          Begin
-            CacheFile := CacheDir + DirectorySeparator + SR.Name;
-            RawJson := ReadFileToString(CacheFile);
-            If Trim(RawJson) <> '' Then
-              Begin
-                Parser := TJSONParser.Create(RawJson, True);
-                Try
-                  Try
-                    Data := Parser.Parse;
-                    If Assigned(Data) And (Data.JSONType = jtObject) Then
-                      Begin
-                        RootObj := TJSONObject(Data);
-                        RepoName := RootObj.Get('name', StringReplace(SR.Name,
-                                    '-ecosystem.json', '', [rfReplaceAll]));
+  SeenKeys := TStringList.Create;
+  Try
+    If LocalEco <> '' Then
+      ScanRegistryV1Tools(LocalEco + DirectorySeparator + 'registry' + DirectorySeparator + 'index.json', 'official');
 
-                        ToolsObj := RootObj.Get('tools', TJSONObject(Nil));
-                        If Not Assigned(ToolsObj) Then
-                          ToolsObj := RootObj.Get('packages', TJSONObject(Nil));
-
-                        If Assigned(ToolsObj) Then
-                          Begin
-                            For i := 0 To ToolsObj.Count - 1 Do
-                              Begin
-                                ToolKey := ToolsObj.Names[i];
-                                ToolObj := TJSONObject(ToolsObj.Items[i]);
-
-                                ToolType := LowerCase(ToolObj.Get('type', ''));
-                                If ToolType = '' Then
-                                  Begin
-                                    If SameText(RepoName, 'official') Or
-                                       StartsText('blaise-', LowerCase(ToolKey))
-                                      Then
-                                      ToolType := 'co-official'
-                                    Else
-                                      ToolType := 'third-party';
-                                  End;
-
-                                ToolDesc := ToolObj.Get('description', '');
-                                ToolLatest := ToolObj.Get('latest', ToolObj.Get(
-                                              'version', '1.0.0'));
-
-                                If (SearchTerm = '') Or (Pos(SearchTerm,
-                                   LowerCase(ToolKey)) > 0) Or
-                                   (Pos(SearchTerm, LowerCase(ToolDesc)) > 0) Or
-                                   (Pos(SearchTerm, LowerCase(ToolType)) > 0)
-                                  Then
-                                  Begin
-                                    Inc(MatchCount);
-                                    If (ToolLatest <> '') And (ToolLatest[1] <>
-                                       'v') Then ToolLatest := 'v' + ToolLatest;
-                                    WriteLn(PadRight(ToolKey, 22),
-                                    PadRight(ToolLatest, 12),
-                                    PadRight('[' + ToolType + ']', 15),
-                                    PadRight(RepoName, 15),
-                                    ToolDesc);
-                                  End;
-                              End;
-                          End;
-                      End;
-                    If Assigned(Data) Then Data.Free;
-                  Except
-              End;
-          Finally
-            Parser.Free;
+    If DirectoryExists(CacheDir) And (FindFirst(CacheDir + DirectorySeparator + '*-registry.json', faAnyFile, SR) = 0) Then
+      Begin
+        Repeat
+          If (SR.Name <> '.') And (SR.Name <> '..') Then
+            ScanRegistryV1Tools(CacheDir + DirectorySeparator + SR.Name,
+              StringReplace(SR.Name, '-registry.json', '', [rfReplaceAll]));
+        Until FindNext(SR) <> 0;
+        FindClose(SR);
       End;
-    End;
-End;
-Until FindNext(SR) <> 0;
-FindClose(SR);
-End;
 
-WriteLn(StringOfChar('-', 86));
-If MatchCount = 0 Then
-  WriteLn('No tools matching "' + SearchTerm +
-          '" found in ecosystem repositories.')
-Else
-  WriteLn(IntToStr(MatchCount) +
-  ' tool(s) found. To install, run: bv tool install [<repo>:]<name>');
-WriteLn('');
+    If DirectoryExists(CacheDir) And (FindFirst(CacheDir + DirectorySeparator + '*-ecosystem.json', faAnyFile, SR
+       ) = 0) Then
+      Begin
+        Repeat
+          If (SR.Name <> '.') And (SR.Name <> '..') Then
+            Begin
+              CacheFile := CacheDir + DirectorySeparator + SR.Name;
+              RawJson := ReadFileToString(CacheFile);
+              If Trim(RawJson) <> '' Then
+                Begin
+                  Parser := TJSONParser.Create(RawJson, True);
+                  Try
+                    Try
+                      Data := Parser.Parse;
+                      If Assigned(Data) And (Data.JSONType = jtObject) Then
+                        Begin
+                          RootObj := TJSONObject(Data);
+                          RepoName := StringReplace(SR.Name, '-ecosystem.json', '', [rfReplaceAll]);
+
+                          ToolsObj := RootObj.Get('tools', TJSONObject(Nil));
+                          If Not Assigned(ToolsObj) Then
+                            ToolsObj := RootObj.Get('packages', TJSONObject(Nil));
+
+                          If Assigned(ToolsObj) Then
+                            Begin
+                              For i := 0 To ToolsObj.Count - 1 Do
+                                Begin
+                                  ToolKey := ToolsObj.Names[i];
+                                  ToolObj := TJSONObject(ToolsObj.Items[i]);
+                                  KeyId := LowerCase(RepoName + ':' + ToolKey);
+                                  If SeenKeys.IndexOf(KeyId) >= 0 Then Continue;
+
+                                  ToolType := LowerCase(ToolObj.Get('type', ''));
+                                  If ToolType = '' Then
+                                    Begin
+                                      If SameText(RepoName, 'official') Or
+                                         StartsText('blaise-', LowerCase(ToolKey))
+                                        Then
+                                        ToolType := 'co-official'
+                                      Else
+                                        ToolType := 'third-party';
+                                    End;
+
+                                  ToolDesc := ToolObj.Get('description', '');
+                                  ToolLatest := ToolObj.Get('latest', ToolObj.Get(
+                                                'version', '1.0.0'));
+
+                                  If (SearchTerm = '') Or (Pos(SearchTerm,
+                                     LowerCase(ToolKey)) > 0) Or
+                                     (Pos(SearchTerm, LowerCase(ToolDesc)) > 0) Or
+                                     (Pos(SearchTerm, LowerCase(ToolType)) > 0)
+                                    Then
+                                    Begin
+                                      SeenKeys.Add(KeyId);
+                                      Inc(MatchCount);
+                                      If (ToolLatest <> '') And (ToolLatest[1] <>
+                                         'v') Then ToolLatest := 'v' + ToolLatest;
+                                      WriteLn(PadRight(ToolKey, 22),
+                                      PadRight(ToolLatest, 12),
+                                      PadRight('[' + ToolType + ']', 15),
+                                      PadRight(RepoName, 15),
+                                      ToolDesc);
+                                    End;
+                                End;
+                            End;
+                        End;
+                      If Assigned(Data) Then Data.Free;
+                    Except
+                End;
+            Finally
+              Parser.Free;
+        End;
+      End;
+  End;
+  Until FindNext(SR) <> 0;
+  FindClose(SR);
+  End;
+  Finally
+    SeenKeys.Free;
+  End;
+
+  WriteLn(StringOfChar('-', 86));
+  If MatchCount = 0 Then
+    WriteLn('No tools matching "' + SearchTerm +
+            '" found in ecosystem repositories.')
+  Else
+    WriteLn(IntToStr(MatchCount) +
+    ' tool(s) found. To install, run: bv tool install [<repo>:]<name>');
+  WriteLn('');
 End;
 
 { Displays detailed information about a tool (bv tool info). }
@@ -24997,7 +25890,8 @@ Procedure CmdToolInstall(Const TargetArg: String);
 Var 
   RawArg, TargetRepo, ToolName, ReqVersion, RemainingArg: string;
   FoundVer, DownloadURL, Checksum, RepoName, FoundType, TempZip, DestDir, Dummy,
-  NewDestDir: string;
+  NewDestDir, GitURL, GitTag, Subdir, LocalSrcDir, ActualCS: string;
+  InstalledOk: Boolean;
   AllTools: TBVToolArray;
   ColonPos, AtPos, I, BuiltinIdx: Integer;
   Client: TFPHTTPClient;
@@ -25178,6 +26072,87 @@ If TargetRepo <> '' Then
 Else
   WriteLn('Searching for tool "' + ToolName + '" in ecosystem repositories...');
 
+// Try Registry v1.0 first (local BLAISEVUE_ECOSYSTEM_DIR / sibling repo + cached *-registry.json)
+GitURL := '';
+GitTag := '';
+Subdir := '';
+LocalSrcDir := '';
+If FindInRegistryIndex('tools', ToolName, ReqVersion, TargetRepo, FoundVer,
+   DownloadURL, GitURL, GitTag, Subdir, Checksum, RepoName, FoundType, LocalSrcDir) Then
+  Begin
+    WriteLn('Found in [' + RepoName + ' / registry v1.0]: ' + ToolName + ' v' + FoundVer + ' [' + FoundType + ']');
+    DestDir := GetGlobalToolsPath + ToolName;
+    InstalledOk := False;
+    If (LocalSrcDir <> '') And DirectoryExists(LocalSrcDir) Then
+      Begin
+        WriteLn('Installing tool from local ecosystem repo: ' + LocalSrcDir);
+        If DirectoryExists(DestDir) Then DeleteDir(DestDir);
+        ForceDir(DestDir);
+        CopyDir(LocalSrcDir, DestDir, ['.git', 'bin', 'build', 'dist', 'generated', '__pycache__', '.delsafe', 'node_modules']);
+        InstalledOk := True;
+      End
+    Else
+      Begin
+        If DownloadURL <> '' Then
+          Begin
+            WriteLn('Downloading tool: ' + DownloadURL);
+            TempZip := GetUserBlaiseVueDir + DirectorySeparator + 'cache' +
+                       DirectorySeparator + ToolName + '-' + FoundVer + '.zip';
+            ForceDir(ExtractFileDir(TempZip));
+            Client := TFPHTTPClient.Create(Nil);
+            Try
+              Try
+                Client.AllowRedirect := True;
+                Client.Get(DownloadURL, TempZip);
+                If DirectoryExists(DestDir) Then DeleteDir(DestDir);
+                ForceDir(DestDir);
+                ExtractZipSmart(TempZip, GetGlobalToolsPath, ToolName);
+                InstalledOk := True;
+              Except
+                on E: Exception Do
+                  WriteLn('Notice: ZIP download failed (' + E.Message + ').');
+              End;
+            Finally
+              Client.Free;
+            End;
+          End;
+        If (Not InstalledOk) And (GitURL <> '') Then
+          Begin
+            WriteLn('Fetching tool from Git: ' + GitURL);
+            InstalledOk := InstallFromGitSubdir(GitURL, GitTag, Subdir, DestDir);
+          End;
+      End;
+
+    If Not InstalledOk Then
+      Begin
+        WriteLn('Error: Failed to install tool "' + ToolName + '" from registry v1.0.');
+        Halt(1);
+      End;
+
+    ActualCS := ComputePackageChecksum(DestDir);
+    If (Length(Checksum) = 64) And (ActualCS <> Checksum) Then
+      Begin
+        WriteLn('ERROR: SHA-256 integrity check failed for tool "' + ToolName + '"!');
+        WriteLn('  Expected: ' + Checksum);
+        WriteLn('  Got:      ' + ActualCS);
+        DeleteDir(DestDir);
+        Halt(1);
+      End;
+
+    If LoadToolFromDir(DestDir, True, ToolRecord) And (ToolRecord.InstallScript <> '') Then
+      Begin
+        WriteLn('Executing installation script (' + ToolRecord.InstallScript + ')...');
+        RunToolScript(DestDir, ToolRecord.InstallScript, Dummy, False);
+      End;
+
+    RecordLockEntry('tool', ToolName, FoundVer, ComputePackageChecksum(DestDir), RepoName + ':registry', True);
+    WriteLn('');
+    WriteLn('Tool "' + ToolName + '" (v' + FoundVer +
+            ') installed successfully as [' + FoundType + '] (bv.lock updated)!');
+    WriteLn('');
+    Exit;
+  End;
+
 If Not FindToolInEcosystem(ToolName, ReqVersion, FoundVer, DownloadURL, Checksum
    , RepoName, FoundType, TargetRepo) Then
   Begin
@@ -25237,6 +26212,7 @@ If LoadToolFromDir(DestDir, True, ToolRecord) And (ToolRecord.InstallScript <>
     RunToolScript(DestDir, ToolRecord.InstallScript, Dummy, False);
   End;
 
+RecordLockEntry('tool', ToolName, FoundVer, ComputePackageChecksum(DestDir), RepoName + ':ecosystem', True);
 WriteLn('');
 WriteLn('Tool "' + ToolName + '" (v' + FoundVer +
         ') installed successfully as [' + FoundType + ']!');
@@ -25543,6 +26519,7 @@ Begin
 
   If DirectoryExists(AllTools[FoundIndex].DirPath) Then
     DeleteDir(AllTools[FoundIndex].DirPath);
+  RemoveLockEntry('tool', AllTools[FoundIndex].Name, True);
 
   WriteLn('Tool "' + AllTools[FoundIndex].Name + '" removed successfully.');
 End;
@@ -26201,6 +27178,11 @@ Begin
          CmdToolInfo(Target)
   Else If (SubCmd = 'install') Or (SubCmd = 'i') Or (SubCmd = 'add') Then
          CmdToolInstall(Target)
+  Else If (SubCmd = 'audit') Or (SubCmd = 'verify') Then
+         Begin
+           If Not AuditWorkspaceDir('tool', GetGlobalToolsPath, True) Then
+             Halt(1);
+         End
   Else If (SubCmd = 'outdated') Or (SubCmd = 'check') Then
          CmdToolOutdated
   Else If (SubCmd = 'update') Or (SubCmd = 'up') Or (SubCmd = 'upgrade') Then
@@ -26221,7 +27203,7 @@ Begin
       WriteLn(
 
 
-'Usage: bv tool <list|search|info|install|run|update|outdated|remove|pack|init> [params]'
+'Usage: bv tool <list|search|info|install|audit|run|update|outdated|remove|pack|init> [params]'
       );
     End;
 End;
@@ -44188,7 +45170,6 @@ Begin
                           'raw.githubusercontent.com/', []);
                 If Copy(RawUrl, Length(RawUrl) - 3, 4) = '.git' Then
                   Delete(RawUrl, Length(RawUrl) - 3, 4);
-                RawUrl := RawUrl + '/main/ecosystem.json';
               End;
 
             Write('  [+] Synchronizing "' + RName + '" ... ');
@@ -44196,28 +45177,69 @@ Begin
             Try
               Try
                 Client.AllowRedirect := True;
-                Resp := Client.Get(RawUrl);
-                CacheFile := CacheDir + DirectorySeparator + RName +
-                             '-ecosystem.json';
-                WriteStringToFile(CacheFile, Resp);
                 PkgCount := 0;
                 ToolCount := 0;
-                CatParser := TJSONParser.Create(Resp, True);
+                Resp := '';
+                // 1. Prefer Registry v1.0 (registry/index.json)
                 Try
-                  CatData := CatParser.Parse;
-                  If Assigned(CatData) And (CatData.JSONType = jtObject) Then
-                    Begin
-                      PkgObj := TJSONObject(CatData).Get('packages', TJSONObject
-                                (Nil));
-                      If Assigned(PkgObj) Then PkgCount := PkgObj.Count;
-                      ToolsObj := TJSONObject(CatData).Get('tools', TJSONObject(
-                                  Nil));
-                      If Assigned(ToolsObj) Then ToolCount := ToolsObj.Count;
+                  If Pos('raw.githubusercontent.com/', RawUrl) > 0 Then
+                    Resp := Client.Get(RawUrl + '/main/registry/index.json');
+                Except
+                  Resp := '';
+                End;
+                If Trim(Resp) <> '' Then
+                  Begin
+                    CacheFile := CacheDir + DirectorySeparator + RName + '-registry.json';
+                    WriteStringToFile(CacheFile, Resp);
+                    CatParser := TJSONParser.Create(Resp, True);
+                    Try
+                      CatData := CatParser.Parse;
+                      If Assigned(CatData) And (CatData.JSONType = jtObject) Then
+                        Begin
+                          If (TJSONObject(CatData).IndexOfName('packages') >= 0) And
+                             (TJSONObject(CatData).Elements['packages'] Is TJSONArray) Then
+                            PkgCount := TJSONArray(TJSONObject(CatData).Elements['packages']).Count;
+                          If (TJSONObject(CatData).IndexOfName('tools') >= 0) And
+                             (TJSONObject(CatData).Elements['tools'] Is TJSONArray) Then
+                            ToolCount := TJSONArray(TJSONObject(CatData).Elements['tools']).Count;
+                        End;
+                      If Assigned(CatData) Then CatData.Free;
+                    Finally
+                      CatParser.Free;
                     End;
-                  If Assigned(CatData) Then CatData.Free;
-                Finally
-                  CatParser.Free;
-          End;
+                  End;
+
+                // 2. Also fetch legacy ecosystem.json for backward compatibility
+                Try
+                  If Pos('raw.githubusercontent.com/', RawUrl) > 0 Then
+                    Resp := Client.Get(RawUrl + '/main/ecosystem.json')
+                  Else
+                    Resp := Client.Get(RawUrl);
+                Except
+                  Resp := '';
+                End;
+                If Trim(Resp) <> '' Then
+                  Begin
+                    CacheFile := CacheDir + DirectorySeparator + RName + '-ecosystem.json';
+                    WriteStringToFile(CacheFile, Resp);
+                    If (PkgCount = 0) And (ToolCount = 0) Then
+                      Begin
+                        CatParser := TJSONParser.Create(Resp, True);
+                        Try
+                          CatData := CatParser.Parse;
+                          If Assigned(CatData) And (CatData.JSONType = jtObject) Then
+                            Begin
+                              PkgObj := TJSONObject(CatData).Get('packages', TJSONObject(Nil));
+                              If Assigned(PkgObj) Then PkgCount := PkgObj.Count;
+                              ToolsObj := TJSONObject(CatData).Get('tools', TJSONObject(Nil));
+                              If Assigned(ToolsObj) Then ToolCount := ToolsObj.Count;
+                            End;
+                          If Assigned(CatData) Then CatData.Free;
+                        Finally
+                          CatParser.Free;
+                        End;
+                      End;
+                  End;
 
         If ToolCount > 0 Then
           WriteLn('OK (' + IntToStr(PkgCount) + ' package(s), ' + IntToStr(
@@ -51527,6 +52549,7 @@ Begin
 
 '  bv lib outdated [--global|-g] Checks for available updates in installed packages'
       );
+      WriteLn('  bv lib audit [--global|-g]    Verifies installed packages against bv.lock SHA-256');
       WriteLn('  bv lib list [--global|-g]  Lists installed libraries');
       WriteLn(
 
@@ -51590,6 +52613,7 @@ Begin
 
  '  bv tool install <url|zip>  Installs tool from local archive or download URL'
       );
+      WriteLn('  bv tool audit              Verifies installed tools against bv.lock SHA-256');
       WriteLn(
 
 
@@ -52103,7 +53127,7 @@ Begin
                WriteLn(
 
 
-          'Usage: bv lib <list|install|remove|update|search|repo|pack> [params]'
+          'Usage: bv lib <list|install|remove|update|outdated|audit|search|repo|pack> [params]'
                );
                Halt(1);
              End;
@@ -52191,6 +53215,23 @@ Begin
                         IsGlobalArg := True;
                     CmdLibOutdated(IsGlobalArg);
                   End
+           Else If (Cmd = 'audit') Or (Cmd = 'verify') Then
+                  Begin
+                    IsGlobalArg := False;
+                    For i := 3 To ParamCount Do
+                      If (ParamStr(i) = '--global') Or (ParamStr(i) = '-g') Then
+                        IsGlobalArg := True;
+                    If IsGlobalArg Then
+                      Begin
+                        If Not AuditWorkspaceDir('package', GetGlobalPackagesPath, True) Then
+                          Halt(1);
+                      End
+                    Else
+                      Begin
+                        If Not AuditWorkspaceDir('package', GetCurrentDir + DirectorySeparator + 'lib', False) Then
+                          Halt(1);
+                      End;
+                  End
            Else If (Cmd = 'search') Or (Cmd = 'find') Then
                   Begin
                     PkgNameArg := '';
@@ -52221,7 +53262,7 @@ Begin
                WriteLn(
 
 
-'Available subcommands: list, install, remove, update, outdated, search, repo, pack'
+'Available subcommands: list, install, remove, update, outdated, audit, search, repo, pack'
                );
                Halt(1);
              End;

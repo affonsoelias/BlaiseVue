@@ -181,6 +181,14 @@ bv tool remove blaise-horse
 ```
 If the tool defines a `remove.py` script, it runs automatically before directory deletion to clean up any external background processes or sockets.
 
+### 9. Auditing Tool Integrity (`bv tool audit`)
+Verifies all installed tools in `~/.blaisevue/tools/` against canonical LF-normalized SHA-256 digests recorded in `~/.blaisevue/bv.lock` (or `registry/index.json`):
+
+```bash
+bv tool audit
+```
+Flags `[OK]`, `[TAMPERED]`, or `[UNTRACKED]` and exits with a non-zero status code if any installed tool has been modified.
+
 ---
 
 ## 🛠️ Author Guide: Creating Your Own Tool
@@ -287,7 +295,7 @@ bv tool pack my-generator
 
 To distribute your tool via `bv tool search` and `bv tool install`:
 1. Host the release `.zip` on GitHub Releases or any HTTPS file server.
-2. Add an entry to the repository's `ecosystem.json`:
+2. Add an entry to the repository's `registry/index.json` (Schema `1.0`) — and optionally mirror it in `ecosystem.json` for older CLIs — then stamp and verify checksums with `python scripts/verify_registry_entry.py --stamp-checksums`:
 
 ```json
 {
