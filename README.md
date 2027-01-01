@@ -4,7 +4,7 @@
   </a>
 </p>
 
-# 🛡️ BlaiseVue: The Universal Reactive Framework for Object Pascal
+# BlaiseVue: The Universal Reactive Framework for Object Pascal
 
 > **The Universal Reactive Framework for Object Pascal.**  
 > Build modern Web (SPA/SSG), Native Mobile (Android/iOS), and Ultra-light Desktop apps from a single Pascal codebase.
