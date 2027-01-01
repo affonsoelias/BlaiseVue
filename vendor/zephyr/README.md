@@ -1,3 +1,9 @@
+<p align="center">
+  <a href="https://github.com/affonsoelias/BlaiseVue/tree/main/vendor/zephyr">
+    <img src="doc/brand/banner.png" alt="Zephyr: Native HTTP/1.1 & WebSocket Engine for BlaiseVue" width="100%">
+  </a>
+</p>
+
 # Zephyr — Native HTTP/1.1 & WebSocket Engine for BlaiseVue (DelSafe)
 
 > [!WARNING]
@@ -13,6 +19,7 @@ vendor/zephyr/
 ├── README.md
 ├── doc/
 │   ├── README.md             # Zephyr Documentation Hub
+│   ├── brand/                # Official wind-quill icons & README banner
 │   ├── Guides/               # Migration guides (Zephyr for Horse / mORMot 2 Developers)
 │   └── Course/               # Complete 12-Module Zero-to-Production Zephyr Course
 ├── API_STABILITY.md          # Frozen v1.x SemVer compatibility contract (25 public modules)
