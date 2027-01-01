@@ -123,11 +123,15 @@ With all major architectural pillars delivered, the active priority shifts from 
 ### Native-Idiomatic Mobile Plugins (`bv capacitor plugin`)
 - Respect each platform's native language (**Kotlin** on Android, **Swift** on iOS) by scaffolding typed Capacitor plugin bridges (`bv capacitor plugin <Name>`) alongside Object Pascal wrappers, keeping WebAssembly (`target="wasm"`) or optional DelSafe C99 NDK libraries reserved strictly for CPU-heavy cross-platform workloads.
 
+### Declarative `.bv` Components & DelSafe Architecture Boundary
+- **Keep the current architectural boundary (no DOM/core `extern` bindings in `delsafec`):** **Object Pascal (Pas2JS)** owns DOM manipulation, imperative UI, JS/npm interop, and core runtime libraries (`BVStore`, `BVDataSet`, `BlaiseThree`, `BlaiseReports`, etc.), while **DelSafe** owns pure domain logic, memory-safe computation, WebAssembly (`target="wasm"`), and the native **Zephyr** backend — avoiding duplicate cross-compiler binding maintenance.
+- **Invest in declarative `.bv` component APIs:** Prefer reactive `:props` and `@events` (e.g., `<bv-chart :data="...">`, `<bv-three-canvas :sceneObjects="...">`) so both Object Pascal and `<script lang="delsafe">` components can drive rich UI, visualization, and 3D widgets cleanly through reactive state without touching Pas2JS internals.
+
 ---
 
 ## 🎯 Current Platform Milestone Summary
 
-All foundational core milestones (`mORMot 2` + `mORMot SSR`, `Zephyr v1.0.0 LTS`, bidirectional `npm`, multiplatform targets, and **BlaiseVue Studio Cockpit & DB Modeler**) are **✅ Delivered**. Active focus is now on the **Stabilization, Bug-Hunting & DX Polish Plan** above.
+All foundational core milestones (`mORMot 2` + `mORMot SSR`, `Zephyr` experimental/active-testing backend, bidirectional `npm`, multiplatform targets, **BlaiseVue Studio Cockpit & DB Modeler**, and the `v0.3.0` / `v0.3.1` stabilization & security releases) are **✅ Delivered**. Active focus is now on **Ecosystem Registry `v1.0`** (`bv.lock`, `bv lib|tool audit`), **ESM subpath `importmap` + `peerDependencies`**, co-official ecosystem packages (such as `blaise-three`), and **declarative `.bv` component DX**.
 
 ---
 

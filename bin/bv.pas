@@ -2097,7 +2097,8 @@ Type
 { Parses the <script> section of a .bv Single File Component, extracting props, data fields, router configurations, methods, computed properties, watchers, and lifecycle hooks into a TBVParsed record. }
 Procedure ParseScriptBlock(Const Block: String; Var Parsed: TBVParsed);
 forward;
-Procedure ScanDirForBV(Const Path: String; List: TStringList);
+Procedure ScanDirForBV(Const Path: String; List: TStringList;
+                       Const SkipNonLibSubdirs: Boolean = False);
 forward;
 Procedure ScanDirForCSS(Const Path: String; List: TStringList);
 forward;
@@ -8343,7 +8344,7 @@ Begin
                      DirectorySeparator + 'components', BVFiles);
         ScanDirForBV(GetCurrentDir + DirectorySeparator + 'src' +
                      DirectorySeparator + 'views', BVFiles);
-        ScanDirForBV(GetCurrentDir + DirectorySeparator + 'lib', BVFiles);
+        ScanDirForBV(GetCurrentDir + DirectorySeparator + 'lib', BVFiles, True);
       End;
 
     If BVFiles.Count = 0 Then
@@ -9235,7 +9236,7 @@ Begin
                      DirectorySeparator + 'components', BVFiles);
         ScanDirForBV(GetCurrentDir + DirectorySeparator + 'src' +
                      DirectorySeparator + 'views', BVFiles);
-        ScanDirForBV(GetCurrentDir + DirectorySeparator + 'lib', BVFiles);
+        ScanDirForBV(GetCurrentDir + DirectorySeparator + 'lib', BVFiles, True);
       End;
 
     If BVFiles.Count = 0 Then
@@ -9975,8 +9976,49 @@ End;
 
 Procedure ResolvePascalSearchPaths(Const ProjectRoot: String; OutPaths:
                                    TStringList);
+Var
+  LibRoot, LibDir, LibSrc: string;
+  SR: TSearchRec;
+  I: Integer;
+
+  Procedure AddUniqueDir(Const DirPath: String);
+  Var
+    CleanP: string;
+    Dup: Boolean;
+    Idx: Integer;
+  Begin
+    CleanP := ExcludeTrailingPathDelimiter(DirPath);
+    If Not DirectoryExists(CleanP) Then Exit;
+    Dup := False;
+    For Idx := 0 To OutPaths.Count - 1 Do
+      If LowerCase(ExcludeTrailingPathDelimiter(OutPaths[Idx])) = LowerCase(CleanP) Then
+        Begin
+          Dup := True;
+          Break;
+        End;
+    If Not Dup Then OutPaths.Add(CleanP);
+  End;
 Begin
   ResolveJsonSearchPaths(ProjectRoot, 'pascal', OutPaths, False);
+  LibRoot := IncludeTrailingPathDelimiter(ProjectRoot) + 'lib' + DirectorySeparator;
+  If DirectoryExists(LibRoot) Then
+    Begin
+      If FindFirst(LibRoot + '*', faDirectory, SR) = 0 Then
+        Begin
+          Repeat
+            If (SR.Name <> '.') And (SR.Name <> '..') And
+               ((SR.Attr And faDirectory) <> 0) Then
+              Begin
+                LibDir := LibRoot + SR.Name;
+                AddUniqueDir(LibDir);
+                LibSrc := LibDir + DirectorySeparator + 'src';
+                If DirectoryExists(LibSrc) Then
+                  AddUniqueDir(LibSrc);
+              End;
+          Until FindNext(SR) <> 0;
+          FindClose(SR);
+        End;
+    End;
   NpmCollectHybridSearchPaths(ProjectRoot, 'pascal', OutPaths);
 End;
 
@@ -10967,7 +11009,7 @@ Begin
                  + 'components', BVFiles);
     ScanDirForBV(GetCurrentDir + DirectorySeparator + 'src' + DirectorySeparator
                  + 'views', BVFiles);
-    ScanDirForBV(GetCurrentDir + DirectorySeparator + 'lib', BVFiles);
+    ScanDirForBV(GetCurrentDir + DirectorySeparator + 'lib', BVFiles, True);
     NpmCollectHybridBVAndCssFiles(GetCurrentDir, BVFiles, Nil);
     If BVFiles.Count = 0 Then
       Begin
@@ -11183,7 +11225,7 @@ Begin
 
     CSSFiles := TStringList.Create;
     JSFiles := TStringList.Create;
-    ScanDirForBV(GetCurrentDir + DirectorySeparator + 'lib', BVFiles);
+    ScanDirForBV(GetCurrentDir + DirectorySeparator + 'lib', BVFiles, True);
     ScanDirForCSS(GetCurrentDir + DirectorySeparator + 'lib', CSSFiles);
     ScanDirForJS(GetCurrentDir + DirectorySeparator + 'lib', JSFiles);
     NpmCollectHybridBVAndCssFiles(GetCurrentDir, BVFiles, CSSFiles);
@@ -11771,11 +11813,12 @@ End;
 
 // =====================================================================
 
-Procedure ScanDirForBV(Const Path: String; List: TStringList);
+Procedure ScanDirForBV(Const Path: String; List: TStringList;
+                       Const SkipNonLibSubdirs: Boolean = False);
 
 Var 
   SR: TSearchRec;
-  D: string;
+  D, LowName: string;
 Begin
   If Not DirectoryExists(Path) Then Exit;
   D := IncludeTrailingPathDelimiter(Path);
@@ -11786,7 +11829,20 @@ Begin
         If (SR.Name <> '.') And (SR.Name <> '..') Then
           Begin
             If (SR.Attr And faDirectory) <> 0 Then
-              ScanDirForBV(D + SR.Name, List)
+              Begin
+                LowName := LowerCase(SR.Name);
+                If SkipNonLibSubdirs And (
+                   (LowName = 'examples') Or (LowName = 'example') Or
+                   (LowName = 'doc') Or (LowName = 'docs') Or
+                   (LowName = 'test') Or (LowName = 'tests') Or
+                   (LowName = 'delsafe') Or (LowName = 'node_modules') Or
+                   (LowName = '.git') Or (LowName = 'dist') Or
+                   (LowName = 'build') Or (LowName = 'generated') Or
+                   (LowName = '__pycache__') Or (LowName = '.blaisevue')
+                   ) Then
+                  Continue;
+                ScanDirForBV(D + SR.Name, List, SkipNonLibSubdirs);
+              End
 
             Else If LowerCase(ExtractFileExt(SR.Name)) = '.bv' Then
                    List.Add(D + SR.Name);
@@ -13782,6 +13838,109 @@ End;
 
 
 
+{ Ensures npm peerDependencies/npmDependencies declared by a lib/<pkg>/package.json are installed or hinted. }
+Procedure EnsureLibNpmPeerDeps(Const LibDir, PkgName: String);
+
+  Function IsSafePeerName(Const S: String): Boolean;
+  Var
+    i: Integer;
+    C: Char;
+  Begin
+    Result := False;
+    If (S = '') Or (Pos('..', S) > 0) Then Exit;
+    For i := 1 To Length(S) Do
+      Begin
+        C := S[i];
+        If Not (C In ['a'..'z', 'A'..'Z', '0'..'9', '@', '/', '-', '_', '.']) Then
+          Exit;
+      End;
+    Result := True;
+  End;
+
+Var
+  PkgJsonPath, RawJson, DepName, DepRange, NmPkgJson: string;
+  Parser: TJSONParser;
+  Data: TJSONData;
+  RootObj, DepObj: TJSONObject;
+  SecNames: array[0..1] Of string = ('npmDependencies', 'peerDependencies');
+  sIdx, i: Integer;
+  SkipNpm, HasNpm, HasProjPkg: Boolean;
+Begin
+  PkgJsonPath := IncludeTrailingPathDelimiter(LibDir) + 'package.json';
+  If Not FileExists(PkgJsonPath) Then Exit;
+  RawJson := ReadFileToString(PkgJsonPath);
+  If Trim(RawJson) = '' Then Exit;
+
+  SkipNpm := Trim(GetEnvironmentVariable('BLAISEVUE_SKIP_PEER_NPM')) = '1';
+  HasNpm := HasCommand('npm');
+  HasProjPkg := FileExists(IncludeTrailingPathDelimiter(GetCurrentDir) + 'package.json');
+
+  Parser := TJSONParser.Create(RawJson, True);
+  Try
+    Try
+      Data := Parser.Parse;
+      Try
+        If Assigned(Data) And (Data.JSONType = jtObject) Then
+          Begin
+            RootObj := TJSONObject(Data);
+            For sIdx := Low(SecNames) To High(SecNames) Do
+              Begin
+                If (RootObj.IndexOfName(SecNames[sIdx]) >= 0) And
+                   (RootObj.Elements[SecNames[sIdx]] Is TJSONObject) Then
+                  Begin
+                    DepObj := TJSONObject(RootObj.Elements[SecNames[sIdx]]);
+                    For i := 0 To DepObj.Count - 1 Do
+                      Begin
+                        DepName := Trim(DepObj.Names[i]);
+                        If Not IsSafePeerName(DepName) Then Continue;
+                        If DepObj.Items[i].JSONType = jtString Then
+                          DepRange := DepObj.Items[i].AsString
+                        Else
+                          DepRange := '*';
+
+                        NmPkgJson := IncludeTrailingPathDelimiter(GetCurrentDir) + 'node_modules' +
+                                     DirectorySeparator + StringReplace(DepName, '/', DirectorySeparator, [rfReplaceAll]) +
+                                     DirectorySeparator + 'package.json';
+                        If FileExists(NmPkgJson) Then Continue;
+
+                        If SkipNpm Then
+                          Begin
+                            WriteLn('[NOTICE] Package "' + PkgName + '" requires npm package "' + DepName +
+                                    '" (' + DepRange + '). Run: bv npm install ' + DepName);
+                            Continue;
+                          End;
+
+                        If HasNpm And HasProjPkg Then
+                          Begin
+                            WriteLn('[npm] Package "' + PkgName + '" requires npm dependency "' + DepName +
+                                    '" — running "bv npm install ' + DepName + '"...');
+                            Try
+                              CmdNpm(GetCurrentDir, GetSDKPath, GetPas2JSPath, GetRTLPath,
+                                     GetPas2JSLibPath, FindDelsafecPath, 'install', DepName, '', '',
+                                     False, False, Nil);
+                            Except
+                              on E: Exception Do
+                                WriteLn('[NOTICE] Could not auto-install "' + DepName + '" (' + E.Message +
+                                        '). Run manually: bv npm install ' + DepName);
+                            End;
+                          End
+                        Else
+                          WriteLn('[NOTICE] Package "' + PkgName + '" requires npm package "' + DepName +
+                                  '" (' + DepRange + '). Run: bv npm install ' + DepName);
+                      End;
+                  End;
+              End;
+          End;
+      Finally
+        If Assigned(Data) Then Data.Free;
+      End;
+    Except
+    End;
+  Finally
+    Parser.Free;
+  End;
+End;
+
 { Installs a package from registry, local folder, or URL into the project (bv lib install). }
 Procedure CmdLibInstall(Const TargetArg: String; IsGlobal: Boolean = False);
 
@@ -13999,6 +14158,7 @@ Begin
               WriteLn('Executing package setup script...');
               RunSetupScript(PkgName, 'install');
             End;
+          EnsureLibNpmPeerDeps(LibPath, PkgName);
         End
       Else
         Begin
@@ -14031,6 +14191,7 @@ Begin
                   WriteLn('Executing package setup script...');
                   RunSetupScript(PkgName, 'install');
                 End;
+              EnsureLibNpmPeerDeps(LibPath, PkgName);
               Exit;
             End;
         End;
@@ -14116,6 +14277,7 @@ If Not IsGlobal Then
         WriteLn('Executing package setup script...');
         RunSetupScript(PkgName, 'install');
       End;
+    EnsureLibNpmPeerDeps(LibPath, PkgName);
   End
 Else
   Begin

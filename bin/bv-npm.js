@@ -196,6 +196,38 @@ function resolveBrowserEntry(pkgDir, pkgJson, npmMeta = {}) {
   return null;
 }
 
+function resolveExportSubpaths(pkgName, pkgDir, pkgJson) {
+  const out = [];
+  const seen = new Set();
+  const addMapping = (key, rel) => {
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    out.push({ key, rel });
+  };
+
+  if (pkgJson && pkgJson.exports && typeof pkgJson.exports === 'object' && !Array.isArray(pkgJson.exports)) {
+    for (const rawKey of Object.keys(pkgJson.exports)) {
+      if (rawKey === '.' || !rawKey.startsWith('./') || !rawKey.endsWith('*')) continue;
+      const resolved = resolveExportTarget(pkgJson.exports[rawKey], ['browser', 'import', 'module', 'default']);
+      if (!resolved || typeof resolved !== 'string' || !resolved.endsWith('*')) continue;
+
+      let subKey = rawKey.slice(2, -1);
+      let subRel = resolved.replace(/^\.\//, '').slice(0, -1);
+      if (!subKey) continue;
+      if (!subKey.endsWith('/')) subKey += '/';
+      if (subRel && !subRel.endsWith('/')) subRel += '/';
+
+      const checkDir = subRel ? resolveSafeInside(pkgDir, subRel.slice(0, -1)) : pkgDir;
+      if (!checkDir || !fs.existsSync(checkDir) || !fs.statSync(checkDir).isDirectory()) continue;
+
+      addMapping(`${pkgName}/${subKey}`, subRel);
+    }
+  }
+
+  addMapping(`${pkgName}/`, '');
+  return out;
+}
+
 function detectJsModuleFormat(entryPath, pkgJson, npmMeta = {}) {
   if (typeof npmMeta.format === 'string') {
     const f = npmMeta.format.toLowerCase();
@@ -735,7 +767,7 @@ function cmdSync(projectDir, flags) {
     }
 
     if (entryAbs) {
-      manifest.vendorAssets.push({
+      const assetItem = {
         pkg: pkgName,
         slug,
         format,
@@ -744,7 +776,11 @@ function cmdSync(projectDir, flags) {
         entryFile: vendorSourceFile,
         entryRel,
         cssFiles: cssList
-      });
+      };
+      if (format === 'esm' && vendorBaseDir === pkgDir) {
+        assetItem.subpathImports = resolveExportSubpaths(pkgName, pkgDir, pkgJson);
+      }
+      manifest.vendorAssets.push(assetItem);
     }
 
     manifest.bindings.push({

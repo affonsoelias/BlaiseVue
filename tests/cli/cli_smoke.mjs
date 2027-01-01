@@ -994,7 +994,63 @@ async function main() {
     }
     assert.ok(toolAuditFailed, 'bv tool audit must exit non-zero and flag [TAMPERED] after modification');
 
-    console.log('[PASS] 13/13 Registry v1.0, canonical SHA-256, bv.lock & bv lib/tool audit');
+    // 13b. ESM subpath importmap exports (e.g. three/addons/* -> examples/jsm/*) + peerDependencies notice
+    const peerAppDir = path.join(tmpBase, 'eco_peer_app');
+    runBv(['create', 'eco_peer_app'], tmpBase, ecoEnv);
+    const mockThreeDir = path.join(peerAppDir, 'node_modules', 'mock-three');
+    fs.mkdirSync(path.join(mockThreeDir, 'build'), { recursive: true });
+    fs.mkdirSync(path.join(mockThreeDir, 'examples', 'jsm', 'controls'), { recursive: true });
+    fs.writeFileSync(
+      path.join(mockThreeDir, 'package.json'),
+      JSON.stringify({
+        name: 'mock-three',
+        version: '0.170.0',
+        type: 'module',
+        exports: {
+          '.': { import: './build/mock-three.module.js' },
+          './addons/*': './examples/jsm/*',
+        },
+      }, null, 2) + '\n',
+      'utf8'
+    );
+    fs.writeFileSync(path.join(mockThreeDir, 'build', 'mock-three.module.js'), 'export const REVISION = "170";\n', 'utf8');
+    fs.writeFileSync(path.join(mockThreeDir, 'examples', 'jsm', 'controls', 'OrbitControls.js'), 'export class OrbitControls {}\n', 'utf8');
+    const peerProjPkg = JSON.parse(fs.readFileSync(path.join(peerAppDir, 'package.json'), 'utf8'));
+    peerProjPkg.dependencies = { ...(peerProjPkg.dependencies || {}), 'mock-three': '0.170.0' };
+    fs.writeFileSync(path.join(peerAppDir, 'package.json'), JSON.stringify(peerProjPkg, null, 2) + '\n', 'utf8');
+    runBv(['npm', 'sync'], peerAppDir, ecoEnv);
+    runBv(['build'], peerAppDir, ecoEnv);
+    const peerDistHtml = fs.readFileSync(path.join(peerAppDir, 'dist', 'index.html'), 'utf8');
+    assert.ok(peerDistHtml.includes('"mock-three": "./js/vendor/mock-three/build/mock-three.module.js'), `Missing mock-three root importmap entry:\n${peerDistHtml}`);
+    assert.ok(peerDistHtml.includes('"mock-three/addons/": "./js/vendor/mock-three/examples/jsm/"'), `Missing mock-three/addons/ subpath importmap entry:\n${peerDistHtml}`);
+    assert.ok(fs.existsSync(path.join(peerAppDir, 'dist', 'js', 'vendor', 'mock-three', 'examples', 'jsm', 'controls', 'OrbitControls.js')), 'Missing copied OrbitControls.js addon asset');
+
+    // Verify peerDependencies notice in bv lib install when BLAISEVUE_SKIP_PEER_NPM=1
+    const peerPkgDir = path.join(ecoDir, 'packages', 'demo-peer-pkg');
+    fs.mkdirSync(peerPkgDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(peerPkgDir, 'package.json'),
+      JSON.stringify({ name: 'demo-peer-pkg', version: '1.0.0', description: 'Peer dep test', license: 'MIT', peerDependencies: { 'fake-three': '>=1.0.0' } }, null, 2) + '\n',
+      'utf8'
+    );
+    const peerPkgHash = computeEcoChecksum(peerPkgDir);
+    const regIdxObj = JSON.parse(fs.readFileSync(path.join(ecoDir, 'registry', 'index.json'), 'utf8'));
+    regIdxObj.packages.push({
+      name: 'demo-peer-pkg',
+      version: '1.0.0',
+      description: 'Peer dep test',
+      author: 'Test',
+      license: 'MIT',
+      language: 'pascal',
+      classification: 'community',
+      subdir: 'packages/demo-peer-pkg',
+      checksum: peerPkgHash,
+    });
+    fs.writeFileSync(path.join(ecoDir, 'registry', 'index.json'), JSON.stringify(regIdxObj, null, 2) + '\n', 'utf8');
+    const peerInstallOut = runBv(['lib', 'install', 'demo-peer-pkg'], peerAppDir, { ...ecoEnv, BLAISEVUE_SKIP_PEER_NPM: '1' });
+    assert.ok(peerInstallOut.includes('requires npm package "fake-three"'), `Expected peerDependencies notice, got:\n${peerInstallOut}`);
+
+    console.log('[PASS] 13/13 Registry v1.0, canonical SHA-256, bv.lock, audit, subpath importmap & peerDeps');
   } finally {
     await Promise.all(children.map(stopChild));
     fs.rmSync(tmpBase, { recursive: true, force: true });

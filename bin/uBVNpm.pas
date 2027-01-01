@@ -499,8 +499,9 @@ procedure NpmProcessBuildHtmlAndVendor(const ProjectRoot, DistPath, CacheTag: st
 var
   ManifestPath, VendorJsRoot, VendorCssRoot, PkgSlug, SrcDir, DestDir, EntryRel, EntryFile: string;
   PkgName, FormatStr, GlobalName, CssFile, CssDestName, RelUrl: string;
-  ManObj, AssetObj: TJSONObject;
-  AssetsArr, CssArr: TJSONArray;
+  ManObj, AssetObj, SubObj: TJSONObject;
+  AssetsArr, CssArr, SubArr: TJSONArray;
+  SubKey, SubRel: string;
   HeadCssTags, HeadClassicTags, ImportMapEntries, EsmAwaitLines, RegCalls: string;
   HeadEndPos, RunPos: Integer;
   I, J: Integer;
@@ -557,6 +558,27 @@ begin
       begin
         if ImportMapEntries <> '' then ImportMapEntries := ImportMapEntries + ',' + #10;
         ImportMapEntries := ImportMapEntries + '      "' + PkgName + '": "' + RelUrl + CacheSuffix + '"';
+        if AssetObj.Find('subpathImports', SubArr) then
+        begin
+          for J := 0 to SubArr.Count - 1 do
+          begin
+            if SubArr.Items[J].JSONType <> jtObject then Continue;
+            SubObj := TJSONObject(SubArr.Items[J]);
+            SubKey := Trim(SubObj.Get('key', ''));
+            SubRel := StringReplace(Trim(SubObj.Get('rel', '')), '\', '/', [rfReplaceAll]);
+            if (SubKey = '') or (not IsSafeManifestToken(SubKey)) then Continue;
+            if SubRel = '' then
+              ImportMapEntries := ImportMapEntries + ',' + #10 +
+                '      "' + SubKey + '": "./js/vendor/' + PkgSlug + '/"'
+            else if IsSafeManifestToken(SubRel) then
+            begin
+              if (SubKey[Length(SubKey)] = '/') and (SubRel[Length(SubRel)] <> '/') then
+                SubRel := SubRel + '/';
+              ImportMapEntries := ImportMapEntries + ',' + #10 +
+                '      "' + SubKey + '": "./js/vendor/' + PkgSlug + '/' + SubRel + '"';
+            end;
+          end;
+        end;
         EsmAwaitLines := EsmAwaitLines +
           '      import("' + PkgName + '").then(function(m) { window.__BV_NPM__["' + PkgName + '"] = m; }),' + #10;
       end
